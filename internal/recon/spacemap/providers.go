@@ -230,11 +230,51 @@ func (h *Client) resolveAPIKey(provider string) string {
 	return strings.TrimSpace(h.KeyResolver(normalizeProvider(provider)))
 }
 
+// DefaultBaseURLResolver 进程级端点回读钩子：由宿主进程在启动时注入
+// （读 app_settings 的 spacemap.baseurl.<引擎> 键，数据源 endpoint 会同步到这里）。
+// nil = 只用内置默认端点。spacemap 保持不依赖数据层，与 outbound.SetStore 同风格。
+var DefaultBaseURLResolver func(provider string) string
+
+// defaultSearchPath 各引擎内置端点里的搜索路径。数据源里配的自定义端点常见
+// 形态是裸 base（如 https://api.zoomeye.org），没带路径时补上它，避免把
+// 搜索 POST 打到根路径上拿到 API 自描述 JSON（空数据静默返回）。
+func defaultSearchPath(provider string) string {
+	switch normalizeProvider(provider) {
+	case "fofa":
+		return "/api/v1/search/all"
+	case "zoomeye":
+		return "/v2/search"
+	case "quake":
+		return "/api/v3/search/quake_service"
+	case "shodan":
+		return "/shodan/host/search"
+	}
+	return ""
+}
+
 func (h *Client) resolveBaseURL(provider string) string {
 	provider = normalizeProvider(provider)
+	resolve := func(raw string) string {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return ""
+		}
+		v = canonicalizeBaseURL(provider, v)
+		if u, err := url.Parse(v); err == nil && (u.Path == "" || u.Path == "/") {
+			if p := defaultSearchPath(provider); p != "" {
+				v = strings.TrimRight(v, "/") + p
+			}
+		}
+		return v
+	}
 	if h.BaseURLResolver != nil {
-		if v := strings.TrimSpace(h.BaseURLResolver(provider)); v != "" {
-			return canonicalizeBaseURL(provider, v)
+		if v := resolve(h.BaseURLResolver(provider)); v != "" {
+			return v
+		}
+	}
+	if DefaultBaseURLResolver != nil {
+		if v := resolve(DefaultBaseURLResolver(provider)); v != "" {
+			return v
 		}
 	}
 	switch provider {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/c1ayooo/4zreark/internal/safehttp"
 	"github.com/c1ayooo/4zreark/internal/useragent"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/config"
+	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
 	"github.com/c1ayooo/4zreark/repo"
 )
 
@@ -100,8 +102,32 @@ func (s *SourceService) Create(ctx context.Context, in SourceInput) (*repo.Sourc
 		}
 		return nil, err
 	}
+	s.syncEngineBaseURL(ctx, src.Kind, src.Endpoint)
 	src.HasSecret = src.CredentialRef != ""
 	return src, nil
+}
+
+// syncEngineBaseURL 把测绘引擎数据源的 endpoint 同步到 spacemap 的 settings 键
+// （spacemap.baseurl.<引擎>）。引擎客户端的自定义端点只认这个键，sources 表的
+// endpoint 列本身不会生效——此前没同步过，用户在数据源里配了端点也永远是
+// 内置默认（zoomeye 国内账号配 api.zoomeye.org 因此一直被忽略）。endpoint 为空
+// 表示回到内置默认，删除该键。
+func (s *SourceService) syncEngineBaseURL(ctx context.Context, kind, endpoint string) {
+	if spacemap.ValidProvider(kind) != true {
+		return
+	}
+	r := repo.Default()
+	if r == nil {
+		return
+	}
+	key := spacemap.BaseURLSettingsKey(kind)
+	if strings.TrimSpace(endpoint) == "" {
+		_ = r.Settings().Delete(ctx, key)
+		return
+	}
+	if err := r.Settings().Set(ctx, key, strings.TrimSpace(endpoint)); err != nil {
+		log.Printf("[Source] 同步引擎端点失败 key=%s: %v", key, err)
+	}
 }
 
 func (s *SourceService) Update(ctx context.Context, id int64, in SourceInput) (*repo.Source, error) {
@@ -135,6 +161,7 @@ func (s *SourceService) Update(ctx context.Context, id int64, in SourceInput) (*
 	if err := r.Update(ctx, src); err != nil {
 		return nil, err
 	}
+	s.syncEngineBaseURL(ctx, src.Kind, src.Endpoint)
 	src.HasSecret = src.CredentialRef != ""
 	return src, nil
 }
@@ -144,7 +171,14 @@ func (s *SourceService) Delete(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	return r.Delete(ctx, id)
+	src, getErr := r.Get(ctx, id)
+	if delErr := r.Delete(ctx, id); delErr != nil {
+		return delErr
+	}
+	if getErr == nil {
+		s.syncEngineBaseURL(ctx, src.Kind, "")
+	}
+	return nil
 }
 
 // SourceTestHTTPClient 是连接测试用的 HTTP 客户端接缝。导出仅供本地集成测试

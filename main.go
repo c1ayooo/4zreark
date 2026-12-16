@@ -27,6 +27,7 @@ import (
 	"github.com/c1ayooo/4zreark/api"
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/outbound"
+	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/router"
 	"github.com/c1ayooo/4zreark/service"
@@ -163,6 +164,22 @@ func main() {
 
 	// 出网代理解析的数据源：规则同步/工具下载/情报等出网点从这里取代理设置。
 	outbound.SetStore(repo.Default().Settings())
+
+	// spacemap 引擎自定义端点：数据源 endpoint 同步写在 app_settings 的
+	// spacemap.baseurl.<引擎> 键（如 zoomeye 国内账号配 api.zoomeye.org）。
+	// 这里注入回读钩子；repo 不可用（worker）时保持 nil = 内置默认端点。
+	if r := repo.Default(); r != nil {
+		spacemap.DefaultBaseURLResolver = func(provider string) string {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var v string
+			ok, err := r.Settings().Get(ctx, spacemap.BaseURLSettingsKey(provider), &v)
+			if err != nil || !ok {
+				return ""
+			}
+			return strings.TrimSpace(v)
+		}
+	}
 
 	// 安全审计 M13：存量明文凭据（数据源会话 / Token 池 / 监控 / 通知）启动迁移。
 	// 未配置 ZRE_SECRET_KEY 时跳过并告警；配置后重启自动完成。
