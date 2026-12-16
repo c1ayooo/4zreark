@@ -251,16 +251,15 @@ func (h *Client) resolveBaseURL(provider string) string {
 	}
 }
 
-// canonicalizeBaseURL 引擎端点别名归一(4zreco 实测:zoomeye.org 域已弃用、
-// quake 360.cn 与 360.net 是两套环境)。
+// canonicalizeBaseURL 引擎端点别名归一(quake 360.cn 与 360.net 是两套环境)。
+// zoomeye 不再改写：国内版账号必须用 api.zoomeye.org（.ai 会返回 area 限制），
+// 国际版用 .ai，以用户数据源里配的端点为准。
 func canonicalizeBaseURL(provider, raw string) string {
 	v := strings.TrimSpace(raw)
 	if v == "" {
 		return v
 	}
 	switch normalizeProvider(provider) {
-	case "zoomeye":
-		v = strings.Replace(v, "://api.zoomeye.org", "://api.zoomeye.ai", 1)
 	case "quake":
 		v = strings.Replace(v, "://quake.360.cn", "://quake.360.net", 1)
 	}
@@ -338,13 +337,12 @@ func (h *Client) zoomEyeSearchCtx(ctx context.Context, req SearchRequest, apiKey
 	if err != nil {
 		return nil, fmt.Errorf("ZoomEye base_url 无效: %w", err)
 	}
+	// ZoomEye v2（2026-12 实测）：v1 的 qbase64/pagesize 请求体已随 GET /host/search
+	// 一并退役（旧端点返回 endpoint_retired），v2 只收 {"query","page"} 的 JSON 体，
+	// 响应壳与旧版兼容（code=60000 + data 数组），国内账号必须走 api.zoomeye.org。
 	body := map[string]interface{}{
-		"qbase64":  base64.StdEncoding.EncodeToString([]byte(req.Query)),
-		"page":     req.Page,
-		"pagesize": req.Size,
-	}
-	if fields := strings.TrimSpace(req.Fields); fields != "" {
-		body["fields"] = fields
+		"query": req.Query,
+		"page":  req.Page,
 	}
 	var apiResp spaceSearchEnvelope
 	if err := h.doJSONRequestCtx(ctx, http.MethodPost, u.String(), apiKey, "API-KEY", body, &apiResp, "ZoomEye"); err != nil {
