@@ -612,6 +612,8 @@ func (p *StreamingPipeline) buildModuleChain() error {
 		scanCfg.FofaKey = p.config.SubdomainEngineKeys["fofa"]
 		scanCfg.HunterKey = p.config.SubdomainEngineKeys["hunter"]
 		scanCfg.QuakeKey = p.config.SubdomainEngineKeys["quake"]
+		scanCfg.ZoomeyeKey = p.config.SubdomainEngineKeys["zoomeye"]
+		scanCfg.ShodanKey = p.config.SubdomainEngineKeys["shodan"]
 		scanCfg.SecurityTrailsKey = p.config.SubdomainEngineKeys["securitytrails"]
 		if p.config.SubdomainEngineQueryMax > 0 {
 			scanCfg.EngineQueryMaxPerEngine = p.config.SubdomainEngineQueryMax

@@ -118,6 +118,12 @@ export interface GitHubLeakStats {
   resolved: number
   likely: number
   suspected: number
+  /** 可视化扩展：severity 档位→条数 */
+  severity?: Record<string, number>
+  /** 近 30 天每日新增（按首次发现日，缺日补零） */
+  trend?: { day: string; count: number }[]
+  /** 打分直方四桶：<50（含未评分存量）/ 50-69 / 70-84 / 85+ */
+  score_buckets?: number[]
 }
 
 /** 监控运行态（/github-monitor/runtime） */

@@ -12,12 +12,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap/certquery"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap/icpquery"
@@ -469,42 +471,64 @@ func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, ro
 		}
 	}
 
-	// favicon 反查：同图标的资产往往在不同根域名/业务线下——这是域名反查
-	// 覆盖不到的面（新收购、独立站、云上漏网资产）。只用项目内聚类 >= 2 站的
-	// icon（业务前端而非杂项），且只用第一个配了 Key 的引擎，控制按天配额。
-	iconFPs := s.projectIconFingerprints(ctx, projectID, 3)
-	if len(iconFPs) > 0 {
-		iconUsed := ""
-		for _, raw := range engines {
-			engine := strings.ToLower(strings.TrimSpace(raw))
-			if iconUsed != "" || !spacemap.ValidProvider(engine) || strings.TrimSpace(keys[engine]) == "" {
-				continue
-			}
-			hits := 0
-			for _, fp := range iconFPs {
-				q := spacemap.IconQuery(engine, fp.mmh3, fp.md5)
-				if q == "" {
+	// favicon 反查（P2.3 默认关闭）：同图标的资产往往在不同根域名/业务线下——
+	// 这是域名反查覆盖不到的面（新收购、独立站、云上漏网资产）。但撞图也会
+	// 把无关主体拉进来，是巡航误报的主要来源之一，默认关；config
+	// discovery.icon_reverse_lookup / ZRE_DISCOVERY_ICON_REVERSE 显式开启才跑。
+	// 只用项目内聚类 >= 2 站的 icon（业务前端而非杂项），且只用第一个配了
+	// Key 的引擎，控制按天配额。
+	if discoveryIconReverseEnabled() {
+		iconFPs := s.projectIconFingerprints(ctx, projectID, 3)
+		if len(iconFPs) > 0 {
+			iconUsed := ""
+			for _, raw := range engines {
+				engine := strings.ToLower(strings.TrimSpace(raw))
+				if iconUsed != "" || !spacemap.ValidProvider(engine) || strings.TrimSpace(keys[engine]) == "" {
 					continue
 				}
-				rows, qerr := companySearchRows(queryCtx, keys, engine, q, 100)
-				if qerr != nil {
-					warnings = append(warnings, fmt.Sprintf("icon 反查失败（%s %s）：%v", engine, q, qerr))
-					continue
-				}
-				hits++
-				for _, row := range rows {
-					for _, d := range icpquery.DomainsFromRow(engine, row) {
-						domains[d] = true
+				hits := 0
+				for _, fp := range iconFPs {
+					q := spacemap.IconQuery(engine, fp.mmh3, fp.md5)
+					if q == "" {
+						continue
+					}
+					rows, qerr := companySearchRows(queryCtx, keys, engine, q, 100)
+					if qerr != nil {
+						warnings = append(warnings, fmt.Sprintf("icon 反查失败（%s %s）：%v", engine, q, qerr))
+						continue
+					}
+					hits++
+					for _, row := range rows {
+						for _, d := range icpquery.DomainsFromRow(engine, row) {
+							domains[d] = true
+						}
 					}
 				}
+				if hits > 0 {
+					iconUsed = engine
+				}
 			}
-			if hits > 0 {
-				iconUsed = engine
+			if iconUsed != "" {
+				used = append(used, iconUsed+"-icon")
+				warnings = append(warnings, fmt.Sprintf("icon 反查: %d 个同图标指纹（引擎 %s）", len(iconFPs), iconUsed))
 			}
 		}
-		if iconUsed != "" {
-			used = append(used, iconUsed+"-icon")
-			warnings = append(warnings, fmt.Sprintf("icon 反查: %d 个同图标指纹（引擎 %s）", len(iconFPs), iconUsed))
+	}
+
+	// 引擎行根域过滤（P2.4）：ICP 关联域与 icon 反查会带出与本项目种子无关
+	// 的根域（同公司其他主体 / 撞图资产）。按启用 domain 种子做后缀白名单，
+	// 越界域名丢弃并计数——种子就是授权边界，白名单外的不展开也不进候选。
+	if scope := engineDomainScope(ctx, projectID); len(scope) > 0 {
+		dropped := 0
+		for d := range domains {
+			if d == root || withinDomainScope(d, scope) {
+				continue
+			}
+			delete(domains, d)
+			dropped++
+		}
+		if dropped > 0 {
+			warnings = append(warnings, fmt.Sprintf("引擎结果按种子根域过滤：丢弃 %d 个越界域名", dropped))
 		}
 	}
 
@@ -553,6 +577,57 @@ func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, ro
 	warnings = append(warnings, fmt.Sprintf(
 		"从 %s 反查 %d 个域名，展开 %d 个目标", strings.Join(used, ", "), len(list), len(targets)))
 	return targets, warnings, nil
+}
+
+// discoveryIconReverseEnabled favicon 反查开关：env ZRE_DISCOVERY_ICON_REVERSE
+// 单项覆盖 > config discovery.icon_reverse_lookup > 默认关闭（误报修复 P2.3）。
+func discoveryIconReverseEnabled() bool {
+	if v := os.Getenv("ZRE_DISCOVERY_ICON_REVERSE"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	if cfg := config.Loaded(); cfg != nil {
+		return cfg.Discovery.IconReverseLookup
+	}
+	return false
+}
+
+// engineDomainScope 取本项目启用 domain 种子的归一值集合，作为引擎反查结果
+// 的后缀白名单。没有启用种子时返回 nil——调用方跳过过滤，不误伤。
+func engineDomainScope(ctx context.Context, projectID int64) []string {
+	r := repo.Default()
+	if r == nil {
+		return nil
+	}
+	seeds, err := r.Seeds().ListSeeds(ctx, projectID)
+	if err != nil {
+		return nil
+	}
+	set := make([]string, 0, len(seeds))
+	seen := map[string]bool{}
+	for _, seed := range seeds {
+		if !seed.Enabled || seed.Kind != "domain" {
+			continue
+		}
+		v := normalizeDiscoverDomain(seed.Value)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		set = append(set, v)
+	}
+	return set
+}
+
+// withinDomainScope 后缀白名单匹配：d 等于某条种子值，或是其子域。
+func withinDomainScope(d string, scope []string) bool {
+	for _, s := range scope {
+		if d == s || strings.HasSuffix(d, "."+s) {
+			return true
+		}
+	}
+	return false
 }
 
 // probeDomainNeighbors 引擎不可用时的本地探测：DNS 解析确认存活，再从

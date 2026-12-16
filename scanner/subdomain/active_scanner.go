@@ -121,6 +121,9 @@ func (s *ActiveScanner) runSubfinder(ctx context.Context, domain string) {
 		EnableCNPassiveDNS: true,
 		Timeout:            45 * time.Second,
 		Limit:              500,
+		// SecurityTrails 只作被动源 key（非 spacemap 引擎）：
+		// pipeline 的 SubdomainEngineKeys["securitytrails"] 经 ActiveScannerConfig 流到这里。
+		SecurityTrailsKey: s.config.EngineKeys["securitytrails"],
 	}
 	res, err := reconsub.Enumerate(ctx, domain, opts)
 	if err != nil {

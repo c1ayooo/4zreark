@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -74,6 +75,10 @@ ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS secret_key TEXT NOT NU
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS verify_status TEXT NOT NULL DEFAULT '';
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS verify_evidence TEXT NOT NULL DEFAULT '';
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS source_updated_at TIMESTAMPTZ;
+-- 上下文打分（scorer.go 0-100 启发式）：低于 MinScore 阈值的命中照常入库
+--（score 照存），仅不参与通知并计入 filtered_noise；理由逐条存 JSONB。
+ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS score INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS score_reasons JSONB NOT NULL DEFAULT '[]'::jsonb;
 -- 项目隔离：命中必须归属到产生它的项目规则，避免全局表跨项目串数据。
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS project_id BIGINT NOT NULL DEFAULT 0;
 -- 存量数据按“项目名: 规则名”前缀回填；回填不到的历史行保留 project_id=0，
@@ -242,8 +247,8 @@ func (s *Store) UpsertCandidates(ctx context.Context, candidates []Candidate, se
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO github_leak_findings
- (id,project_id,status,rule_name,keyword,repository,path,blob_sha,line_number,secret_type,confidence,severity,fingerprint,masked_excerpt,html_url,secret_value,secret_key,source_updated_at,first_seen_at,last_seen_at)
-VALUES($1,$2,'new',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$18)
+ (id,project_id,status,rule_name,keyword,repository,path,blob_sha,line_number,secret_type,confidence,severity,fingerprint,masked_excerpt,html_url,secret_value,secret_key,source_updated_at,score,score_reasons,first_seen_at,last_seen_at)
+VALUES($1,$2,'new',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20,$20)
 ON CONFLICT(project_id,repository,path,blob_sha,keyword,secret_type,line_number,fingerprint) DO UPDATE SET
 	project_id=EXCLUDED.project_id,
 	rule_name=EXCLUDED.rule_name,
@@ -252,6 +257,8 @@ ON CONFLICT(project_id,repository,path,blob_sha,keyword,secret_type,line_number,
  secret_value=EXCLUDED.secret_value,
  secret_key=COALESCE(NULLIF(EXCLUDED.secret_key,''),github_leak_findings.secret_key),
  source_updated_at=EXCLUDED.source_updated_at,
+ score=EXCLUDED.score,
+ score_reasons=EXCLUDED.score_reasons,
  last_seen_at=EXCLUDED.last_seen_at
 RETURNING (xmax=0)`)
 	if err != nil {
@@ -268,7 +275,7 @@ RETURNING (xmax=0)`)
 		err = stmt.QueryRowContext(ctx, uuid.NewString(), candidate.ProjectID, candidate.RuleName, candidate.Keyword, candidate.Repository, candidate.Path,
 			candidate.BlobSHA, candidate.Line, candidate.SecretType, candidate.Confidence, candidate.Severity,
 			candidate.Fingerprint, candidate.MaskedExcerpt, candidate.HTMLURL, candidate.SecretValue, candidate.SecretKey,
-			candidate.SourceUpdatedAt.UTC(), seenAt.UTC()).Scan(&created)
+			candidate.SourceUpdatedAt.UTC(), candidate.Score, marshalScoreReasons(candidate.ScoreReasons), seenAt.UTC()).Scan(&created)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -304,6 +311,10 @@ func validateCandidate(candidate Candidate) (Candidate, error) {
 	candidate.Fingerprint = strings.ToLower(strings.TrimSpace(candidate.Fingerprint))
 	candidate.MaskedExcerpt = strings.TrimSpace(candidate.MaskedExcerpt)
 	candidate.HTMLURL = strings.TrimSpace(candidate.HTMLURL)
+	// 上下文打分与理由是调用方（监控轮/交互检索）传入的旁证字段：夹逼防越界，
+	// 理由清洗防控制字符/超长串进库（scorer.go 自身已控，这里兜底防御）。
+	candidate.Score = clampScore(candidate.Score)
+	candidate.ScoreReasons = sanitizeScoreReasons(candidate.ScoreReasons)
 	if candidate.SourceUpdatedAt.IsZero() {
 		return Candidate{}, errors.New("missing GitHub source update time")
 	}
@@ -366,17 +377,36 @@ func containsControl(value string) bool {
 	return false
 }
 
-const findingColumns = `id,project_id,status,rule_name,keyword,repository,path,blob_sha,line_number,secret_type,confidence,severity,fingerprint,masked_excerpt,html_url,secret_value,secret_key,verify_status,verify_evidence,source_updated_at,first_seen_at,last_seen_at`
+const findingColumns = `id,project_id,status,rule_name,keyword,repository,path,blob_sha,line_number,secret_type,confidence,severity,fingerprint,masked_excerpt,html_url,secret_value,secret_key,verify_status,verify_evidence,source_updated_at,first_seen_at,last_seen_at,score,score_reasons`
 
 type rowScanner interface{ Scan(...any) error }
 
 func scanFinding(row rowScanner) (Finding, error) {
 	var finding Finding
+	var scoreReasons []byte
 	err := row.Scan(&finding.ID, &finding.ProjectID, &finding.Status, &finding.RuleName, &finding.Keyword, &finding.Repository, &finding.Path, &finding.BlobSHA,
 		&finding.Line, &finding.SecretType, &finding.Confidence, &finding.Severity, &finding.Fingerprint,
 		&finding.MaskedExcerpt, &finding.HTMLURL, &finding.SecretValue, &finding.SecretKey, &finding.VerifyStatus,
-		&finding.VerifyEvidence, &finding.SourceUpdatedAt, &finding.FirstSeenAt, &finding.LastSeenAt)
+		&finding.VerifyEvidence, &finding.SourceUpdatedAt, &finding.FirstSeenAt, &finding.LastSeenAt,
+		&finding.Score, &scoreReasons)
+	if err == nil && len(scoreReasons) > 0 {
+		// JSONB → []string；损坏 JSON 只丢理由不丢命中（score 已扫描成功）。
+		_ = json.Unmarshal(scoreReasons, &finding.ScoreReasons)
+	}
 	return finding, err
+}
+
+// marshalScoreReasons 理由列表 → JSONB 字面量；空列表写 []（不是 null），保证
+// 读侧 unmarshal 稳定得到空切片语义。
+func marshalScoreReasons(reasons []string) string {
+	if len(reasons) == 0 {
+		return "[]"
+	}
+	data, err := json.Marshal(reasons)
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
 }
 
 // RecordVerifyResult 回写一条 finding 的验证结论（检测→验证闭环落库；
@@ -579,6 +609,9 @@ func (s *Store) updateStatus(ctx context.Context, id, status string, projectID i
 }
 
 // Stats 统计（sourceUpdatedAfter 非空时只统计回溯窗口内数据；存量 NULL 行放行）。
+// 除基础计数外，附带可视化三件套：severity 分布、近 30 天每日新增（缺日补零）、
+// 打分直方四桶（<50 含未评分存量 / 50-69 / 70-84 / 85-100；直方只看近 90 天，
+// 免得老存量把「未评分」桶撑爆）。图表查询失败不拖垮基础统计，置零值返回。
 func (s *Store) Stats(ctx context.Context, sourceUpdatedAfter *time.Time) (Stats, error) {
 	var stats Stats
 	where := "TRUE"
@@ -592,7 +625,67 @@ func (s *Store) Stats(ctx context.Context, sourceUpdatedAfter *time.Time) (Stats
  COUNT(*) FILTER(WHERE status='false_positive'),COUNT(*) FILTER(WHERE status='resolved'),
  COUNT(*) FILTER(WHERE confidence='likely'),COUNT(*) FILTER(WHERE confidence='suspected')
  FROM github_leak_findings WHERE `+where, args...).Scan(&stats.Total, &stats.New, &stats.Triaged, &stats.FalsePositive, &stats.Resolved, &stats.Likely, &stats.Suspected)
-	return stats, err
+	if err != nil {
+		return stats, err
+	}
+
+	stats.Severity = map[string]int{}
+	if sevRows, sevErr := s.db.QueryContext(ctx, `SELECT severity, COUNT(*) FROM github_leak_findings WHERE `+where+` GROUP BY severity`, args...); sevErr == nil {
+		for sevRows.Next() {
+			var sev string
+			var n int
+			if sevRows.Scan(&sev, &n) == nil {
+				stats.Severity[sev] = n
+			}
+		}
+		sevRows.Close()
+	} else {
+		log.Printf("[githubleak] severity 分布统计失败: %v", sevErr)
+	}
+
+	trendWhere := where
+	trendArgs := append([]any{}, args...)
+	if sourceUpdatedAfter != nil {
+		trendWhere += " AND first_seen_at >= $2"
+		trendArgs = append(trendArgs, time.Now().UTC().AddDate(0, 0, -29))
+	} else {
+		trendWhere += " AND first_seen_at >= now() - interval '29 days'"
+	}
+	stats.Trend = make([]TrendPoint, 0, 30)
+	if trendRows, trendErr := s.db.QueryContext(ctx, `
+SELECT to_char(d::date,'YYYY-MM-DD'), COALESCE(c.n, 0)
+  FROM generate_series(current_date - interval '29 days', current_date, interval '1 day') d
+  LEFT JOIN (
+    SELECT first_seen_at::date AS day, COUNT(*) AS n
+      FROM github_leak_findings WHERE `+trendWhere+` GROUP BY 1
+  ) c ON c.day = d::date
+ ORDER BY d`, trendArgs...); trendErr == nil {
+		for trendRows.Next() {
+			var p TrendPoint
+			if trendRows.Scan(&p.Day, &p.Count) == nil {
+				stats.Trend = append(stats.Trend, p)
+			}
+		}
+		trendRows.Close()
+	} else {
+		log.Printf("[githubleak] 近30天趋势统计失败: %v", trendErr)
+	}
+
+	scoreWhere := where
+	if sourceUpdatedAfter == nil {
+		// 打分列是后加的：无回溯过滤时只看近 90 天，未评分存量不至于撑爆 <50 桶。
+		scoreWhere += " AND first_seen_at >= now() - interval '90 days'"
+	}
+	if serr := s.db.QueryRowContext(ctx, `SELECT
+ COUNT(*) FILTER(WHERE score < 50),
+ COUNT(*) FILTER(WHERE score >= 50 AND score < 70),
+ COUNT(*) FILTER(WHERE score >= 70 AND score < 85),
+ COUNT(*) FILTER(WHERE score >= 85)
+ FROM github_leak_findings WHERE `+scoreWhere, args...).
+		Scan(&stats.ScoreBuckets[0], &stats.ScoreBuckets[1], &stats.ScoreBuckets[2], &stats.ScoreBuckets[3]); serr != nil {
+		log.Printf("[githubleak] 打分直方统计失败: %v", serr)
+	}
+	return stats, nil
 }
 
 func (s *Store) KeywordState(ctx context.Context, keyword string) (KeywordState, error) {

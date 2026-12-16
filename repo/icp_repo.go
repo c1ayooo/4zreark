@@ -229,6 +229,8 @@ type ICPPromoteResult struct {
 	Existing int `json:"existing"` // 项目里已存在、跳过的域名数
 	Planned  int `json:"planned"`  // 同时新建的监控计划数
 	Skipped  int `json:"skipped"`  // 无法归一到 ASCII 域名、被跳过的条数
+	// Companies 本次新插入的 company 种子数（主办单位回灌企业线）。
+	Companies int `json:"companies"`
 }
 
 // PromoteICPFilings 把一次 ICP 查询快照里的域名回灌成 domain 种子。
@@ -295,7 +297,7 @@ returning id`, projectID, values)
 
 	planned := 0
 	if intervalHours > 0 && len(ids) > 0 {
-	planSQL := `
+		planSQL := `
 insert into monitoring_plans (seed_id, interval_hours, budget, trigger_mode, change_cooldown_minutes, enabled, next_run_at)
 select s.id, $2, '{}'::jsonb, 'interval', 10, true, now()
   from seeds s
@@ -306,6 +308,35 @@ select s.id, $2, '{}'::jsonb, 'interval', 10, true, now()
 			return nil, err
 		}
 		planned = int(tag.RowsAffected())
+	}
+
+	// 主办单位回灌企业线：distinct unit_name 也插 company 种子（seeds.kind 枚举
+	// 含 company，见 migration_seed_cert_kind）。这是让 ICP 查询结果接上
+	// 企查查/天眼查树展开的关键一跳：企业名 → 股权/投资 BFS → 关联域名。
+	// 幂等同上：靠 (project_id, kind, value) 唯一约束，同名 company 已存在即跳过。
+	companies := 0
+	companyRows, err := tx.Query(ctx, `
+insert into seeds (project_id, kind, value)
+select $1::bigint, 'company', btrim(unit_name)
+  from icp_filings
+ where query_id = $2 and btrim(unit_name) <> ''
+group by btrim(unit_name)
+on conflict (project_id, kind, value) do nothing
+returning id`, projectID, queryID)
+	if err != nil {
+		return nil, err
+	}
+	for companyRows.Next() {
+		var id int64
+		if err := companyRows.Scan(&id); err != nil {
+			companyRows.Close()
+			return nil, err
+		}
+		companies++
+	}
+	companyRows.Close()
+	if err := companyRows.Err(); err != nil {
+		return nil, err
 	}
 
 	if _, err := tx.Exec(ctx,
@@ -322,7 +353,7 @@ select s.id, $2, '{}'::jsonb, 'interval', 10, true, now()
 	}
 	return &ICPPromoteResult{
 		Domains: domains, Created: len(ids), Existing: existing, Planned: planned,
-		Skipped: skipped,
+		Skipped: skipped, Companies: companies,
 	}, nil
 }
 
@@ -430,4 +461,108 @@ func isASCIIHostname(v string) bool {
 		}
 	}
 	return true
+}
+
+// ---------- ICP 裂变反查与 onboard 反查的辅助查询 ----------
+
+// DistinctSiteICPs 取项目 sites 上收集到的备案号原文（探活时写入，
+// 单元格内多条逗号分隔）。返回原文，拆分/校验由 service 层统一做。
+func (r *Repo) DistinctSiteICPs(ctx context.Context, projectID int64, limit int) ([]string, error) {
+	if r == nil || r.pool == nil {
+		return nil, errUninitialized()
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := r.pool.Query(ctx, `
+select distinct icp from sites
+ where project_id = $1 and btrim(coalesce(icp, '')) <> ''
+ limit $2`, projectID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// KnownSiteHosts 项目已入库的站点主机（小写去重），裂变候选过滤「已知资产」用。
+func (r *Repo) KnownSiteHosts(ctx context.Context, projectID int64) ([]string, error) {
+	if r == nil || r.pool == nil {
+		return nil, errUninitialized()
+	}
+	rows, err := r.pool.Query(ctx, `
+select distinct lower(btrim(host)) from sites
+ where project_id = $1 and btrim(host) <> ''`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// ListCandidateValues 项目内已存在的候选值（按 kind），裂变去重用：
+// 已有候选（含被拒绝的）不再重复入池。
+func (r *Repo) ListCandidateValues(ctx context.Context, projectID int64, kind string) ([]string, error) {
+	if r == nil || r.pool == nil {
+		return nil, errUninitialized()
+	}
+	rows, err := r.pool.Query(ctx, `
+select value from asset_candidates where project_id = $1 and kind = $2`, projectID, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, strings.ToLower(strings.TrimSpace(v)))
+	}
+	return out, rows.Err()
+}
+
+// SiteICPsByHost 查项目内某主机（含其最终跳转宿主）记录的备案号原文。
+// onboard 域名反查用：域名 → 本库备案号 → 引擎反查主办单位。
+// 找不到返回空切片（调用方据此向用户报「无法反查」）。
+func (r *Repo) SiteICPsByHost(ctx context.Context, projectID int64, host string) ([]string, error) {
+	if r == nil || r.pool == nil {
+		return nil, errUninitialized()
+	}
+	rows, err := r.pool.Query(ctx, `
+select distinct icp from sites
+ where project_id = $1
+   and btrim(coalesce(icp, '')) <> ''
+   and (lower(btrim(host)) = lower($2) or lower(btrim(coalesce(final_host, ''))) = lower($2))
+ limit 50`, projectID, strings.ToLower(strings.TrimSpace(host)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }

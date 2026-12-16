@@ -12,6 +12,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/githubleak"
 	"github.com/c1ayooo/4zreark/internal/githubtokens"
 	"github.com/c1ayooo/4zreark/internal/lz"
+	"github.com/c1ayooo/4zreark/internal/recon/githubsearch"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/service/notify"
 
@@ -120,6 +121,78 @@ func GitHubLeakService() *githubleak.Service {
 		return nil
 	}
 	return githubMonitorSvc.svc
+}
+
+// builtinLLMPseudoRules 把 LLM 厂商词包编译为全局伪规则（不随项目，ProjectID=0，
+// findings 落 project_id=0 由全局命中视图承载）。每厂商一条：
+//
+//	Name      = builtin/llm-key/<slug>
+//	Keywords  = 厂商主 env 变量（词包 env_vars 首位，即官方 SDK/文档的主变量名）
+//	ProjectID = 0
+//
+// 为什么一条规则只放一个 env 变量：GitHub Code Search 的关键词是 AND 语义
+// （命中文件必须同时包含全部词——见 githubleak.newKeywordRule），把厂商整个
+// env 数组塞进一条规则等于要求同一文件同时出现 DEEPSEEK_API_KEY+DEEPSEEK_KEY
+// +DEEPSEEK_TOKEN+…，现实中几乎不存在，规则会永远空转。非主 env 变量由
+// githubsearch.LLMTemplates 的 dork（交互检索）逐个覆盖；连续监控盯主变量
+// 已覆盖绝大多数真实配置，同时守住 30rpm 共享 search 桶与 MaxRules 预算。
+//
+// 防御性设计（合并绝不破坏整轮规则同步——同步失败会冻结全部项目规则的更新）：
+//   - existing 的 canonical 查询/规则名先登记，伪规则撞车（项目规则已用同一
+//     关键词）时跳过该厂商，避免 Normalize 报 duplicate 报错；
+//   - maxTotal 钉住 githubleak.MaxRules 预算，项目规则吃紧时按词包顺序截断并
+//     记日志。
+func builtinLLMPseudoRules(providers []githubsearch.LLMProvider, existing []githubleak.Rule, maxTotal int) []githubleak.Rule {
+	seen := make(map[string]struct{}, len(existing)+len(providers))
+	names := make(map[string]struct{}, len(existing))
+	for _, r := range existing {
+		if query, err := githubleak.CanonicalQuery(r.Keywords); err == nil {
+			seen[query] = struct{}{}
+		}
+		names[strings.ToLower(strings.TrimSpace(r.Name))] = struct{}{}
+	}
+	out := make([]githubleak.Rule, 0, len(providers))
+	budgetExhausted := false
+	for _, p := range providers {
+		primary := ""
+		for _, env := range p.EnvVars {
+			if v := strings.TrimSpace(env); v != "" {
+				primary = v
+				break
+			}
+		}
+		if primary == "" {
+			continue
+		}
+		query, err := githubleak.CanonicalQuery([]string{primary})
+		if err != nil {
+			log.Printf("[GitHubLeak] 内置 LLM 伪规则编译失败（跳过 %s）: %v", p.Slug, err)
+			continue
+		}
+		if _, dup := seen[query]; dup {
+			continue
+		}
+		name := "builtin/llm-key/" + p.Slug
+		if _, dup := names[strings.ToLower(name)]; dup {
+			continue
+		}
+		if len(existing)+len(out) >= maxTotal {
+			if !budgetExhausted {
+				budgetExhausted = true
+				log.Printf("[GitHubLeak] 规则预算已满（%d 条），内置 LLM 伪规则按词包顺序截断", maxTotal)
+			}
+			continue
+		}
+		seen[query] = struct{}{}
+		names[strings.ToLower(name)] = struct{}{}
+		out = append(out, githubleak.Rule{
+			Enabled:   true,
+			Name:      name,
+			Keywords:  []string{primary},
+			ProjectID: 0,
+		})
+	}
+	return out
 }
 
 // notifyLevelOf 把 githubleak 事件级别映射为通知级别；未知值保守取 medium。
@@ -237,12 +310,22 @@ func (g *GitHubMonitorService) syncOnce(ctx context.Context) (bool, error) {
 		}
 	}
 
+	// 内置大模型厂商密钥扫描（全局规则集，不随项目）：BuiltinLLMScan 由
+	// Settings.Normalize 兜底为 true（本仓库自有部署期望），同步循环每轮都按
+	// 当前词包重编译伪规则，词包文件热改后两分钟内生效。伪规则不参与规则
+	// 指纹（内容静态，不触发「规则已更新」日志）。findings 落 project_id=0，
+	// 全局命中视图可见；水线按规则查询串天然复用 github_leak_keyword_state。
+	glRules = append(glRules, builtinLLMPseudoRules(githubsearch.LLMProviders(), glRules, githubleak.MaxRules)...)
+
 	settings := githubleak.Settings{
-		Enabled:         len(rules) > 0 && token != "",
+		// 监控启用 = 有任何规则（项目规则或内置 LLM 伪规则）且出网 token 可用。
+		// 全局内置扫描不随项目：项目规则为零也要能跑。
+		Enabled:         len(glRules) > 0 && token != "",
 		Token:           token,
 		Keywords:        keywords,
 		Rules:           glRules,
 		IntervalSeconds: githubleak.DefaultIntervalSeconds,
+		BuiltinLLMScan:  true,
 	}
 	// 项目里配的 interval_seconds 语义是「多久搜一轮」，映射到 poll 间隔；
 	// 请求间隔仍固定 60s，由 githubleak 的 31s 下限兜底，避免打爆 search 配额。

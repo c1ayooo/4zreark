@@ -125,6 +125,14 @@ type TaskConfig struct {
 	FofaKey                 string `json:"fofa_key,omitempty" bson:"fofa_key,omitempty"`
 	HunterKey               string `json:"hunter_key,omitempty" bson:"hunter_key,omitempty"`
 	QuakeKey                string `json:"quake_key,omitempty" bson:"quake_key,omitempty"`
+	// ZoomeyeKey / ShodanKey 同上三键：master 建任务时盖章随任务下发，
+	// worker 离线执行时 activeScanner 的 KeyResolver 直接消费任务级值。
+	ZoomeyeKey string `json:"zoomeye_key,omitempty" bson:"zoomeye_key,omitempty"`
+	ShodanKey  string `json:"shodan_key,omitempty" bson:"shodan_key,omitempty"`
+	// SecurityTrailsKey 不是 spacemap 引擎，只作为被动子域源
+	//（internal/recon/subdomain 的 Options.SecurityTrailsKey）；
+	// 同样盖章下发，否则 worker 上被动源拿不到 key。
+	SecurityTrailsKey string `json:"securitytrails_key,omitempty" bson:"securitytrails_key,omitempty"`
 
 	// Fingerprint Config
 	EnableFingerprint bool `json:"enable_fingerprint,omitempty" bson:"enable_fingerprint,omitempty"`

@@ -4,14 +4,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand"
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/c1ayooo/4zreark/internal/httpprobe"
 	"github.com/c1ayooo/4zreark/models"
@@ -22,9 +27,11 @@ import (
 // SiteWatchService 是资产监控的「站点内容慢速巡检」层：
 //
 //   - 队列：全局限速令牌桶（默认 4 次/分钟）+ 每日预算 + 随机抖动，
-//     按 content_checked_at 最旧优先逐站发一次 GET（同 ProbeSite 的单请求口径）；
-//   - 判定：两级 hash——raw(整个响应体) 变而 text(剥 script/style/标签) 同
-//     视为动态噪声静默放过；text 变才是真变更 → asset_events + 通知 + 慢爬；
+//     按 content_checked_at 最旧优先逐站发一次 GET（跟随跳转 + 站点 UA 的
+//     「可见页面」姿态，DoRequestVisible）；
+//   - 判定：归一化（剥标签 + 打平 4 位以上数字 + 压空白）后两级 hash——
+//     raw 变而 text 同视为动态噪声静默放过；text 变还要过大文本的
+//     token Jaccard 相似度关（<0.85 才算真变更）→ asset_events + 通知 + 慢爬；
 //   - 慢爬：不走重流水线，创建纯爬虫轻任务（无端口扫描/指纹，2 rps、
 //     深度 2、30 页上限），全局同时至多 1 个、同站 24h 冷却——
 //     「慢速且漫长，不能影响人家网站」。
@@ -130,7 +137,7 @@ func (s *SiteWatchService) RunBatch(ctx context.Context) (*WatchBatchSummary, er
 	return summary, nil
 }
 
-// CheckOne 巡检单个站点：一次 GET → 两级 hash → 判定 → 记账/通知/慢爬。
+// CheckOne 巡检单个站点：一次 GET → 归一化 + 两级 hash → 判定 → 记账/通知/慢爬。
 func (s *SiteWatchService) CheckOne(ctx context.Context, w repo.WatchSite) (changed, crawled bool, err error) {
 	port := w.Port
 	if port == 0 {
@@ -144,7 +151,9 @@ func (s *SiteWatchService) CheckOne(ctx context.Context, w repo.WatchSite) (chan
 
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	snap, err := httpprobe.DoRequest(pctx, httpprobe.Request{
+	// 走「可见页面」姿态：跟随跳转 + 站点 UA 会话（P3.1）——WAF 对 Go 默认
+	// UA / 不接跳转的拦截会让活站整轮失败刷误报
+	snap, err := httpprobe.DoRequestVisible(pctx, httpprobe.Request{
 		URL:            url,
 		TimeoutSeconds: 15,
 	})
@@ -156,16 +165,26 @@ func (s *SiteWatchService) CheckOne(ctx context.Context, w repo.WatchSite) (chan
 	}
 
 	rawHash := sha256Hex(snap.RespBody)
-	textHash := sha256Hex(extractVisibleText(snap.RespBody))
+	// 归一化（P3.2）：剥标签后把 4 位以上连续数字打成 #（时间戳/日期/计数器），
+	// 再压空白——纯渲染噪声不再让 text hash 抖动
+	newText := normalizeWatchText(snap.RespBody)
+	textHash := sha256Hex(newText)
+	newSample := truncateWatchSample(newText)
 
 	assets := repo.NewAssetRepo()
 	firstSeen := w.ContentHash == "" && w.TextHash == ""
-	// 判定：raw 同 → 无操作；raw 变 text 同 → 动态噪声（更新 raw）；text 变 → 真变更
-	isChange := !firstSeen && w.TextHash != "" && w.TextHash != textHash
+	oldSample, sampleOK := loadWatchTextSample(ctx, w.SiteID)
+	// 存量行只有 hash 没有样本（样本列后补）：本轮只补记新口径的 hash+样本
+	// 不判变更，站点自愈一轮，避免升级瞬间全量误报
+	legacyRow := !firstSeen && w.TextHash != "" && sampleOK && oldSample == ""
+	isChange := !firstSeen && !legacyRow && watchContentChanged(w.TextHash, textHash, oldSample, newSample)
 	if err := assets.UpdateSiteContentHash(ctx, w.SiteID, repo.ContentHashUpdate{
 		RawHash: rawHash, TextHash: textHash, Changed: isChange,
 	}); err != nil {
 		return false, false, err
+	}
+	if err := saveWatchTextSample(ctx, w.SiteID, newSample); err != nil {
+		log.Printf("[SiteWatch] %s 文本样本落库失败: %v", w.Host, err)
 	}
 	if firstSeen || !isChange {
 		return false, false, nil
@@ -177,13 +196,27 @@ func (s *SiteWatchService) CheckOne(ctx context.Context, w repo.WatchSite) (chan
 		"页面内容变更",
 		map[string]any{"text_hash": w.TextHash},
 		map[string]any{"text_hash": textHash, "url": url})
-	s.notify.NotifyAssetChange("站点页面内容变更", fmt.Sprintf(
-		"站点 %s（%s:%d）页面内容发生变化，已排队慢速爬虫复核。前往资产详情查看。",
-		w.Host, w.Host, w.Port),
+	NotifyAssetChangeCooled(w.ProjectID, "content_change", w.Host, notify.NotifyLevelInfo,
+		"站点页面内容变更", fmt.Sprintf(
+			"站点 %s（%s:%d）页面内容发生变化，已排队慢速爬虫复核。前往资产详情查看。",
+			w.Host, w.Scheme, port),
 		map[string]interface{}{"link": fmt.Sprintf("/assets/%d", w.SiteID)})
 
 	crawled = s.maybeStartSlowCrawl(ctx, w, url)
 	return true, crawled, nil
+}
+
+// EnsureSiteWatchSchema 幂等补齐巡检文本样本列（runtime ALTER，githubleak
+// store 同款风格）：存量库可能没跑对应迁移文件，启动时兜底；巡检读样本
+// 撞上缺列时也会懒建重试。
+func EnsureSiteWatchSchema(ctx context.Context) error {
+	r := repo.Default()
+	if r == nil {
+		return fmt.Errorf("数据层未初始化")
+	}
+	_, err := r.Pool().Exec(ctx,
+		`alter table sites add column if not exists content_text_sample text not null default ''`)
+	return err
 }
 
 // maybeStartSlowCrawl 变更站点下发慢爬任务：全局单飞 + 同站 24h 冷却。
@@ -275,6 +308,144 @@ func extractVisibleText(html string) string {
 	html = commentRe.ReplaceAllString(html, " ")
 	html = tagRe.ReplaceAllString(html, " ")
 	return spaceRe.ReplaceAllString(html, " ")
+}
+
+// digitsRe 时间/日期/计数器样式数字串：4 位以上连续数字打平，页面上的
+// 时钟、访问量、验证码尾号不再参与变更判定。
+var digitsRe = regexp.MustCompile(`\d{4,}`)
+
+// normalizeWatchText 巡检文本归一化：剥标签 → 打平长数字串 → 压空白。
+// text hash 与跨轮 Jaccard 对比都基于这里的输出（P3.2）。
+func normalizeWatchText(html string) string {
+	text := extractVisibleText(html)
+	text = digitsRe.ReplaceAllString(text, "#")
+	return spaceRe.ReplaceAllString(text, " ")
+}
+
+// watchTextSampleLimit 跨轮对比用的归一化文本样本只存前 4KB。
+const watchTextSampleLimit = 4096
+
+// truncateWatchSample 按 rune 边界截断到样本上限，避免切出半个 UTF-8 字符。
+func truncateWatchSample(s string) string {
+	if len(s) <= watchTextSampleLimit {
+		return s
+	}
+	cut := watchTextSampleLimit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// watchChangeJaccard 大文本的变更判定线：token 集合 Jaccard 相似度低于此值
+// 才算真变更（误报修复 P3.3）。
+const watchChangeJaccard = 0.85
+
+// watchSmallTextTokens 小文本线：token 数低于此值时 Jaccard 粒度太粗
+// （个别词的增删就能大幅挪动相似度，真变更会被相似度放行），维持 hash
+// 严格比较。
+const watchSmallTextTokens = 200
+
+// watchContentChanged 判定本次巡检是否内容变更（纯函数，便于单测）：
+//   - 旧 hash 为空（从未记过 text）不算变更；
+//   - 任一侧是小文本（<200 token）或没存样本 → 维持 hash 严格比较；
+//   - 大文本 → token 集合 Jaccard 相似度 < 0.85 才算变更，容忍页面上的
+//     小幅编辑与残余动态内容。
+func watchContentChanged(oldHash, newHash, oldSample, newSample string) bool {
+	if oldHash == "" || oldHash == newHash {
+		return false
+	}
+	oldTokens := textTokens(oldSample)
+	newTokens := textTokens(newSample)
+	if len(oldTokens) < watchSmallTextTokens || len(newTokens) < watchSmallTextTokens {
+		return true
+	}
+	return jaccardSimilarity(oldTokens, newTokens) < watchChangeJaccard
+}
+
+// textTokens 归一化文本切 token 集合：连续 ASCII 字母/数字按词成 token，
+// 非 ASCII 字符（中日韩等无空格文字）逐字成 token——整段中文若合成一个
+// token，Jaccard 粒度会粗到完全失真。
+func textTokens(s string) map[string]bool {
+	out := map[string]bool{}
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			out[cur.String()] = true
+			cur.Reset()
+		}
+	}
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			cur.WriteRune(r)
+			continue
+		}
+		flush()
+		if r >= 0x80 {
+			out[string(r)] = true
+		}
+	}
+	flush()
+	return out
+}
+
+// jaccardSimilarity 两个 token 集合的 Jaccard 相似度；双空集合视为完全相同。
+func jaccardSimilarity(a, b map[string]bool) float64 {
+	if len(a) == 0 && len(b) == 0 {
+		return 1
+	}
+	inter := 0
+	for t := range a {
+		if b[t] {
+			inter++
+		}
+	}
+	union := len(a) + len(b) - inter
+	if union == 0 {
+		return 1
+	}
+	return float64(inter) / float64(union)
+}
+
+// loadWatchTextSample 读上次巡检存的归一化文本样本。ok=false 表示读不到
+// （缺列 / 查询失败），调用方退回 hash 比较路径。
+func loadWatchTextSample(ctx context.Context, siteID int64) (string, bool) {
+	r := repo.Default()
+	if r == nil {
+		return "", false
+	}
+	var sample string
+	err := r.Pool().QueryRow(ctx,
+		`select coalesce(content_text_sample, '') from sites where id = $1`, siteID).Scan(&sample)
+	if err == nil {
+		return sample, true
+	}
+	// 42P01 = 列还不存在（迁移没跑全）：懒建一次再试；其余错误按读不到处理
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42P01" {
+		return "", false
+	}
+	if eerr := EnsureSiteWatchSchema(ctx); eerr != nil {
+		log.Printf("[SiteWatch] 文本样本列懒建失败: %v", eerr)
+		return "", false
+	}
+	if rerr := r.Pool().QueryRow(ctx,
+		`select coalesce(content_text_sample, '') from sites where id = $1`, siteID).Scan(&sample); rerr != nil {
+		return "", false
+	}
+	return sample, true
+}
+
+// saveWatchTextSample 落本次归一化文本样本（前 4KB）；失败只记日志，
+// 不影响主流程记账。
+func saveWatchTextSample(ctx context.Context, siteID int64, sample string) error {
+	r := repo.Default()
+	if r == nil {
+		return fmt.Errorf("数据层未初始化")
+	}
+	_, err := r.Pool().Exec(ctx,
+		`update sites set content_text_sample = $2 where id = $1`, siteID, sample)
+	return err
 }
 
 // net_JoinHostPort 兼容 IPv6（host 可能是 v6 地址）。

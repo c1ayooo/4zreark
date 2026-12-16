@@ -145,6 +145,16 @@ func main() {
 		log.Printf("[FATAL] 对话表结构初始化失败: %v", err)
 		os.Exit(2)
 	}
+
+	// 巡航误报修复的小增量 DDL（迁移文件之外的 runtime Ensure，均幂等）：
+	// 通知冷却表 + 站点巡检文本样本列。失败不阻断启动，冷却退化为直发。
+	if err := repo.Default().NotifyCooldowns().Ensure(context.Background()); err != nil {
+		log.Printf("[WARN] 通知冷却表初始化失败（冷却将退化为直发）: %v", err)
+	}
+	if err := service.EnsureSiteWatchSchema(context.Background()); err != nil {
+		log.Printf("[WARN] 站点巡检文本样本列初始化失败: %v", err)
+	}
+
 	if n, err := service.SeedSentinelSkills(context.Background()); err != nil {
 		log.Printf("[WARN] 内置审计技能写入失败（界面将回退到内置清单）: %v", err)
 	} else if n > 0 {
@@ -466,6 +476,15 @@ func main() {
 		siteWatchService.Start()
 		defer siteWatchService.Stop()
 		log.Println("Asset cruise v2 started (discovery + site watch)")
+
+		// ICP 备案号裂变反查：周期把 sites.icp 交给测绘引擎反查新域名入候选池。
+		// 开关与节奏在 config icp_fission 段（ZRE_ICP_FISSION_* 可覆盖）。
+		if config.ICPFissionEnabled() {
+			icpFissionSvc := service.GetICPFissionService()
+			icpFissionSvc.Start(context.Background())
+			defer icpFissionSvc.Stop()
+			log.Println("ICP fission scheduler started")
+		}
 
 		// 证书到期检测：每日扫 sites.cert_not_after，7 天内 critical / 30 天内 warning
 		certExpiryService := service.NewCertExpiryService()

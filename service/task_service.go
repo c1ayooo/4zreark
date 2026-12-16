@@ -101,6 +101,38 @@ func deniedTargets(targets []string) []string {
 	return bad
 }
 
+// stampEngineKeys 把测绘引擎 key 盖章进任务配置（fofa/hunter/quake/zoomeye/shodan
+// 五个 spacemap 引擎 + securitytrails 被动子域源）。worker 不连数据库，
+// engineSourcesForTask 在 worker 上只能拿到任务级 key，不盖章的话引擎枚举
+// 会静默退化成只认全局配置。任务级显式值优先：用户在任务里单独填的 key
+// 不被 sources 表/全局配置覆盖；本地 master 执行时重复解析一次无副作用。
+
+// engineKeysForStamp 与 seed_expand 的 companyEngineKeys 同风格：包级变量
+// 便于单测替换解析结果（无库测试不用起 PG）。
+var engineKeysForStamp = func(ctx context.Context) map[string]string {
+	return NewSourceService().EngineKeys(ctx)
+}
+
+func stampEngineKeys(ctx context.Context, cfg *models.TaskConfig) {
+	resolved := engineKeysForStamp(ctx)
+	fields := map[string]*string{
+		"fofa":           &cfg.FofaKey,
+		"hunter":         &cfg.HunterKey,
+		"quake":          &cfg.QuakeKey,
+		"zoomeye":        &cfg.ZoomeyeKey,
+		"shodan":         &cfg.ShodanKey,
+		"securitytrails": &cfg.SecurityTrailsKey,
+	}
+	for provider, field := range fields {
+		if strings.TrimSpace(*field) != "" {
+			continue
+		}
+		if v := strings.TrimSpace(resolved[provider]); v != "" {
+			*field = v
+		}
+	}
+}
+
 // CreateTask creates a new task.
 //
 // 归属规则：一个任务必须属于且只属于一个项目；项目可以有多个任务。
@@ -166,6 +198,11 @@ func (s *TaskService) CreateTask(task *models.Task) error {
 
 	// nuclei 误报黑名单：把平台生效值盖章随任务下发（worker 不读平台设置）。
 	task.Config.DenyTemplateIDs = ResolveNucleiDenyTemplateIDs(ctx)
+
+	// 测绘引擎 key 盖章：worker 不连数据库，sources 表解析在 worker 上会退化
+	// （EngineKeys 只剩全局配置兜底）。与黑名单同理，master 建任务时把解析
+	// 结果随任务下发；任务级显式 key 优先，已设置的不覆盖。
+	stampEngineKeys(ctx, &task.Config)
 
 	// UA 会话种子必须由 master 物化：worker 不持库，只消费随任务下发的内容。
 	// 同一项目共享 seed，站点键（host）在请求侧再参与 HMAC，因此不同站仍不同 UA。

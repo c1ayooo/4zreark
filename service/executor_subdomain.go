@@ -76,11 +76,16 @@ loop:
 func (e *TaskExecutor) engineSourcesForTask(ctx context.Context, task *models.Task) (bool, []string, map[string]string) {
 	// sources 表 + 全局配置
 	keys := NewSourceService().EngineKeys(ctx)
-	// 任务级 key 优先
+	// 任务级 key 优先（master 建任务时已把 sources 表解析结果盖章进 task.Config，
+	// worker 上 sources 表不可达，靠的就是这里）。securitytrails 不是 spacemap
+	// 引擎、不进 APISources，只作为被动子域源 key 透传给 reconsub.Options。
 	taskKeys := map[string]string{
-		"fofa":   task.Config.FofaKey,
-		"hunter": task.Config.HunterKey,
-		"quake":  task.Config.QuakeKey,
+		"fofa":           task.Config.FofaKey,
+		"hunter":         task.Config.HunterKey,
+		"quake":          task.Config.QuakeKey,
+		"zoomeye":        task.Config.ZoomeyeKey,
+		"shodan":         task.Config.ShodanKey,
+		"securitytrails": task.Config.SecurityTrailsKey,
 	}
 	for p, v := range taskKeys {
 		if strings.TrimSpace(v) != "" {

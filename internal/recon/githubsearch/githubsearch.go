@@ -108,16 +108,24 @@ var dorkLibrary = []DorkTemplate{
 	{ID: "org-config-php", Category: "org 定向", Title: "目标域名 config.php", Query: `"{domain}" filename:config.php`},
 }
 
-// Templates 返回模板库（按分类原序）
+// Templates 返回模板库（按分类原序）= 内置 dork 库 + LLM 厂商词包模板。
+// LLM 词包（大模型密钥分类）由 configs/llm_providers.json（或内置默认）推导，
+// 见 llm_providers.go；交互检索与 TemplateByID 因此能直接选用 llm-* 模板。
 func Templates() []DorkTemplate {
-	out := make([]DorkTemplate, len(dorkLibrary))
-	copy(out, dorkLibrary)
-	return out
+	llm := LLMTemplates()
+	out := make([]DorkTemplate, 0, len(dorkLibrary)+len(llm))
+	out = append(out, dorkLibrary...)
+	return append(out, llm...)
 }
 
-// TemplateByID 按 ID 取模板
+// TemplateByID 按 ID 取模板（内置 dork 库 + LLM 词包模板）。
 func TemplateByID(id string) (DorkTemplate, bool) {
 	for _, t := range dorkLibrary {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	for _, t := range LLMTemplates() {
 		if t.ID == id {
 			return t, true
 		}

@@ -713,6 +713,11 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 			// 补上「查完就停」的断点。写种子，因此用 seed:write。
 			protected.POST("/icp/queries/:id/promote", middleware.RequirePermission("seed:write"), icpHandler.Promote)
 
+			// 备案号裂变反查：把 sites.icp 收集到的备案号交给测绘引擎反查新域名，
+			// 入资产候选池。触发型动作与入队同级权限（run:execute）。
+			icpFissionHandler := api.NewICPFissionHandler()
+			protected.POST("/icp/fission/run", middleware.RequirePermission("run:execute"), icpFissionHandler.Run)
+
 			// 通知管理
 			notifyHandler := api.NewNotifyHandler()
 			notifyGroup := protected.Group("/notify")

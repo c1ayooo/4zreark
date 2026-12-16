@@ -64,9 +64,11 @@ func (r ProbeResult) Reachable() bool { return r.Outcome == ProbeReachable }
 // Inconclusive 表示这个结果既不能证明活、也不能证明死。
 func (r ProbeResult) Inconclusive() bool { return r.Outcome == ProbeInconclusive }
 
-// 探测使用的默认参数。超时给 8 秒：国内站点首次 TLS 握手常见 3–5 秒。
+// 探测使用的默认参数。超时给 15 秒：国内站点冷连接的 TLS 握手加慢响应
+// 常见 5–10 秒，8 秒窗口会把慢站误判成 timeout，累计到阈值就冤判失联
+// （误报修复 P4.1）。
 const (
-	probeTimeout = 8 * time.Second
+	probeTimeout = 15 * time.Second
 	// 指纹只看头部特征，正文读 256KB 足够，避免被大文件拖住
 	probeBodyLimit = 256 << 10
 )

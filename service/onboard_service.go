@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/internal/enterprise"
+	"github.com/c1ayooo/4zreark/internal/recon/spacemap/icpquery"
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/service/pipeline"
@@ -174,20 +175,14 @@ func (s *EnterpriseService) onboardByDomain(ctx context.Context, r *repo.Repo, i
 		log.Printf("[onboard] 种子 %s 已存在或写入失败: %v", domain, err)
 	}
 
-	// 工信部反查主办单位（同步直查，限两页；失败不阻塞主流程）
+	// 反查主办单位：工信部接口不支持按域名查询，走「本库备案号 → 引擎反查」；
+	// 失败不阻塞主流程，降级为直接按种子建扫描任务。
 	company := ""
-	icp := NewICPService()
-	filings, _, err := icp.QueryDirect(ctx, domain, 1, 40, 2)
-	if err != nil {
-		log.Printf("[onboard] 工信部反查 %s 失败: %v", domain, err)
-		out.JobErrors = append(out.JobErrors, fmt.Sprintf("工信部反查失败: %v", err))
+	if c, err := reverseCompanyByDomain(ctx, r, in.ProjectID, domain); err != nil {
+		log.Printf("[onboard] 域名 %s 反查主办单位失败: %v", domain, err)
+		out.JobErrors = append(out.JobErrors, err.Error())
 	} else {
-		for _, f := range filings {
-			if strings.TrimSpace(f.UnitName) != "" {
-				company = strings.TrimSpace(f.UnitName)
-				break
-			}
-		}
+		company = c
 	}
 
 	if company == "" {
@@ -219,6 +214,62 @@ func (s *EnterpriseService) onboardByDomain(ctx context.Context, r *repo.Repo, i
 	out.Jobs = start.Jobs
 	out.JobErrors = append(out.JobErrors, start.JobErrors...)
 	return out, nil
+}
+
+// reverseCompanyByDomain 域名 → 主办单位。
+//
+// 路线说明：工信部官方接口（icpAbbreviateInfo/queryByCondition）查询体只有
+// unitName / serviceLicence / serviceType，没有按域名查的字段——此前把域名
+// 塞进 unitName 去查必然返回空，属于无效查询。因此这里两级探查：
+//  1. 本库 sites.icp（含最终跳转宿主）已收集到备案号 → 用测绘引擎 icp 反查，
+//     从 fofa 结果行提取 company 字段作为主办单位（icpquery fofa 能力的
+//     KindCompany 提取口径；quake 行无单位名）；
+//  2. 没有备案号 → 返回明确错误，不再向工信部发注定无效的查询。
+func reverseCompanyByDomain(ctx context.Context, r *repo.Repo, projectID int64, domain string) (string, error) {
+	raws, err := r.SiteICPsByHost(ctx, projectID, domain)
+	if err != nil {
+		return "", fmt.Errorf("查询站点备案号失败: %w", err)
+	}
+	icps := normalizeFissionICPs(raws)
+	if len(icps) == 0 {
+		return "", errors.New("域名无法反查主办单位（工信部接口不支持按域名查询，且 sites 尚未收集到该域名的备案号；可先跑一轮探活让备案号落库）")
+	}
+
+	keys := icpFissionEngineKeys(ctx)
+	engine := ""
+	// company 字段只有 fofa 结果行带，quake 只能反查出备案号本身，故 fofa 优先。
+	for _, cand := range []string{"fofa", "quake"} {
+		if icpquery.Supported(cand) && strings.TrimSpace(keys[cand]) != "" {
+			engine = cand
+			break
+		}
+	}
+	if engine == "" {
+		return "", fmt.Errorf("域名无法反查主办单位：sites 已有备案号 %s，但未配置 fofa/quake 引擎 key", icps[0])
+	}
+
+	// 最多试 3 个备案号：sites.icp 逗号分隔的多号可能分属不同主体。
+	for i, icp := range icps {
+		if i >= 3 {
+			break
+		}
+		query, ok := icpquery.QueryFor(engine, icpquery.KindICP, icp)
+		if !ok {
+			continue
+		}
+		rows, err := icpFissionSearchRows(ctx, keys, engine, query, 100)
+		if err != nil {
+			return "", fmt.Errorf("备案号 %s 引擎反查失败: %w", icp, err)
+		}
+		for _, k := range icpquery.KeysFromRows(engine, rows) {
+			if k.Kind == icpquery.KindCompany && strings.TrimSpace(k.Value) != "" {
+				return strings.TrimSpace(k.Value), nil
+			}
+		}
+	}
+	// fofa icp 语法的结果行实测可能只带 icp 字段不带 company——拿不到单位名
+	// 就如实放弃，不猜。
+	return "", fmt.Errorf("备案号 %s 引擎反查结果行不含主办单位（company）字段，无法确定主办单位", icps[0])
 }
 
 // watchOnboardJobs 等全部采集任务到终态后创建一轮扫描任务（只建一次）。

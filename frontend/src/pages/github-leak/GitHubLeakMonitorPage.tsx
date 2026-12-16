@@ -14,6 +14,7 @@ import {
 import { githubMonitorApi } from '@/api/githubMonitor'
 import { GlobalFindingsTable } from '@/components/github-leak/GlobalFindingsTable'
 import { OpsBar } from '@/components/github-leak/OpsBar'
+import { StatsCharts } from '@/components/github-leak/StatsCharts'
 import { SuppressionCard } from '@/components/github-leak/SuppressionCard'
 import { TokenPoolCard } from '@/components/github-leak/TokenPoolCard'
 import { LEAK_OPS_KEY } from '@/components/github-leak/shared'
@@ -120,6 +121,8 @@ export default function GitHubLeakMonitorPage() {
           </div>
 
           <OpsBar />
+
+          <StatsCharts stats={stats} />
 
           <GlobalFindingsTable />
 

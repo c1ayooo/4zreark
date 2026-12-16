@@ -961,11 +961,17 @@ func TestServiceReadPathsApplyLookbackCutoff(t *testing.T) {
 // 新命中 IM 通知（docs 方案 §通知链路）：命中入库 → 聚合一条事件广播；
 // 开关关闭后不再发布。fake persistence 对同一候选恒返回"新增"，
 // 这里只验证服务层聚合/开关语义，指纹去重语义由 store 层测试覆盖。
+// 片段需带上下文打分证据（api_key 变量名 + sk-/长随机串形态）：打分阈值
+// （Settings.MinScore，默认 70）上线后，无值证据的裸关键词命中只入库不通知。
 func TestServiceNotifiesNewFindingsAndRespectsSwitch(t *testing.T) {
 	store := newServiceTestPersistence()
 	provider := &serviceTestProvider{result: SearchResult{
 		ETag: `"etag-1"`, RateRemaining: 19,
-		Items: []SearchItem{{Repository: "owner/repo", Path: "config.env", BlobSHA: "blob", HTMLURL: "https://github.com/owner/repo/blob/main/config.env"}},
+		Items: []SearchItem{{
+			Repository: "owner/repo", Path: "config.env", BlobSHA: "blob",
+			HTMLURL:   "https://github.com/owner/repo/blob/main/config.env",
+			Fragments: []string{"storage_service_api_key = a1b2c3d4e5f6g7h8i9j0k1"},
+		}},
 	}}
 	detector := serviceTestDetector{candidates: []Candidate{{
 		Line: 1, SecretType: "github_token", Confidence: "likely", Severity: "critical",

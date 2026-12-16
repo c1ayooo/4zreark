@@ -78,6 +78,15 @@ type Settings struct {
 	// 早于窗口的陈旧代码不入库（GitHub Code Search 无日期限定，靠元数据请求兜底）。
 	// 未配置(0)=默认 365；范围 1-3650。
 	LookbackDays int `json:"lookback_days,omitempty"`
+	// MinScore 上下文打分阈值（scorer.go 0-100 启发式）：低于阈值的命中照常入库
+	//（score 照存）但不进 IM 通知，并计入 filtered_noise 运营统计。
+	// 未配置(0)=默认 70；负数=关闭阈值（全部放行）。
+	MinScore int `json:"min_score,omitempty"`
+	// BuiltinLLMScan 内置大模型厂商密钥全局扫描开关（service 层把词包主 env 变量
+	// 编译为 ProjectID=0 的伪规则，全局命中不随项目）。本仓库自有部署期望恒开：
+	// Normalize 把零值兜底为 true——当前无持久化开关面，字段先行占位，后续接入
+	// 设置存储时改 *bool（bool 无法区分「未设置」与「显式关闭」）。
+	BuiltinLLMScan bool `json:"builtin_llm_scan"`
 }
 
 // ResolveLookbackDays 路径时效回溯窗口生效值（默认 365；越界回落默认值）。
@@ -138,6 +147,17 @@ func (s Settings) ResolveExcludeNoisePaths() bool {
 	return s.ExcludeNoisePaths == nil || *s.ExcludeNoisePaths
 }
 
+// ResolveMinScore 打分阈值生效值（未配置默认 70；负数=关闭阈值，全部放行）。
+func (s Settings) ResolveMinScore() int {
+	if s.MinScore < 0 {
+		return 0
+	}
+	if s.MinScore == 0 {
+		return DefaultMinScore
+	}
+	return s.MinScore
+}
+
 // Normalize validates settings and applies conservative defaults. The request
 // interval is a hard safety boundary and can never be configured below 31s.
 func (s Settings) Normalize() (Settings, error) {
@@ -175,6 +195,14 @@ func (s Settings) Normalize() (Settings, error) {
 	if s.LookbackDays < 1 || s.LookbackDays > MaxLookbackDays {
 		return Settings{}, fmt.Errorf("lookback_days must be between 1 and %d", MaxLookbackDays)
 	}
+	if s.MinScore == 0 {
+		s.MinScore = DefaultMinScore
+	}
+	// MinScore 负数保持原样：它是「显式关闭阈值」的标记（ResolveMinScore 负数
+	// 映射为 0 = 全部放行）；不能归一到 0，否则会被 Resolve 的零值默认重新打开。
+	// BuiltinLLMScan 零值兜底为 true：本仓库自有部署期望内置大模型密钥扫描恒开。
+	// bool 无法区分「未设置」与「显式关闭」，显式关闭需等设置存储接入后改 *bool。
+	s.BuiltinLLMScan = true
 	// Named rules take precedence. Clearing the legacy field prevents an old
 	// keywords value from becoming a hidden extra request after rules are added.
 	if len(s.Rules) > 0 {
@@ -364,6 +392,18 @@ func compiledRules(settings Settings, includeDisabled bool) ([]keywordRule, erro
 	return rules, nil
 }
 
+// CanonicalQuery 返回关键词集合的规范化 AND 查询（与监控规则编译同源）。
+// service 层合并内置 LLM 伪规则时用它做查询去重：伪规则与项目规则撞出同一
+// canonical 查询会被 Settings.Normalize 拒绝（duplicate canonical query），
+// 会导致整轮规则同步失败——合并时必须提前跳过。
+func CanonicalQuery(keywords []string) (string, error) {
+	rule, err := newKeywordRule(keywords)
+	if err != nil {
+		return "", err
+	}
+	return rule.Query, nil
+}
+
 func normalizeRuleQuery(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if !utf8.ValidString(value) || len(value) < 2 || len(value) > maxRuleQueryBytes || !strings.HasSuffix(value, " in:file") {
@@ -442,6 +482,10 @@ type Finding struct {
 	// SecretKey 赋值类命中源码里的实际字段名（如 ALIYUN_AK），与明文成对展示；
 	// 强特征命中无 key，序列化时省略。
 	SecretKey string `json:"secret_key,omitempty"`
+	// Score 上下文打分（scorer.go 0-100 启发式）：低于 MinScore 阈值的命中照常
+	// 入库但不通知；ScoreReasons 为逐条中文理由（JSONB 落库）。
+	Score        int      `json:"score"`
+	ScoreReasons []string `json:"score_reasons,omitempty"`
 	// SourceUpdatedAt 命中文件在默认分支上最近一次提交时间（路径时效校验产物）。
 	SourceUpdatedAt *time.Time `json:"source_updated_at,omitempty"`
 	FirstSeenAt     time.Time  `json:"first_seen_at"`
@@ -450,6 +494,7 @@ type Finding struct {
 
 // Candidate 由检测层产出，GitHub 原始响应不进入候选对象；明文经脏值过滤后
 // 与指纹、脱敏摘要一起进入 Upsert（SourceUpdatedAt 由时效校验填充）。
+// Score/ScoreReasons 由调用方在入库前按命中上下文打分（scorer.go）。
 type Candidate struct {
 	ProjectID       int64
 	RuleName        string
@@ -466,6 +511,8 @@ type Candidate struct {
 	HTMLURL         string
 	SecretValue     string `json:"-"`
 	SecretKey       string
+	Score           int
+	ScoreReasons    []string
 	SourceUpdatedAt time.Time
 }
 
@@ -522,6 +569,19 @@ type Stats struct {
 	Resolved      int `json:"resolved"`
 	Likely        int `json:"likely"`
 	Suspected     int `json:"suspected"`
+
+	// 可视化扩展（GET /github-monitor/stats 的图表数据源）：
+	// Severity 档位→条数；Trend 近 30 天每日新增（按 first_seen_at，缺日补零）；
+	// ScoreBuckets 打分直方四桶（<50 含未评分存量 / 50-69 / 70-84 / 85-100）。
+	Severity     map[string]int `json:"severity"`
+	Trend        []TrendPoint   `json:"trend"`
+	ScoreBuckets [4]int         `json:"score_buckets"`
+}
+
+// TrendPoint 一天的命中新增量。
+type TrendPoint struct {
+	Day   string `json:"day"`   // YYYY-MM-DD
+	Count int    `json:"count"`
 }
 
 // SearchQuota search 桶实时配额快照（GET /rate_limit 采集，不计入配额）。

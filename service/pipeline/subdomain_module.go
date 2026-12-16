@@ -60,6 +60,8 @@ type SubdomainScanConfig struct {
 	FofaKey           string
 	HunterKey         string
 	QuakeKey          string
+	ZoomeyeKey        string
+	ShodanKey         string
 	SecurityTrailsKey string
 
 	// 其他
@@ -128,6 +130,8 @@ func NewSubdomainScanModuleWithConfig(ctx context.Context, nextModule ModuleRunn
 			"fofa":           scanConfig.FofaKey,
 			"hunter":         scanConfig.HunterKey,
 			"quake":          scanConfig.QuakeKey,
+			"zoomeye":        scanConfig.ZoomeyeKey,
+			"shodan":         scanConfig.ShodanKey,
 			"securitytrails": scanConfig.SecurityTrailsKey,
 		},
 	}

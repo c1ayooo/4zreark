@@ -814,7 +814,8 @@ func (e *TaskExecutor) processTask(ctx context.Context, task *models.Task, jobID
 		})
 
 	case models.TaskTypeCollection:
-		e.executeStreamingPipeline(ctx, task, jobID, buildCollectionConfig(task))
+		e.executeStreamingPipeline(ctx, task, jobID,
+			buildCollectionConfig(task, engineAPI, engineSources, engineKeys))
 
 	case models.TaskTypeSubdomain:
 		e.executeStreamingPipeline(ctx, task, jobID, &pipeline.PipelineConfig{
@@ -1046,7 +1047,9 @@ func (e *TaskExecutor) buildCustomConfig(task *models.Task) *pipeline.PipelineCo
 // buildCollectionConfig 构造「信息收集」预设：除漏洞验证外默认全跑。
 // 用户显式给的 scan_types 仍会在 executeStreamingPipeline 里覆盖本预设
 // （高级自定义场景）；空列表则保留这里的全集。
-func buildCollectionConfig(task *models.Task) *pipeline.PipelineConfig {
+// 测绘引擎三件套由调用方传入（engineSourcesForTask 已按「配了 key 才启用」
+// 过滤），与 full/subdomain 分支同源，避免信息收集任务白跑引擎枚举。
+func buildCollectionConfig(task *models.Task, engineAPI bool, engineSources []string, engineKeys map[string]string) *pipeline.PipelineConfig {
 	collectionMaxPorts := config.GetConfig().Collection.MaxPortsPerHost
 	config := pipeline.DefaultPipelineConfig()
 	pipeline.CollectionModuleSet().ApplyTo(config)
@@ -1062,10 +1065,13 @@ func buildCollectionConfig(task *models.Task) *pipeline.PipelineConfig {
 	config.SkipCDN = true
 	config.SubdomainMaxEnumTime = 15
 	config.SubdomainResolveIP = true
-	log.Printf("[TaskExecutor] Built collection config for task %s: subdomain=%v takeover=%v probe=%v port=%v fingerprint=%v crawler=%v js=%v api=%v dir=%v sensitive=%v vuln=%v",
+	config.SubdomainEnableAPI = engineAPI
+	config.SubdomainAPISources = engineSources
+	config.SubdomainEngineKeys = engineKeys
+	log.Printf("[TaskExecutor] Built collection config for task %s: subdomain=%v takeover=%v probe=%v port=%v fingerprint=%v crawler=%v js=%v api=%v dir=%v sensitive=%v vuln=%v engine=%v",
 		task.ID.Hex(), config.SubdomainScan, config.SubdomainCheckTakeover, config.SubdomainHTTPProbe,
 		config.PortScan, config.Fingerprint, config.WebCrawler, config.JsAudit, config.ApiProbe,
-		config.DirScan, config.SensitiveScan, config.VulnScan)
+		config.DirScan, config.SensitiveScan, config.VulnScan, config.SubdomainAPISources)
 	return config
 }
 

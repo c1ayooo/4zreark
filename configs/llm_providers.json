@@ -1,0 +1,58 @@
+[
+  {
+    "slug": "deepseek",
+    "name": "DeepSeek",
+    "env_vars": ["DEEPSEEK_API_KEY", "DEEPSEEK_KEY", "DEEPSEEK_TOKEN", "DEEPSEEK_SECRET"],
+    "keywords": ["deepseek"],
+    "endpoints": ["api.deepseek.com"]
+  },
+  {
+    "slug": "moonshot",
+    "name": "月之暗面 Kimi",
+    "env_vars": ["MOONSHOT_API_KEY", "KIMI_API_KEY", "MOONSHOT_KEY"],
+    "keywords": ["moonshot", "kimi", "月之暗面"],
+    "endpoints": ["api.moonshot.cn"]
+  },
+  {
+    "slug": "dashscope",
+    "name": "阿里云通义千问/百炼",
+    "env_vars": ["DASHSCOPE_API_KEY", "DASHSCOPE_KEY", "QWEN_API_KEY", "QWEN_KEY", "BAILIAN_API_KEY"],
+    "keywords": ["dashscope", "通义千问", "百炼", "qwen"],
+    "endpoints": ["dashscope.aliyuncs.com"]
+  },
+  {
+    "slug": "zhipu",
+    "name": "智谱 GLM",
+    "env_vars": ["ZHIPUAI_API_KEY", "ZHIPU_API_KEY", "GLM_API_KEY"],
+    "keywords": ["zhipuai", "智谱", "glm"],
+    "endpoints": ["open.bigmodel.cn"]
+  },
+  {
+    "slug": "minimax",
+    "name": "MiniMax",
+    "env_vars": ["MINIMAX_API_KEY", "MINIMAX_GROUP_ID"],
+    "keywords": ["minimax"],
+    "endpoints": ["api.minimaxi.com", "api.minimax.chat"]
+  },
+  {
+    "slug": "siliconflow",
+    "name": "SiliconFlow 硅基流动",
+    "env_vars": ["SILICONFLOW_API_KEY"],
+    "keywords": ["siliconflow", "硅基流动"],
+    "endpoints": ["api.siliconflow.cn"]
+  },
+  {
+    "slug": "ark",
+    "name": "火山方舟/豆包",
+    "env_vars": ["ARK_API_KEY", "VOLC_API_KEY"],
+    "keywords": ["volcengine", "方舟", "doubao", "豆包"],
+    "endpoints": ["ark.cn-beijing.volces.com"]
+  },
+  {
+    "slug": "spark",
+    "name": "讯飞星火",
+    "env_vars": ["SPARK_API_KEY", "SPARK_API_SECRET"],
+    "keywords": ["xf-yun", "星火", "spark-api"],
+    "endpoints": ["spark-api-open.xf-yun.com"]
+  }
+]

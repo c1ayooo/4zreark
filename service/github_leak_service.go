@@ -85,6 +85,9 @@ func (s *GithubLeakService) Scan(ctx context.Context, in LeakScanInput) (*LeakSc
 	if err != nil {
 		return nil, err
 	}
+	// 上下文打分：命中结果带 score 供人工排序研判（不做阈值过滤——交互检索
+	// 由人看全量，阈值分流是监控轮的语义）。端点词表进程内缓存，取一次。
+	llmEndpoints := githubsearch.LLMEndpoints()
 
 	out := &LeakScanResult{Query: query}
 	perPage := 100
@@ -110,7 +113,13 @@ func (s *GithubLeakService) Scan(ctx context.Context, in LeakScanInput) (*LeakSc
 				RepoPushedAt: parseGithubTime(m.PushedAt),
 			}
 			out.Items++
-			out.Candidates = append(out.Candidates, detector.Detect(query, item)...)
+			detected := detector.Detect(query, item)
+			fragment := githubleak.JoinScoreFragments(m.Fragments)
+			for i := range detected {
+				detected[i].Score, detected[i].ScoreReasons = githubleak.ScoreFinding(
+					m.Path, fragment, query+"\n"+detected[i].SecretKey, llmEndpoints)
+			}
+			out.Candidates = append(out.Candidates, detected...)
 			if len(out.Candidates) >= maxResults {
 				break
 			}

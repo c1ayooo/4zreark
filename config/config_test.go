@@ -21,3 +21,27 @@ func TestJWTSecretIsDefault(t *testing.T) {
 		t.Error("空串密钥应判为默认值（与默认串同等拦截）")
 	}
 }
+
+// TestICPFissionDefaults 锁定裂变反查的默认值口径：
+// 开关未配置（nil）默认开启（yaml 模板可不写这段），间隔与单轮限额有兜底。
+func TestICPFissionDefaults(t *testing.T) {
+	old := cfg
+	t.Cleanup(func() { cfg = old })
+
+	cfg = &Config{}
+	if !ICPFissionEnabled() {
+		t.Error("未配置 enabled 应默认开启")
+	}
+	off := false
+	cfg.ICPFission.Enabled = &off
+	if ICPFissionEnabled() {
+		t.Error("显式 false 应关闭")
+	}
+
+	cfg = &Config{}
+	cfg.ICPFission.Normalize()
+	if cfg.ICPFission.IntervalHours != 6 || cfg.ICPFission.PerRunLimit != 10 {
+		t.Errorf("默认值应为 interval=6h per_run=10，实际 %d/%d",
+			cfg.ICPFission.IntervalHours, cfg.ICPFission.PerRunLimit)
+	}
+}

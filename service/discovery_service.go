@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -121,6 +122,63 @@ type DiscoverySummary struct {
 // discoveryRootsCap 发现轮每项目最多展开的根域数（与 crt.sh 配额共用，
 // 两个源都按这份根域清单走）。
 const discoveryRootsCap = 5
+
+// 候选质量参数（误报修复 P2）：预检并发与单域超时、高置信线。
+const (
+	discoveryPrecheckWorkers = 8               // DNS 预检 worker 池
+	discoveryPrecheckTimeout = 3 * time.Second // 单域解析超时
+	discoveryHighConfidence  = 55              // ≥ 此线才计入「高置信」（crt.sh=60/引擎=55/被动 DNS=50）
+)
+
+// discoveryResolve 抽成变量：单测注入假解析器即可覆盖预检逻辑，不真发 DNS。
+var discoveryResolve = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// prefilterUnresolvable 候选存活预检：并发纯 DNS 解析（worker 池 + 每域独立
+// 超时），解析失败（NXDOMAIN/无记录）的域名不进候选池。被动源难免混入已
+// 消失的域名——证书过期后 crt.sh 仍返回、被动 DNS 库陈旧，人工确认列表
+// 不该被死线索刷屏。全程只解析不接触目标主机，符合巡航被动原则。
+// lookup 注入便于单测；非常规形态（通配符残留等）跳过预检直接放行。
+func prefilterUnresolvable(ctx context.Context, items []repo.AssetCandidate, workers int, perTimeout time.Duration, lookup func(context.Context, string) ([]net.IPAddr, error)) ([]repo.AssetCandidate, int) {
+	if len(items) == 0 {
+		return items, 0
+	}
+	if workers <= 0 {
+		workers = discoveryPrecheckWorkers
+	}
+	alive := make([]bool, len(items))
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for i, it := range items {
+		host := strings.ToLower(strings.TrimSpace(it.Value))
+		if it.Kind != "domain" || host == "" || strings.ContainsAny(host, "*@ ") || !strings.Contains(host, ".") {
+			alive[i] = true
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, host string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			lctx, cancel := context.WithTimeout(ctx, perTimeout)
+			defer cancel()
+			ips, err := lookup(lctx, host)
+			alive[i] = err == nil && len(ips) > 0
+		}(i, host)
+	}
+	wg.Wait()
+	kept := make([]repo.AssetCandidate, 0, len(items))
+	dropped := 0
+	for i, it := range items {
+		if alive[i] {
+			kept = append(kept, it)
+		} else {
+			dropped++
+		}
+	}
+	return kept, dropped
+}
 
 // collectDiscoveryRoots 挑出参与本轮发现的启用 domain 种子根域（纯函数）。
 // 禁用种子不参与发现轮：用户关掉的种子不该继续烧配额。
@@ -255,10 +313,34 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 	if len(items) == 0 {
 		return summary, nil
 	}
-	inserted, err := s.candidates().UpsertCandidates(ctx, projectID, items)
+	// 存活预检：NXDOMAIN 的域不进候选（误报修复 P2.1）
+	items, dnsDropped := prefilterUnresolvable(ctx, items, discoveryPrecheckWorkers, discoveryPrecheckTimeout, discoveryResolve)
+	if len(items) == 0 {
+		if dnsDropped > 0 {
+			log.Printf("[Discovery] 项目 %d 本轮 %d 个新域名全部解析失败，未入候选", projectID, dnsDropped)
+		}
+		return summary, nil
+	}
+	// confidence 接入决策（误报修复 P2.2）：≥55 才计入「高置信」，被动 DNS(50)
+	// 照常入库但不进值得关注计数。分两批落库，各自的实际新增数都拿得到。
+	high := make([]repo.AssetCandidate, 0, len(items))
+	low := make([]repo.AssetCandidate, 0)
+	for _, c := range items {
+		if c.Confidence >= discoveryHighConfidence {
+			high = append(high, c)
+		} else {
+			low = append(low, c)
+		}
+	}
+	insertedHigh, err := s.candidates().UpsertCandidates(ctx, projectID, high)
 	if err != nil {
 		return nil, err
 	}
+	insertedLow, err := s.candidates().UpsertCandidates(ctx, projectID, low)
+	if err != nil {
+		return nil, err
+	}
+	inserted := insertedHigh + insertedLow
 	summary.NewCount = inserted
 	if inserted > 0 {
 		pending, _ := s.candidates().CountPending(ctx, projectID)
@@ -266,9 +348,16 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 		if p, err := repo.NewAssetRepo().GetProject(ctx, projectID); err == nil {
 			name = p.Name
 		}
-		s.notify.NotifyAssetChange("巡航发现新资产候选", fmt.Sprintf(
-			"项目「%s」本轮发现 %d 个新资产候选，当前待确认 %d 个。前往项目「发现候选」面板批量确认。",
-			name, inserted, pending),
+		content := fmt.Sprintf(
+			"项目「%s」本轮新增 %d 条资产候选（其中高置信 %d 条），当前待确认 %d 个。前往项目「发现候选」面板批量确认。",
+			name, inserted, insertedHigh, pending)
+		if dnsDropped > 0 {
+			content += fmt.Sprintf("另有 %d 个域名因解析失败未入候选。", dnsDropped)
+		}
+		// 每项目每天最多触达一次（冷却 key 不含 asset 段，项目级事件）
+		NotifyAssetChangeCooled(projectID,
+			fmt.Sprintf("collection:%d:discovery_candidates", projectID), "",
+			notify.NotifyLevelInfo, "巡航发现新资产候选", content,
 			map[string]interface{}{"link": fmt.Sprintf("/projects/%d", projectID)})
 	}
 	return summary, nil

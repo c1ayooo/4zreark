@@ -826,18 +826,72 @@ func missingRuleNames(ctx context.Context, tx pgx.Tx, hitNames []string) ([]stri
 	return out, rows.Err()
 }
 
+// weakFailureThresholdDefault 弱失败（conn_fail/timeout 类）的判死阈值兜底值：
+// connectivity_policies.weak_failure_threshold 列缺失或未配置时生效（误报修复 P4.2）。
+const weakFailureThresholdDefault = 5
+
+// isWeakConnectivityReason 失败权重分级（误报修复 P4.2）：conn_fail/timeout 类
+// （TCP 拒绝、各类超时、HTTP 层错误）更像网络抖动或出口被封锁，判死阈值用
+// weak_failure_threshold（默认 5）；dns_fail/tls_fail 是域名/证书层面的硬信号，
+// 维持 failure_threshold（默认 3）。未知原因码按硬失败处理，行为与旧版一致。
+func isWeakConnectivityReason(reasonCode string) bool {
+	switch strings.TrimSpace(reasonCode) {
+	case "conn_fail", "tcp_timeout", "http_timeout", "timeout", "http_error":
+		return true
+	default:
+		return false
+	}
+}
+
+// streakAllWeakFailures 自上次成功验证以来的失败流水是否全为弱失败。
+// 每次判失联都会写一条 verifications 流水，用「上次 verified 之后」界定
+// 本次连续失败窗口；全为弱失败时判死事件带 suspected_block（疑似出口被
+// 封锁而非站点确认死亡，P4.3）。查询失败按 false 处理，不标封锁。
+func streakAllWeakFailures(ctx context.Context, tx pgx.Tx, siteID int64) bool {
+	rows, err := tx.Query(ctx, `
+SELECT reason_code FROM verifications
+ WHERE site_id = $1 AND status = 'failed'
+   AND id > (SELECT coalesce(max(id), 0) FROM verifications WHERE site_id = $1 AND status = 'verified')`, siteID)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	weak := 0
+	for rows.Next() {
+		var rc string
+		if err := rows.Scan(&rc); err != nil {
+			return false
+		}
+		if !isWeakConnectivityReason(rc) {
+			return false
+		}
+		weak++
+	}
+	return weak > 0 && rows.Err() == nil
+}
+
 // VerifySite 记录一次可达性判定，并按退避阶梯推进下一次检查时间。
 // 失联判死（连续失败达阈值且此前不是 lost）时同事务落 down 事件，
 // 事件时间线里的「宕机」由此而来；恢复侧的 reappear 在 VerifyService。
 func (a *AssetRepo) VerifySite(ctx context.Context, siteID int64, reachable bool, code int, reasonCode string) error {
 	policy := struct {
-		threshold int
-		first     int
-		second    int
-		repeat    int
-	}{3, 24, 72, 168}
-	_ = a.r.pool.QueryRow(ctx, `SELECT failure_threshold, first_hours, second_hours, repeat_hours
-		FROM connectivity_policies WHERE id = 1`).Scan(&policy.threshold, &policy.first, &policy.second, &policy.repeat)
+		threshold     int
+		weakThreshold int
+		first         int
+		second        int
+		repeat        int
+	}{3, weakFailureThresholdDefault, 24, 72, 168}
+	// weak_failure_threshold 列在迁移没跑全的旧库不存在：查询失败走上面的兜底值
+	_ = a.r.pool.QueryRow(ctx, `SELECT failure_threshold, weak_failure_threshold, first_hours, second_hours, repeat_hours
+		FROM connectivity_policies WHERE id = 1`).Scan(&policy.threshold, &policy.weakThreshold, &policy.first, &policy.second, &policy.repeat)
+	if policy.weakThreshold <= 0 {
+		policy.weakThreshold = weakFailureThresholdDefault
+	}
+	// 本次失败按分级取阈值：弱失败要攒更多次才翻 lost
+	effThreshold := policy.threshold
+	if isWeakConnectivityReason(reasonCode) {
+		effThreshold = policy.weakThreshold
+	}
 
 	tx, err := a.r.pool.Begin(ctx)
 	if err != nil {
@@ -871,7 +925,7 @@ func (a *AssetRepo) VerifySite(ctx context.Context, siteID int64, reachable bool
 				state = CASE WHEN consecutive_failures+1 >= $6 THEN 'lost' ELSE state END,
 				lost_since_ms = CASE WHEN consecutive_failures+1 >= $6 AND lost_since_ms = 0
 					THEN (extract(epoch from now())*1000)::bigint ELSE lost_since_ms END
-			WHERE id=$1`, siteID, reasonCode, policy.first, policy.second, policy.repeat, policy.threshold)
+			WHERE id=$1`, siteID, reasonCode, policy.first, policy.second, policy.repeat, effThreshold)
 	}
 	if err != nil {
 		return err
@@ -880,12 +934,16 @@ func (a *AssetRepo) VerifySite(ctx context.Context, siteID int64, reachable bool
 	// 提交成功后触发 OnSiteDown 通知钩子（若已安装）。
 	var downProjectID int64
 	var downValue string
-	if !reachable && prevState != "lost" && prevFailures+1 >= policy.threshold {
+	if !reachable && prevState != "lost" && prevFailures+1 >= effThreshold {
 		if err := tx.QueryRow(ctx, `SELECT project_id, value FROM sites WHERE id = $1`, siteID).
 			Scan(&downProjectID, &downValue); err == nil {
+			after := map[string]any{"state": "lost", "consecutive_failures": prevFailures + 1, "reason": reasonCode}
+			// 连续失败全为弱失败 → 疑似出口被封锁，写进事件内容供通知侧判定（P4.3）
+			if isWeakConnectivityReason(reasonCode) && streakAllWeakFailures(ctx, tx, siteID) {
+				after["suspected_block"] = true
+			}
 			if err := insertEventTx(ctx, tx, downProjectID, siteID, nil, "down", "资产失联",
-				map[string]any{"state": prevState, "consecutive_failures": prevFailures},
-				map[string]any{"state": "lost", "consecutive_failures": prevFailures + 1, "reason": reasonCode}); err != nil {
+				map[string]any{"state": prevState, "consecutive_failures": prevFailures}, after); err != nil {
 				return err
 			}
 		}

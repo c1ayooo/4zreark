@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/internal/lz"
+	"github.com/c1ayooo/4zreark/internal/recon/githubsearch"
 )
 
 const (
@@ -198,6 +199,10 @@ func (s *Service) execute(parent context.Context, settings Settings, provider se
 	// 路径时效：回溯窗口在本轮开始时冻结；策略版本/窗口变化使旧游标与 ETag 失效。
 	lookbackDays := settings.ResolveLookbackDays()
 	cutoff := run.StartedAt.AddDate(0, 0, -lookbackDays)
+	// 上下文打分输入：LLM 端点词表（进程内缓存，读磁盘/内置词包一次）与
+	// 打分阈值（低于阈值的命中照常入库但不通知，计入 filtered_noise）。
+	llmEndpoints := githubsearch.LLMEndpoints()
+	minScore := settings.ResolveMinScore()
 	type recencyResult struct {
 		updatedAt time.Time
 		err       error
@@ -460,9 +465,15 @@ func (s *Service) execute(parent context.Context, settings Settings, provider se
 				s.downgradeLowCredibility(item, detected)
 				s.downgradeStaleSecrets(detected, freshness.updatedAt)
 			}
+			// 上下文打分（入库与通知前）：路径/片段/检索词证据 → 0-100 分。
+			// 低于阈值的候选照常进入 Upsert（score 照存），但入库后从通知集合
+			// 分流并计入 filtered_noise（见下方 UpsertCandidates 之后的分流）。
+			scoreFragments := JoinScoreFragments(item.Fragments)
 			for i := range detected {
 				detected[i].RuleName = rule.Name
 				detected[i].ProjectID = rule.ProjectID
+				detected[i].Score, detected[i].ScoreReasons = ScoreFinding(
+					item.Path, scoreFragments, rule.Query+"\n"+detected[i].SecretKey, llmEndpoints)
 			}
 			candidates = append(candidates, detected...)
 			visitedItems++
@@ -508,7 +519,15 @@ func (s *Service) execute(parent context.Context, settings Settings, provider se
 		run.Detected += len(candidates)
 		inserted, _, upErr := s.store.UpsertCandidates(ctx, candidates, completedAt)
 		if upErr == nil {
-			newFindings = append(newFindings, inserted...)
+			// 打分阈值分流：达标命中进入通知聚合；低于阈值的命中已入库
+			//（score 照存），仅不通知并计入 filtered_noise 运营统计。
+			for _, c := range inserted {
+				if c.Score >= minScore {
+					newFindings = append(newFindings, c)
+				} else {
+					run.FilteredNoise++
+				}
+			}
 		}
 		if upErr != nil {
 			err = upErr

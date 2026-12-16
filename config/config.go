@@ -24,7 +24,53 @@ type Config struct {
 	MCP               MCPConfig          `mapstructure:"mcp"`
 	Sentinel          SentinelConfig     `mapstructure:"sentinel"`
 	Collection        CollectionConfig   `mapstructure:"collection"`
+	Discovery         DiscoveryConfig    `mapstructure:"discovery"`
+	ICPFission        ICPFissionConfig   `mapstructure:"icp_fission"`
 	LLM               LLMConfig          `mapstructure:"llm"`
+}
+
+// DiscoveryConfig 是资产巡航「新内容发现」（discovery）段的开关。
+type DiscoveryConfig struct {
+	// IconReverseLookup favicon 反查开关（默认关闭）：同图标资产确实可能跨
+	// 根域（新收购/独立站），但 favicon 撞图也会把无关主体拉进候选池，是
+	// 巡航误报的主要来源之一。确认业务上可接受时再显式打开。
+	IconReverseLookup bool `mapstructure:"icon_reverse_lookup"`
+}
+
+// ICPFissionConfig 是 ICP 备案号裂变反查（icp_fission 段）：周期性把
+// sites.icp 收集到的备案号交给测绘引擎反查新域名，入 asset_candidates 候选池。
+type ICPFissionConfig struct {
+	// Enabled 总开关；未配置（nil）默认开启，显式 false 关闭。
+	// worker 不启动该服务（只有控制面跑）。
+	Enabled *bool `mapstructure:"enabled"`
+	// IntervalHours 周期调度间隔（小时）。
+	IntervalHours int `mapstructure:"interval_hours"`
+	// PerRunLimit 单轮单项目最多反查的备案号数（防烧额度）。
+	PerRunLimit int `mapstructure:"per_run_limit"`
+}
+
+// ICPFissionEnabled 裂变调度是否启用；未配置时默认开启。
+func ICPFissionEnabled() bool {
+	if cfg == nil || cfg.ICPFission.Enabled == nil {
+		return true
+	}
+	return *cfg.ICPFission.Enabled
+}
+
+// Normalize 补齐裂变默认值。
+func (c *ICPFissionConfig) Normalize() {
+	if c.IntervalHours <= 0 {
+		c.IntervalHours = 6
+	}
+	if c.IntervalHours > 168 {
+		c.IntervalHours = 168
+	}
+	if c.PerRunLimit <= 0 {
+		c.PerRunLimit = 10
+	}
+	if c.PerRunLimit > 100 {
+		c.PerRunLimit = 100
+	}
 }
 
 // CollectionConfig 是「信息收集」预设与阶段编排的开关/阈值。
@@ -492,6 +538,8 @@ func LoadConfig(path string) *Config {
 		applySecurityEnv(cfg)
 		applySentinelEnv(cfg)
 		applyCollectionConfig(cfg)
+		applyDiscoveryEnv(cfg)
+		applyICPFissionEnv(cfg)
 		applyLLMEnv(cfg)
 		cfg.Scanner.NormalizeScanner()
 	})
@@ -520,11 +568,42 @@ func LoadConfigRaw(raw []byte) *Config {
 		applySecurityEnv(cfg)
 		applySentinelEnv(cfg)
 		applyCollectionConfig(cfg)
+		applyDiscoveryEnv(cfg)
+		applyICPFissionEnv(cfg)
 		applyLLMEnv(cfg)
 		cfg.Scanner.NormalizeScanner()
 	})
 
 	return cfg
+}
+
+// applyDiscoveryEnv 应用资产巡航发现的环境变量覆盖（ZRE_DISCOVERY_*）。
+// 默认值保持关闭：config.discovery.icon_reverse_lookup 显式开启才生效。
+func applyDiscoveryEnv(c *Config) {
+	if v := os.Getenv("ZRE_DISCOVERY_ICON_REVERSE"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Discovery.IconReverseLookup = b
+		}
+	}
+}
+
+// applyICPFissionEnv 应用 ICP 裂变反查的环境变量覆盖（ZRE_ICP_FISSION_*）。
+func applyICPFissionEnv(c *Config) {
+	if v := os.Getenv("ZRE_ICP_FISSION_ENABLED"); v != "" {
+		enabled := v == "1" || strings.EqualFold(v, "true")
+		c.ICPFission.Enabled = &enabled
+	}
+	if v := os.Getenv("ZRE_ICP_FISSION_INTERVAL_HOURS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.ICPFission.IntervalHours = n
+		}
+	}
+	if v := os.Getenv("ZRE_ICP_FISSION_PER_RUN_LIMIT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.ICPFission.PerRunLimit = n
+		}
+	}
+	c.ICPFission.Normalize()
 }
 
 // applySentinelEnv 应用提交哨兵的环境变量覆盖（ZRE_SENTINEL_*）。
