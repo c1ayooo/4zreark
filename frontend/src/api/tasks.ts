@@ -257,6 +257,16 @@ export const taskApi = {
       fofa_key: data.config.fofa_key,
       hunter_key: data.config.hunter_key,
       quake_key: data.config.quake_key,
+      // 信息收集执行模式与节奏/爬虫保护/任务级字典。
+      // 这些都是创建页表单字段：此前白名单没带，后端永远收不到，
+      // 「执行模式」下拉与扫描节奏在界面上选了等于没选。
+      collection_mode: data.config.collection_mode,
+      rate_per_sec: data.config.rate_per_sec,
+      target_delay_ms: data.config.target_delay_ms,
+      max_pages: data.config.max_pages,
+      max_depth: data.config.max_depth,
+      subdomain_dict_id: data.config.subdomain_dict_id,
+      dir_dict_id: data.config.dir_dict_id,
     }
     
     const payload = {

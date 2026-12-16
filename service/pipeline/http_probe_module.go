@@ -128,15 +128,33 @@ func (m *HttpProbeModule) probe(target string) {
 		// 同站一致：httpx 进程按目标 host 派生 UA；单目标执行避免批量跨站复用。
 		m.cliScanner.UserAgent = useragent.ForSite(m.seed, host).UserAgent
 		results, err := m.cliScanner.Probe(ctx, []string{target})
-		if err != nil && len(results) == 0 {
-			m.Logf("warn", "%s httpx 探活失败：%v", target, err)
-			return
-		}
-		if len(results) > 0 {
+		if err != nil {
+			// 不在这里放弃：工具目录里的 httpx 可能是同名异物（比如 Python 的
+			// httpx CLI，用法报错退出），曾经直接 return 让 S2 恒为 0 产出。
+			// CLI 失败一律回退纯 Go 探活。
+			m.Logf("warn", "%s httpx 探活失败，回退纯 Go：%v", target, err)
+		} else if len(results) > 0 {
 			r := results[0]
-			if r.Failed || r.StatusCode == 0 {
-				return
+			if !r.Failed && r.StatusCode != 0 {
+				asset = &AssetHttp{
+					Host:         firstNonEmpty(r.Host, host),
+					IP:           r.IP,
+					Port:         r.Port,
+					URL:          firstNonEmpty(r.URL, target),
+					Title:        r.Title,
+					StatusCode:   r.StatusCode,
+					Server:       r.WebServer,
+					Technologies: r.Tech,
+				}
 			}
+		}
+	}
+	if asset == nil {
+		// 纯 Go 探活器只接受裸主机名（内部自己拼 https/http 两种 scheme 尝试）；
+		// 阶段目标来自 raw_records.value，多为完整 URL，原样传入会拼出
+		// https://https://... 非法地址，S2 恒为 0 产出。先剥出 host:port。
+		r := m.goScanner.Probe(ctx, probeHost(target))
+		if r != nil && r.StatusCode != 0 {
 			asset = &AssetHttp{
 				Host:         firstNonEmpty(r.Host, host),
 				IP:           r.IP,
@@ -145,24 +163,9 @@ func (m *HttpProbeModule) probe(target string) {
 				Title:        r.Title,
 				StatusCode:   r.StatusCode,
 				Server:       r.WebServer,
-				Technologies: r.Tech,
+				Technologies: r.Technologies,
+				ContentType:  r.ContentType,
 			}
-		}
-	} else {
-		r := m.goScanner.Probe(ctx, target)
-		if r == nil || r.StatusCode == 0 {
-			return
-		}
-		asset = &AssetHttp{
-			Host:         firstNonEmpty(r.Host, host),
-			IP:           r.IP,
-			Port:         r.Port,
-			URL:          firstNonEmpty(r.URL, target),
-			Title:        r.Title,
-			StatusCode:   r.StatusCode,
-			Server:       r.WebServer,
-			Technologies: r.Technologies,
-			ContentType:  r.ContentType,
 		}
 	}
 	if asset == nil || asset.URL == "" {

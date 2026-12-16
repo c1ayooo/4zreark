@@ -292,8 +292,9 @@ func (r *taskRepo) Create(ctx context.Context, t *models.Task) error {
 		                    config, is_scheduled, cron_expr, progress, node_id, started_at, completed_at,
 		                    total_targets, scanned_targets, discovered_assets, discovered_vulns,
 		                    discovered_ports, last_scanned_index, completed_stages, retry_count,
-		                    last_error, created_by, tags, created_at, updated_at, progress_details)
-		 values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+		                    last_error, created_by, tags, created_at, updated_at, progress_details,
+		                    plan_id, parent_id, stage, collection_mode)
+		 values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)`,
 		t.ID.Hex(), workspaceIDHex(t.WorkspaceID), t.ProjectID, t.Name, t.Description, string(t.Type), string(t.Status),
 		textArray(t.Targets), t.TargetType, configB, t.IsScheduled, t.CronExpr, t.Progress, t.NodeID,
 		timeToPG(t.StartedAt), timeToPG(t.CompletedAt),
@@ -301,7 +302,8 @@ func (r *taskRepo) Create(ctx context.Context, t *models.Task) error {
 		t.ResultStats.DiscoveredVulns, t.ResultStats.DiscoveredPorts, t.ResultStats.LastScannedIndex,
 		textArray(t.ResultStats.CompletedStages), t.RetryCount, t.LastError,
 		objectIDOrNil(t.CreatedBy), textArray(t.Tags), timeToPG(t.CreatedAt), timeToPG(t.UpdatedAt),
-		detailsB)
+		detailsB,
+		t.PlanID, t.ParentID, t.Stage, t.CollectionMode)
 	if err != nil {
 		return err
 	}

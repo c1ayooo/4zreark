@@ -50,7 +50,32 @@ INSERT INTO roles (id, name, description, permissions) VALUES
  (substr(md5('role-viewer'),1,24), 'viewer', '只读访客', ARRAY['project:read','asset:read'])
 ON CONFLICT (name) DO NOTHING;
 
+-- 读侧权限授权（原独立文件 migration_rbac_read.sql，已并入本文件）。
+-- 它只做 UPDATE roles，此前按文件名排序跑在角色创建之前，全新库上匹配 0 行、
+-- 读侧权限全部落空；且 PostgreSQL 镜像的 locale 忽略标点排序，靠改名保证
+-- 顺序不可靠，所以必须与角色定义同文件、顺序无关。
+-- 这里的 UPDATE 幂等重跑：存量库（包括读权限已经丢了的旧部署）下一次
+-- apply_all 即补齐；管理员手工收走的读权限会在重跑时被补回，与原文件行为一致。
+UPDATE roles
+   SET permissions = ARRAY(SELECT DISTINCT unnest(permissions || ARRAY[
+       'governance:read','fingerprint:read','source:read','dictionary:read',
+       'digital:read','settings:read','task:read']::text[])),
+       updated_at = now()
+ WHERE name = 'admin';
+
+-- operator：可读治理/指纹/数据源/字典/数字资产/任务，但不能读设置与用户。
+UPDATE roles
+   SET permissions = ARRAY(SELECT DISTINCT unnest(permissions || ARRAY[
+       'governance:read','fingerprint:read','source:read','dictionary:read',
+       'digital:read','task:read']::text[])),
+       updated_at = now()
+ WHERE name = 'operator';
+
 INSERT INTO schema_migrations (name) VALUES ('migration_rbac_roles')
+ON CONFLICT (name) DO NOTHING;
+
+-- 账本沿用历史名，标记录读侧授权曾以独立迁移存在。
+INSERT INTO schema_migrations (name) VALUES ('migration_rbac_read')
 ON CONFLICT (name) DO NOTHING;
 
 COMMIT;

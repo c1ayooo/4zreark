@@ -48,15 +48,18 @@ func (a *AssetRepo) InsertEvent(ctx context.Context, projectID, siteID int64, re
 	// attribute_change 合并 5 分钟窗口：同一站点被多条并发探活反复覆盖
 	// http_status 时（200/404 来回跳），只保留一条事件并更新 after，避免刷屏。
 	if eventType == "attribute_change" {
+		// 只引用真正需要的 4 个参数：pgx v5 预编译会把未引用的 $n 一并传给
+		// 服务端推断类型，多传必报 42P18（此前 $3/$5/$6 未引用导致属性变化
+		// 事件 100% 失败，连带整批资产导入回滚）。
 		tag, err := a.r.pool.Exec(ctx, `
 UPDATE asset_events
-   SET after = $7, created_at = now()
+   SET after = $4, created_at = now()
  WHERE id = (
    SELECT id FROM asset_events
-    WHERE project_id=$1 AND site_id=$2 AND event_type=$4
+    WHERE project_id=$1 AND site_id=$2 AND event_type=$3
       AND created_at > now() - interval '5 minutes'
     ORDER BY id DESC LIMIT 1
- )`, projectID, siteID, recordID, eventType, title, toJSONB(before), toJSONB(after))
+ )`, projectID, siteID, eventType, toJSONB(after))
 		if err == nil && tag.RowsAffected() > 0 {
 			return nil
 		}
@@ -71,15 +74,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 // insertEventTx 导入事务内写事件。
 func insertEventTx(ctx context.Context, tx pgx.Tx, projectID, siteID int64, recordID *int64, eventType, title string, before, after map[string]any) error {
 	if eventType == "attribute_change" {
+		// 参数口径与 InsertEvent 一致：只传 UPDATE 实际引用的 4 个。
 		tag, err := tx.Exec(ctx, `
 UPDATE asset_events
-   SET after = $7, created_at = now()
+   SET after = $4, created_at = now()
  WHERE id = (
    SELECT id FROM asset_events
-    WHERE project_id=$1 AND site_id=$2 AND event_type=$4
+    WHERE project_id=$1 AND site_id=$2 AND event_type=$3
       AND created_at > now() - interval '5 minutes'
     ORDER BY id DESC LIMIT 1
- )`, projectID, siteID, recordID, eventType, title, toJSONB(before), toJSONB(after))
+ )`, projectID, siteID, eventType, toJSONB(after))
 		if err == nil && tag.RowsAffected() > 0 {
 			return nil
 		}

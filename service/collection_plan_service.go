@@ -114,6 +114,7 @@ func (s *CollectionPlanService) CreatePlan(ctx context.Context, task *models.Tas
 
 	if err := s.startStage(ctx, &parent, collectionStageOrder[0], task.Targets); err != nil {
 		_ = s.store.UpdatePlanProgress(ctx, planID, "failed", CollectionStageDomains)
+		s.setPlanTaskTerminal(ctx, planID, models.TaskStatusFailed)
 		return err
 	}
 	return s.store.UpdatePlanProgress(ctx, planID, "running", CollectionStageDomains)
@@ -218,6 +219,7 @@ func (s *CollectionPlanService) advance(ctx context.Context, plan *repo.Collecti
 	if err := s.startStage(ctx, parent, spec, targets); err != nil {
 		log.Printf("[Collection] 启动阶段 %s 失败 plan=%s: %v", spec.name, plan.ID, err)
 		_ = s.store.UpdatePlanProgress(ctx, plan.ID, "failed", spec.name)
+		s.setPlanTaskTerminal(ctx, plan.ID, models.TaskStatusFailed)
 		return
 	}
 	_ = s.store.UpdatePlanProgress(ctx, plan.ID, "running", spec.name)
@@ -269,9 +271,29 @@ func (s *CollectionPlanService) startStage(ctx context.Context, parent *models.T
 
 func (s *CollectionPlanService) finishPlan(ctx context.Context, plan *repo.CollectionPlan) {
 	_ = s.store.UpdatePlanProgress(ctx, plan.ID, "completed", "")
+	// 父任务行只承载计划状态：不同步终态的话，任务列表里这条信息收集任务
+	// 会永远显示 running（计划账本已完成，任务页却还在转圈）。
+	s.setPlanTaskTerminal(ctx, plan.ID, models.TaskStatusCompleted)
 	// 综合评估：采集链路的收尾通知；失败不影响计划终态。
 	SendCollectionAssessmentAsync(plan.ProjectID, "collection_plan:"+plan.ID, false)
 	log.Printf("[Collection] 计划完成 plan=%s project=%d", plan.ID, plan.ProjectID)
+}
+
+// setPlanTaskTerminal 把计划的父任务行置为终态。父任务查不到（已被删除）
+// 时静默跳过：计划账本已定终态，这里只是 UI 同步。
+func (s *CollectionPlanService) setPlanTaskTerminal(ctx context.Context, planID string, status models.TaskStatus) {
+	taskID := planTaskID(ctx, planID)
+	if taskID == "" {
+		return
+	}
+	updates := map[string]interface{}{
+		"status":       status,
+		"progress":     100,
+		"completed_at": time.Now(),
+	}
+	if err := repo.Default().Tasks().UpdateFields(ctx, taskID, updates); err != nil {
+		log.Printf("[Collection] 同步父任务终态失败 plan=%s task=%s: %v", planID, taskID, err)
+	}
 }
 
 // StartReconciler 启动 30s 兜底推进：worker 执行完成时 master 的钩子可能丢失。
