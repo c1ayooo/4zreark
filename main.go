@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/c1ayooo/4zreark/api"
 	"github.com/c1ayooo/4zreark/config"
+	"github.com/c1ayooo/4zreark/internal/kernel"
 	"github.com/c1ayooo/4zreark/internal/outbound"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
 	"github.com/c1ayooo/4zreark/repo"
@@ -154,6 +156,11 @@ func main() {
 	}
 	if err := service.EnsureSiteWatchSchema(context.Background()); err != nil {
 		log.Printf("[WARN] 站点巡检文本样本列初始化失败: %v", err)
+	}
+	// 高危待捕检索的轮转列（同上，迁移文件之外的 runtime Ensure）。缺了它检索
+	// 只会静默空转，所以启动时兜底；失败不阻断启动，检索退化为不运行并留日志。
+	if err := repo.Default().Intels().EnsureHuntingSchema(context.Background()); err != nil {
+		log.Printf("[WARN] 高危待捕检索列初始化失败（PoC 检索将不运行）: %v", err)
 	}
 
 	if n, err := service.SeedSentinelSkills(context.Background()); err != nil {
@@ -341,9 +348,9 @@ func main() {
 	for _, w := range budget.Warnings {
 		log.Printf("[Budget] %s", w)
 	}
-	log.Printf("[Budget] scan=%d gate=%d collect=%d judge=%d repro=%d task=%d probe=%d total=%d max_conns=%d",
+	log.Printf("[Budget] scan=%d gate=%d collect=%d judge=%d repro=%d task=%d probe=%d intel=%d publish=%d total=%d max_conns=%d",
 		budget.Scan, budget.Gate, budget.Collect, budget.Judge, budget.Repro,
-		budget.TaskQueue, budget.Probe, budget.Total, budget.MaxConns)
+		budget.TaskQueue, budget.Probe, budget.Intel, budget.Publish, budget.Total, budget.MaxConns)
 
 	// 信息收集侧 AI Gate（影子）：独立 River 队列，默认 off。
 	// 只消费 raw 快照、写 ai_gate_verdicts，不参与扫描调度/重试/限流，不阻塞主链。
@@ -437,9 +444,10 @@ func main() {
 	defer retentionService.Stop()
 	log.Println("Data retention scheduler started")
 
-	// 内置指纹种子落库：只补 source='seed'，不动 dddd 与上游同源规则。
-	// 启动流程不能调 SyncEmbedded（会覆盖上游 dddd），但种子也因此长期没进库，
-	// 命中结果映射不到 rule_id。这里单独补一次，幂等（按 name/rule_hash upsert）。
+	// 内置指纹种子落库：只补 source='seed'。种子是内置规则集里唯一没有其他入库
+	// 路径的组：模板仓规则走 kernel 模板同步循环，fingers 快照由治理页手动全量
+	// 同步；种子若不落库，扫描器按规则名写的命中映射不到 rule_id，只能被丢弃。
+	// 这里单独补一次，幂等（按 name/rule_hash upsert）。
 	if r := repo.Default(); r != nil {
 		seedCtx, cancelSeed := context.WithTimeout(context.Background(), 90*time.Second)
 		if st, err := service.NewFingerprintSyncService().SyncSeedRules(seedCtx); err != nil {
@@ -461,12 +469,188 @@ func main() {
 		cancelClean()
 	}
 
-	// Start fingerprint upstream sync（wappalyzergo / webanalyze / dddd，24h）
-	log.Println("Starting fingerprint upstream sync...")
-	fpUpstreamService := service.NewFingerprintUpstreamService()
-	fpUpstreamService.Start()
-	defer fpUpstreamService.Stop()
-	log.Println("Fingerprint upstream sync started")
+	// ---- 4zrecon 内核接线（契约 intel-module §C.0）：情报表 DDL → intel 同步
+	// 调度（NVD/KEV/GHSA/EPSS/PoC）→ 模板仓同步（fingers/ → 指纹库）。重源
+	//（EPSS、PoC 检索、全量回填）默认关闭，前两个走设置键、后一个走环境变量，
+	// 管理员显式开启（硬规则 4）。worker 无库，只在控制面启动。
+	if cfg.Node.RunsControlPlane() {
+		if err := kernel.EnsureSchema(context.Background(), pg.Pool()); err != nil {
+			log.Printf("Warning: 内核情报表 DDL 失败（intel 同步不可用）: %v", err)
+		} else {
+			intelSched := kernel.NewSyncScheduler(pg.Pool(), func() kernel.KernelSyncConfig {
+				// 每轮重新求值：PoC / EPSS 开关是 vuln_intel_settings 里的键，管理员
+				// 改了下一轮生效；环境变量 =1 仍可强制开（容器里没有界面时用）。
+				setCtx, cancelSet := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancelSet()
+				return kernel.KernelSyncConfig{
+					ProxyURL:     outbound.ProxyURLFor("intel"),
+					NvdAPIKey:    os.Getenv("ZRE_NVD_API_KEY"),
+					GitHubToken:  kernel.GithubToken(),
+					PocEnabled:   service.PoCLookupEnabled(setCtx),
+					EPSSEnabled:  settingBool("intel.kernel.epss_enabled") || os.Getenv("ZRE_INTEL_EPSS") == "1",
+					BackfillDays: envInt("ZRE_INTEL_BACKFILL_DAYS", 0),
+				}
+			}, intelSyncInterval())
+			// 高危待捕的定向检索与主同步共用同一份出网参数（token / 代理）。
+			service.SetKernelConfigFn(intelSched.Config())
+			// 每轮同步结束（不论成败：部分成功的轮次也已写行）→ 排一轮归并，把
+			// vuln_cves 增量并进统一实体。回调只做入队，不阻塞调度循环。
+			intelSched.SetAfterRound(func() { enqueueIntelIngest() })
+			// 总闸 intel.kernel.sync_enabled（缺键即开，见 migration_intel_settings.sql）：
+			// 关掉只是不自动同步，库里的旧数据照常可查，管理接口仍可手动触发。
+			if !settingEnabled("intel.kernel.sync_enabled") {
+				log.Println("Kernel intel sync disabled（intel.kernel.sync_enabled=false）")
+			} else {
+				now := intelSched.Config()()
+				intelSched.Start()
+				defer intelSched.Stop()
+				log.Printf("Kernel intel sync scheduler started（KEV/NVD；EPSS=%v，GitHub PoC 检索=%v——开关 intel.kernel.epss_enabled / intel.kernel.poc_enabled，默认关）",
+					now.EPSSEnabled, now.PocEnabled)
+				// 近期高危快通道（默认关，intel.kernel.fastlane_enabled）：按公开日期拉
+				// 「刚披露的」CVSS≥9 或 KEV，几十分钟进库，不必等主同步回填到近期窗口。
+				if settingEnabled("intel.kernel.fastlane_enabled") {
+					fastLane := kernel.NewFastLaneScheduler(pg.Pool(), intelSched.Config(), 0)
+					fastLane.SetAfterRound(func() { enqueueIntelIngest() })
+					fastLane.Start()
+					defer fastLane.Stop()
+					log.Println("Kernel intel fast lane started（近期高危快通道）")
+				}
+			}
+		}
+
+		tplCtx, tplCancel := context.WithCancel(context.Background())
+		tplMgr, tplErr := kernel.NewTemplateSync(tplCtx, kernel.DefaultTemplateRoot(),
+			func(action, note string) error {
+				log.Printf("[kernel] 模板仓同步 %s: %s", action, note)
+				return nil
+			})
+		if tplErr != nil {
+			tplCancel()
+			log.Printf("Warning: 模板仓同步初始化失败（指纹模板库不可用）: %v", tplErr)
+		} else {
+			tplRunner := kernel.StartTemplateSync(tplMgr, kernel.TemplateSyncCfgFunc(
+				envOr("ZRE_TEMPLATE_REPO", "c1ayooo/4zrecon-template"),
+				envOr("ZRE_TEMPLATE_REF", "main"),
+				kernel.GithubToken(),
+				outbound.ProxyURLFor("intel"),
+				30*time.Minute, false))
+			tplStop := make(chan struct{})
+			kernel.WatchTemplateSync(tplMgr, func(commit string) {
+				service.GoSafe("template-fingers-import", func() {
+					importCtx, cancelImport := context.WithTimeout(context.Background(), 120*time.Second)
+					defer cancelImport()
+					st, err := service.NewFingerprintSyncService().SyncTemplateFingers(
+						importCtx, filepath.Join(kernel.DefaultTemplateRoot(), "tree"))
+					if err != nil {
+						log.Printf("[kernel] 模板指纹入库失败: %v", err)
+						return
+					}
+					if st.Imported > 0 || st.Rules > 0 {
+						log.Printf("[kernel] 模板指纹入库: 规则 %d 条，写入 %d 条，同名合并 %d，跳过 %d（commit %s）",
+							st.Rules, st.Imported, st.Merged, st.Skipped, commit)
+					}
+					// 模板仓 pocs/（自家精选库）→ PoC 库：替代官方 nuclei-templates
+					// 同步；按 template_id 幂等，重复导入自动跳过。
+					service.NewPOCService().ScanPOCDirectory(
+						filepath.Join(kernel.DefaultTemplateRoot(), "tree", "pocs"))
+					// PoC 库里带 CVE 的 nuclei 模板 → 情报实体的载体索引（内容已在
+					// 本地，不出网；模板仓来源是 T3「权威来源」的证据）。模板可能带来
+					// 内核还没有的 CVE，所以随后再排一轮归并。
+					if n, err := service.IndexPocLibrary(importCtx, 500); err != nil {
+						log.Printf("[kernel] PoC 库接入情报载体失败: %v", err)
+					} else if n > 0 {
+						log.Printf("[kernel] PoC 库接入情报载体: 新增载体 %d 份", n)
+					}
+					enqueueIntelIngest()
+				})
+			}, 30*time.Second, tplStop)
+			defer tplCancel()
+			defer tplRunner.Stop()
+			defer close(tplStop)
+			log.Println("Kernel template sync started（fingers/ → 指纹库）")
+		}
+
+		// ---- 情报模块的队列与定时器（intel-module 契约 §C.11）。五个队列共用一个
+		// River 客户端；poc_publish 单独一个（发布含 clone / push，单 worker 串行）。
+		// 两者只轮询自己的队列名，与 ScanQueue 互不抢作业，停机时各自 Stop。
+		// 只在控制面启动：worker 角色不连数据库。
+		intelQueue, iqErr := service.NewIntelQueue(queueCtx, pg.Pool(), budget.IntelWorkers(), true)
+		if iqErr != nil {
+			log.Printf("Warning: 情报队列初始化失败（归并/研判/审计/关注匹配/投递不会自动运行）: %v", iqErr)
+		} else {
+			service.SetDefaultIntelQueue(intelQueue)
+			if err := intelQueue.Start(queueCtx); err != nil {
+				log.Printf("Warning: 情报队列启动失败: %v", err)
+			}
+			defer func() {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := intelQueue.Stop(stopCtx); err != nil {
+					log.Printf("[IntelQueue] 停止情报队列失败: %v", err)
+				}
+			}()
+			log.Println("Intel queues started（ingest/report/audit/watch/deliver）")
+		}
+		publishQueue, pqErr := service.NewPocPublishQueue(queueCtx, pg.Pool(), service.NewIntelPublishService(), 1, true)
+		if pqErr != nil {
+			log.Printf("Warning: 模板仓发布队列初始化失败（PoC 不会自动提交到模板仓）: %v", pqErr)
+		} else {
+			service.SetDefaultPocPublishQueue(publishQueue)
+			if err := publishQueue.Start(queueCtx); err != nil {
+				log.Printf("Warning: 模板仓发布队列启动失败: %v", err)
+			}
+			defer func() {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+				defer cancel()
+				if err := publishQueue.Stop(stopCtx); err != nil {
+					log.Printf("[IntelPublish] 停止模板仓发布队列失败: %v", err)
+				}
+			}()
+			log.Println("Template publish queue started（推送受 poc_publish.enabled 控制，默认关闭）")
+		}
+
+		// 关注清单内置产品库（幂等换入）：关注页分组网格与词库级匹配的数据源。
+		seedCtx, cancelWatchSeed := context.WithTimeout(context.Background(), service.EnsureBuiltinSeedTimeout)
+		if err := service.NewWatchService().EnsureBuiltinSeed(seedCtx); err != nil {
+			log.Printf("Warning: 内置产品库落库失败: %v", err)
+		}
+		cancelWatchSeed()
+
+		// 首轮归并不等内核同步：把库里已有的内核行与未归并旧行先并成统一实体，
+		// 重启后列表立刻有数据。
+		enqueueIntelIngest()
+
+		// 情报模块的定时器（一个协程、两个节拍）：5 分钟一拍跑高危待捕检索
+		//（intel.kernel.poc_enabled，默认关 → 每拍直接返回、不出网），每 6 拍
+		//（30 分钟）跑一轮慢任务：PoC 库 → 载体索引、关注匹配兜底重算、排查语句
+		// 定时生成（intel.exposure.enabled，默认关）。检索单独成拍是因为它要按
+		// hunted_at 轮转整个追踪队列（每轮 20 个），30 分钟一轮要 25 天才扫完一遍。
+		timerCtx, timerCancel := context.WithCancel(context.Background())
+		defer timerCancel()
+		service.GoSafe("intel-timers", func() {
+			// 启动后先让首轮归并与模板同步跑一会儿，再进第一个整轮。
+			warm := time.NewTimer(2 * time.Minute)
+			defer warm.Stop()
+			select {
+			case <-warm.C:
+			case <-timerCtx.Done():
+				return
+			}
+			ticker := time.NewTicker(intelHuntInterval)
+			defer ticker.Stop()
+			for tick := 1; ; tick++ {
+				if (tick-1)%intelSlowEvery == 0 {
+					runIntelTimers(timerCtx)
+				}
+				runIntelHunt(timerCtx, tick)
+				select {
+				case <-ticker.C:
+				case <-timerCtx.Done():
+					return
+				}
+			}
+		})
+	}
 
 	// 工具运行时（gogo/spray/katana/rem）：定时检查上游版本，staged 安装+可回滚。
 	// worker 不启动（无库，工具由节点网关按清单分发）。
@@ -519,9 +703,9 @@ func main() {
 		log.Println("Dict sync service started (builtin dictionaries)")
 	}
 
-	// nuclei 运行时后台同步：每小时 Ensure(auto)，auto_update 开启且到期时
-	// 自动拉上游模板快照与二进制（在 GetNucleiRuntimeService 单例里自启动）
-	_ = service.GetNucleiRuntimeService()
+	// 进程内 PoC 引擎（neutron）单例：无二进制/模板下载，若 data/pocs-engine
+	// 已有物化模板则预加载（扫描链路在扫描前各自加载自己的模板目录）。
+	_ = service.GetPOCEngine()
 
 	// Start vuln intel poller（9 个公开漏洞源 → vuln_intel）
 	// 设置里 vulnintel.enabled=false 时不轮询，但仍可手动触发。
@@ -701,4 +885,127 @@ func loadConfig(execDir string) (*config.Config, []byte) {
 
 	raw, _ := os.ReadFile(configPath)
 	return config.LoadConfig(configPath), raw
+}
+
+// envOr / envInt 内核接线的小助手：读环境变量，空/非法回退默认。只在本文件使用。
+// settingEnabled 读 vuln_intel_settings 里的布尔开关。只有值恰为 "false" 才算关：
+// 缺键、读失败都按开处理——同步失败只会记日志并退避重试，不会比「静默不同步」
+// 更糟；而快通道这类默认关的键由迁移显式落 "false"。
+func settingEnabled(key string) bool {
+	r := repo.Default()
+	if r == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kv, err := r.Intels().GetSettings(ctx)
+	if err != nil {
+		return true
+	}
+	return kv[key] != "false"
+}
+
+// intelHuntInterval / intelSlowEvery 是情报模块定时器的两个节拍：每拍跑高危
+// 待捕检索，每 intelSlowEvery 拍跑一轮慢任务（5 分钟 × 6 = 30 分钟）。
+const (
+	intelHuntInterval = 5 * time.Minute
+	intelSlowEvery    = 6
+)
+
+// runIntelHunt 跑一轮高危待捕检索（service.IntelPocService.Hunt）。功能关闭时
+// 直接返回、不出网。环境类错误（如 hunted_at 列缺失）每小时提示一次，不刷屏。
+func runIntelHunt(ctx context.Context, tick int) {
+	hctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	if _, err := service.NewIntelPocService().Hunt(hctx, 0); err != nil {
+		if tick%12 == 1 {
+			log.Printf("[IntelTimers] 高危待捕检索失败: %v", err)
+		}
+	}
+}
+
+// intelSyncDefaultInterval 是内核同步的缺省间隔：intel.Run 单轮上限 30 分钟，
+// 全量回填阶段 30 分钟一轮才能连着补；回填完之后 KEV / 近期公告也是半小时级新鲜度。
+const intelSyncDefaultInterval = 30 * time.Minute
+
+// intelSyncInterval 读 intel.kernel.interval_minutes（5–1440，缺键或非法取
+// intelSyncDefaultInterval）。调度器建好之后间隔就固定了：改这个键要重启进程。
+func intelSyncInterval() time.Duration {
+	r := repo.Default()
+	if r == nil {
+		return intelSyncDefaultInterval
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kv, err := r.Intels().GetSettings(ctx)
+	if err != nil {
+		return intelSyncDefaultInterval
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(kv["intel.kernel.interval_minutes"]))
+	if err != nil || n < 5 || n > 1440 {
+		return intelSyncDefaultInterval
+	}
+	return time.Duration(n) * time.Minute
+}
+
+// settingBool 读默认关的布尔开关：只有值恰为 "true" 才算开（缺键、读失败都按关）。
+// 与 settingEnabled 相反——那个是给「缺键即开」的键用的，别混。
+func settingBool(key string) bool {
+	r := repo.Default()
+	if r == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kv, err := r.Intels().GetSettings(ctx)
+	if err != nil {
+		return false
+	}
+	return kv[key] == "true"
+}
+
+// enqueueIntelIngest 排一轮情报归并（内核同步 / 模板仓同步 / 启动时调用）。
+// 队列没装配时是 no-op，所以任何启动顺序下调用都安全。
+func enqueueIntelIngest() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := service.EnqueueIntelIngest(ctx); err != nil {
+		log.Printf("[IntelQueue] 归并入队失败: %v", err)
+	}
+}
+
+// runIntelTimers 是情报模块的慢定时任务（每轮 5 分钟预算）：PoC 库接入载体
+// 索引、关注匹配兜底重算、排查语句定时生成。单项失败只记日志，不影响其余。
+func runIntelTimers(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if n, err := service.IndexPocLibrary(ctx, 500); err != nil {
+		log.Printf("[IntelTimers] PoC 库接入情报载体失败: %v", err)
+	} else if n > 0 {
+		log.Printf("[IntelTimers] PoC 库接入情报载体: 新增载体 %d 份", n)
+	}
+	if err := service.EnqueueWatchMatch(ctx, ""); err != nil {
+		log.Printf("[IntelTimers] 关注匹配入队失败: %v", err)
+	}
+	if n, err := service.NewIntelExposureService().RunScheduled(ctx, 20); err != nil {
+		log.Printf("[IntelTimers] 排查语句定时生成失败: %v", err)
+	} else if n > 0 {
+		log.Printf("[IntelTimers] 排查语句定时生成: %d 条", n)
+	}
+}
+
+func envOr(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
 }

@@ -26,12 +26,12 @@ func NewICPHandler() *ICPHandler {
 // 调用方不需要再手工导出域名再调 /seeds/batch。
 func (h *ICPHandler) Enqueue(c *gin.Context) {
 	var body struct {
-		ProjectID   int64  `json:"project_id"`
-		Query       string `json:"query"`
-		ServiceType int    `json:"service_type"`
-		PageSize    int    `json:"page_size"`
-		AutoPromote bool   `json:"auto_promote"`
-		IntervalHours int  `json:"promote_interval_hours"`
+		ProjectID     int64  `json:"project_id"`
+		Query         string `json:"query"`
+		ServiceType   int    `json:"service_type"`
+		PageSize      int    `json:"page_size"`
+		AutoPromote   bool   `json:"auto_promote"`
+		IntervalHours int    `json:"promote_interval_hours"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		utils.BadRequest(c, "参数错误: "+err.Error())

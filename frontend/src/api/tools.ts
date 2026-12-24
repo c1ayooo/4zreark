@@ -89,21 +89,24 @@ export interface EnterpriseSearchResult {
   detail?: Record<string, unknown>
 }
 
+// PoC 引擎状态：GET /nuclei/runtime/status 兼容桩返回。nuclei 二进制运行时已删除，
+// 现为进程内 neutron 引擎摘要：模板来自模板仓同步（PG pocs 表），扫描前自动物化，
+// 没有下载 / 更新流程。/tools 总览里的 nuclei 字段是同一形状的子集。
 export interface NucleiRuntimeStatus {
-  Root: string
-  BinaryPath: string
-  BinaryExists: boolean
-  BinaryVersion?: string
-  TemplatesDir: string
-  TemplatesExists: boolean
-  TemplateCount: number
-  CustomTemplatesExists: boolean
-  CustomTemplateCount: number
-  AutoUpdate: boolean
-  UpdateIntervalHours: number
-  VersionSetting: string
-  LastUpdate?: string
-  Warnings?: string[]
+  engine?: string
+  root?: string
+  binary_path?: string
+  binary_exists: boolean
+  binary_version?: string
+  templates_dir?: string
+  templates_exists: boolean
+  template_count: number
+  custom_templates_exists?: boolean
+  custom_template_count: number
+  auto_update: boolean
+  update_interval_hours?: number
+  interactsh?: boolean
+  warnings?: string[]
 }
 
 export interface VerifyStats {
@@ -199,20 +202,10 @@ export const toolsApi = {
     const raw = (await api.post('/tools/extract', input)) as unknown as ApiResponse<unknown>
     return raw.data
   },
+  // PoC 引擎状态（兼容桩）：nuclei 二进制运行时已删，只返回进程内 neutron 引擎摘要，
+  // 没有 ensure / update / settings 能力，故只保留这一个读接口。
   nucleiRuntimeStatus: async (): Promise<NucleiRuntimeStatus> => {
     const raw = (await api.get('/nuclei/runtime/status')) as unknown as ApiResponse<NucleiRuntimeStatus>
-    return raw.data
-  },
-  nucleiRuntimeEnsure: async (auto: boolean): Promise<unknown> => {
-    const raw = (await api.post(`/nuclei/runtime/ensure?auto=${auto ? '1' : '0'}`)) as unknown as ApiResponse<unknown>
-    return raw.data
-  },
-  nucleiRuntimeUpdate: async (input: { force?: boolean; binary_only?: boolean; templates_only?: boolean }): Promise<unknown> => {
-    const raw = (await api.post('/nuclei/runtime/update', input, { timeout: 600000 })) as unknown as ApiResponse<unknown>
-    return raw.data
-  },
-  nucleiRuntimeSettings: async (body: { enabled?: boolean; auto_update?: boolean; interval_hours?: number; version?: string }): Promise<NucleiRuntimeStatus> => {
-    const raw = (await api.put('/nuclei/runtime/settings', body)) as unknown as ApiResponse<NucleiRuntimeStatus>
     return raw.data
   },
   verifyStats: async (days = 30): Promise<VerifyStats> => {

@@ -24,6 +24,8 @@ interface TaskAssetsViewProps {
 
 const PAGE_SIZE = 20
 const FETCH_ALL_PAGE_SIZE = 200
+// 引用稳定的空列表：`|| []` 每次渲染都是新数组，会让 pageIds 的 useMemo 依赖每次都变。
+const EMPTY_ASSETS: TaskAsset[] = []
 
 // TaskAssetsView 是任务详情里的「本次任务资产」视图：
 // 数据按 raw_records.task_id 精确口径 + scan_results 主机对齐兜底口径取归并站点，
@@ -43,7 +45,7 @@ export default function TaskAssetsView({ taskId, taskStatus, stats, onOpenTab, p
     enabled: !!taskId,
   })
 
-  const items = data?.data?.list || []
+  const items = data?.data?.list || EMPTY_ASSETS
   const total = data?.data?.total || 0
   const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE))
 

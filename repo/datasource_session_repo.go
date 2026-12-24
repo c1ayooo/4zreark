@@ -3,9 +3,9 @@ package repo
 import (
 	"fmt"
 
-	"github.com/c1ayooo/4zreark/internal/secretbox"
 	"context"
 	"errors"
+	"github.com/c1ayooo/4zreark/internal/secretbox"
 	"time"
 
 	"github.com/jackc/pgx/v5"

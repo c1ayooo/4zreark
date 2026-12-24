@@ -17,7 +17,7 @@ const MODULE_META: { key: string; label: string; desc: string }[] = [
   {
     key: 'fingerprint_sync',
     label: '指纹规则库同步',
-    desc: 'wappalyzergo / webanalyze / dddd 上游规则拉取（24h 一轮）',
+    desc: '模板仓指纹/PoC 同步与内置规则基线落库',
   },
   {
     key: 'nuclei',

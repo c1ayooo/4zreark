@@ -165,9 +165,11 @@ func (h *IntelHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 	// 只接受白名单里的键，未知键静默忽略——设置表里还有其他模块的行。
+	// module 是统一情报模块的开关对象（短名 → 新值），服务层按它自己的表校验。
 	want := []string{
 		"vulnintel.enabled", "vulnintel.interval_minutes", "vulnintel.notify_enabled",
 		"vulnintel.threat_tools_targets", "vulnintel.threat_hackers_targets",
+		"module",
 	}
 	accepted := make(map[string]any, len(want))
 	for _, k := range want {
@@ -180,7 +182,14 @@ func (h *IntelHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
-	if err := h.intelService.UpdateSettings(accepted); err != nil {
+	userID, _ := c.Get("user_id")
+	username, _ := c.Get("username")
+	actor := service.IntelSettingsActor{
+		UserID:   toStringOrEmpty(userID),
+		Username: toStringOrEmpty(username),
+		IP:       c.ClientIP(),
+	}
+	if err := h.intelService.UpdateSettings(actor, accepted); err != nil {
 		utils.BadRequest(c, err.Error())
 		return
 	}
@@ -190,6 +199,12 @@ func (h *IntelHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 	utils.Success(c, out)
+}
+
+// toStringOrEmpty 把 gin 上下文里的字符串claims安全转成字符串（类型不符按空）。
+func toStringOrEmpty(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 // intelRowJSON 把一行转成响应体。enriched_at 为 NULL 时不输出空字符串。

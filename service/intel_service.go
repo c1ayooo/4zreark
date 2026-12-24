@@ -291,7 +291,19 @@ func (s *IntelService) build(cfg intelSettings) error {
 		if cfg.NotifyEnabled {
 			notifyIntelHigh(newHigh)
 		}
-		go runIntelAssetMatch()
+		GoSafe("intel-asset-match", runIntelAssetMatch)
+	}))
+	// 每轮落库后把源记录归并成统一实体（intel_ingest 队列）：NotifyHook 只在
+	// 有新增高危时触发，中低危的新行也要进统一实体，所以挂全量回调。
+	opts = append(opts, vulnmonitor.WithAfterPoll(func(res vulnmonitor.PollResult) {
+		if res.New+res.Updated <= 0 {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := EnqueueIntelIngest(ctx); err != nil {
+			log.Printf("[intel] 归并入队失败: %v", err)
+		}
 	}))
 	s.monitor = vulnmonitor.New(&intelStore{repo: st, stats: s.counter}, opts...)
 	return nil
@@ -384,7 +396,7 @@ func (s *IntelService) PollNow() (vulnmonitor.PollResult, error) {
 	defer cancel()
 	res := m.Poll(ctx)
 	if res.New > 0 || res.Updated > 0 {
-		go runIntelAssetMatch()
+		GoSafe("intel-asset-match", runIntelAssetMatch)
 	}
 	return res, nil
 }
@@ -463,6 +475,14 @@ func (s *IntelService) GetSettings() (map[string]any, error) {
 		"threat_tools_targets":   cfg.ToolsTargets,
 		"threat_hackers_targets": cfg.HackersTargets,
 	}
+	// 统一情报模块的开关（契约 §C.12）：带标签与默认值的全量表，缺键补默认值。
+	if st, err := s.store(); err == nil {
+		if kv, err := st.GetSettings(ctx); err == nil {
+			values := IntelModuleSettings(kv)
+			out["module"] = values
+			out["module_switches"] = IntelModuleSwitchList(values)
+		}
+	}
 	for k, v := range s.Status() {
 		out[k] = v
 	}
@@ -470,12 +490,32 @@ func (s *IntelService) GetSettings() (map[string]any, error) {
 }
 
 // UpdateSettings 改设置。运行中改变间隔需要重建轮询器。
-func (s *IntelService) UpdateSettings(in map[string]any) error {
+// in 里除基座的 vulnintel.* 键，还可以带一个 module 对象（短名 → 新值），
+// 是统一情报模块的开关补丁；逐条校验，实际改动的写操作日志（硬规则 4）。
+func (s *IntelService) UpdateSettings(actor IntelSettingsActor, in map[string]any) error {
 	ctx, cancel := dbCtx()
 	defer cancel()
 	st, err := s.store()
 	if err != nil {
 		return err
+	}
+	if rawMod, ok := in["module"]; ok {
+		mod, ok := rawMod.(map[string]any)
+		if !ok {
+			return errors.New("module 不是对象")
+		}
+		if len(mod) == 0 {
+			return errNoModuleSetting
+		}
+		patch, err := normalizeModuleSettings(mod)
+		if err != nil {
+			return err
+		}
+		changes, err := applyModuleSettings(ctx, st, patch)
+		if err != nil {
+			return fmt.Errorf("保存情报模块开关失败: %w", err)
+		}
+		auditModuleSettings(ctx, actor, changes)
 	}
 
 	writable := []string{

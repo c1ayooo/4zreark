@@ -125,7 +125,6 @@ func TestDatasourceSessions(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 
-
 // snapshotSession 读取某源当前会话行（不存在时 exists=false）。
 func snapshotSession(ctx context.Context, rs repo.DatasourceSessionRepo, provider string) (*repo.DatasourceSession, bool, error) {
 	s, err := rs.Get(ctx, provider)

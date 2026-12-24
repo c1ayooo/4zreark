@@ -13,23 +13,20 @@ interface AppState {
   setTheme: (theme: 'light' | 'dark' | 'system') => void
 }
 
-type Theme = AppState['theme']
-
-// 把主题写到 <html> 上。启动、恢复持久化设置、system 跟随都走这里。
-export function applyTheme(theme: Theme) {
+// 把主题写到 <html> 上。洞脉暗色是唯一主题（docs/UI-DESIGN.md §1.6）：
+// .dark class 恒为真，setTheme/旧持久化的 light/system 不再产生视觉差异
+//（保留 API 兼容设置页与旧 localStorage，后续由页面任务清理入口），
+// 因此不接收主题参数，无条件恒加 .dark。
+export function applyTheme() {
   if (typeof document === 'undefined') return
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  const dark = theme === 'dark' || (theme === 'system' && prefersDark)
-  document.documentElement.classList.toggle('dark', dark)
+  document.documentElement.classList.add('dark')
 }
 
 export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
       sidebarCollapsed: false,
-      theme: 'light',
+      theme: 'dark',
       expandedGroups: ['overview'],
       toggleSidebar: () =>
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
@@ -50,7 +47,7 @@ export const useAppStore = create<AppState>()(
         })),
       setTheme: (theme) => {
         set({ theme })
-        applyTheme(theme)
+        applyTheme()
       },
     }),
     {
@@ -59,15 +56,10 @@ export const useAppStore = create<AppState>()(
   )
 )
 
-// 首屏：localStorage 同步恢复后立刻应用，避免刷新回到浅色。
-applyTheme(useAppStore.getState().theme)
+// 首屏：localStorage 同步恢复后立刻应用（恒暗，见 applyTheme 注释）。
+applyTheme()
 
-// 持久化异步完成时再应用一次；system 模式跟随操作系统切换。
+// 持久化异步完成时再应用一次；旧持久化的 light/system 值同样只落到 dark。
 if (typeof window !== 'undefined') {
-  useAppStore.persist?.onFinishHydration((state) => applyTheme(state.theme))
-  const media = window.matchMedia('(prefers-color-scheme: dark)')
-  const onChange = () => {
-    if (useAppStore.getState().theme === 'system') applyTheme('system')
-  }
-  media.addEventListener?.('change', onChange)
+  useAppStore.persist?.onFinishHydration(() => applyTheme())
 }

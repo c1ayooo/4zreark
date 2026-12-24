@@ -60,7 +60,8 @@ export default function ChatWorkspace({ embedded = false }: { embedded?: boolean
     staleTime: 60_000,
   })
 
-  const conversations = conversationsQuery.data ?? []
+  // 与下方 skills 同款写法：data 引用稳定，避免 `?? []` 让 effect 依赖每次渲染都变
+  const conversations = useMemo(() => conversationsQuery.data ?? [], [conversationsQuery.data])
   const skills = useMemo(
     () => (skillsQuery.data?.items ?? []).filter((s: SentinelSkill) => s.id),
     [skillsQuery.data],

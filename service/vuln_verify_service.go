@@ -49,12 +49,12 @@ func (s *VulnVerifyService) init() {
 	if r == nil {
 		return
 	}
-	// 跟随 nuclei 运行时根（data/bin/nuclei/poc-cache），不再写死旧位置
-	// data/nuclei/poc-cache——那会让已收编的 bin 树旁边重新长出散目录。
+	// 模板物化根：跟随 nuclei 运行时根（data/bin/nuclei/poc-cache），不再写死
+	// 旧位置 data/nuclei/poc-cache——那会让已收编的 bin 树旁边重新长出散目录。
+	// 执行载体是进程内引擎（pocengine），本目录就是引擎加载的物化产物。
 	cacheDir := filepath.Join(datadir.BinRoot(), "nuclei", "poc-cache")
 	_ = os.MkdirAll(cacheDir, 0o750)
 
-	runtime := GetNucleiRuntimeService()
 	cfgFn := func() vulnverify.Config {
 		cfg := config.Loaded()
 		if cfg == nil {
@@ -73,20 +73,12 @@ func (s *VulnVerifyService) init() {
 	s.svc = vulnverify.New(vulnverify.Options{
 		Store: newPGVulnVerifyStore(r),
 		Cfg:   cfgFn,
-		BinPath: func() string {
-			if p := runtime.BinaryPath(); p != "" {
-				return p
-			}
-			return "nuclei"
-		},
+		// 模板目录由调用方传入（物化产物），不再依赖 nuclei 运行时。
 		TemplatesRoot: func() string { return cacheDir },
-		CustomTemplatesRoot: func() string {
-			return runtime.CustomTemplatesDir()
-		},
-		Severities: func() []string { return []string{"critical", "high", "medium"} },
-		ScopeCheck: checkProjectScope,
-		Recall:     recallTemplates(cacheDir),
-		RecordHit:  recordAutoVerifyHit,
+		Severities:    func() []string { return []string{"critical", "high", "medium"} },
+		ScopeCheck:    checkProjectScope,
+		Recall:        recallTemplates(cacheDir),
+		RecordHit:     recordAutoVerifyHit,
 	})
 }
 
@@ -159,6 +151,7 @@ func recallTemplates(cacheDir string) func(ctx context.Context, projectID, produ
 			}
 			out = append(out, vulnverify.TemplateRef{
 				ID: p.TemplateID, Path: rel, Severity: string(p.Severity),
+				Description: p.Description,
 			})
 		}
 		return out, nil
@@ -200,6 +193,11 @@ func recordAutoVerifyHit(ctx context.Context, hit vulnverify.HitResult) (string,
 			vuln.Description += fmt.Sprintf("\n\n[自动提取] %s/%s: %s", f.Category, f.Kind, maskExtractedData(f.Kind, f.Data))
 		}
 	}
+	// 机器复现证据（AGENTS §4.6 T4「实战验真」）：模板在授权项目内的资产上真实
+	// 命中，是可追溯的验证流水线证据——回写到情报载体（verified）并把实体晋级到
+	// T4。异步跑、失败只记日志：证据回写不该拖慢或影响漏洞落库。
+	MarkCarrierVerifiedAsync(hit.TemplateID)
+
 	vulnSvc := NewVulnService()
 	if dups, err := vulnSvc.FindDuplicates(ctx, vuln); err == nil {
 		for _, d := range dups {

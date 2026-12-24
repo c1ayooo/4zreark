@@ -297,7 +297,8 @@ export default function FingerprintsPage() {
           }}
           options={[
             { value: 'all', label: '全部来源' },
-            { value: 'dddd', label: 'dddd' },
+            { value: 'fingers', label: 'fingers' },
+            { value: 'fingers-template', label: 'fingers-template' },
             { value: 'seed', label: 'seed' },
             { value: 'governance', label: 'governance' },
             { value: 'intel', label: 'intel' },

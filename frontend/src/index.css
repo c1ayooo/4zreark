@@ -3,58 +3,64 @@
 @tailwind utilities;
 
 @layer base {
+  /* 洞脉暗色主题（docs/UI-DESIGN.md §1.6：暗色是唯一主题，不做亮色切换）。
+     变量名沿用基座的 shadcn 语义别名，存量页面（bg-background / bg-card /
+     text-muted-foreground…）无需改动即整体切到暗色档：
+       background=#0A0A0A  card/surface.1=#141414  popover/surface.3=#1C1C1C
+       accent/surface.5=#242424  border=line.default=#2B2C2C  muted=surface.2=#171717
+       foreground=ink.1  muted-foreground=ink.4  primary=#155DFC（复选/焦点态）
+     语义色的完整令牌（sev/tier/ok/warn/poison/kev…）在 tailwind.config.js。 */
   :root {
-    /* 纯白轻线（G 方向打样定稿）：近纯白底 + 发丝线边框，投影最轻，
-       绿色只做强调（按钮/选中/链接），彩色状态收进胶囊标签。 */
-    --background: 240 30% 99%;
-    --foreground: 220 10% 10%;
-    --card: 0 0% 100%;
-    --card-foreground: 220 10% 10%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 220 10% 10%;
-    --primary: 142 71% 35%;
+    --background: 0 0% 3.9%; /* #0A0A0A */
+    --foreground: 0 0% 98%; /* #FAFAFA */
+    --card: 0 0% 7.8%; /* #141414 */
+    --card-foreground: 0 0% 98%;
+    --popover: 0 0% 11%; /* #1C1C1C */
+    --popover-foreground: 0 0% 98%;
+    --primary: 221 97% 53.5%; /* #155DFC */
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 8% 96%;
-    --secondary-foreground: 220 8% 30%;
-    --muted: 220 8% 96%;
-    --muted-foreground: 215 5% 51%;
-    --accent: 142 65% 95%;
-    --accent-foreground: 150 70% 24%;
-    --destructive: 347 77% 48%;
+    --secondary: 0 0% 13.3%; /* #222222 */
+    --secondary-foreground: 0 0% 83.1%; /* #D4D4D4 */
+    --muted: 0 0% 9%; /* #171717 */
+    --muted-foreground: 0 0% 63.1%; /* #A1A1A1 */
+    --accent: 0 0% 14.1%; /* #242424 */
+    --accent-foreground: 0 0% 98%;
+    --destructive: 346 100% 56.3%; /* #FF2056 */
     --destructive-foreground: 0 0% 100%;
-    --border: 240 12% 93%;
-    --input: 240 12% 93%;
-    --ring: 142 71% 35%;
-    --radius: 1rem;
+    --border: 180 1.1% 17.1%; /* #2B2C2C */
+    --input: 180 1.1% 17.1%;
+    --ring: 0 0% 63.1%; /* #A1A1A1（§10 焦点环） */
+    --radius: 0.75rem; /* 卡片圆角 12px；控件 8 / 芯片 6 走 rounded-ctl / rounded-chip */
   }
 
+  /* .dark 恒等于 :root：applyTheme 恒加 .dark class，保证存量 dark: 变体始终生效。 */
   .dark {
-    --background: 220 16% 8%;
-    --foreground: 220 12% 93%;
-    --card: 220 14% 11%;
-    --card-foreground: 220 12% 93%;
-    --popover: 220 14% 12%;
-    --popover-foreground: 220 12% 93%;
-    --primary: 142 60% 46%;
-    --primary-foreground: 220 20% 8%;
-    --secondary: 220 10% 17%;
-    --secondary-foreground: 220 10% 90%;
-    --muted: 220 10% 16%;
-    --muted-foreground: 215 8% 62%;
-    --accent: 142 35% 15%;
-    --accent-foreground: 142 60% 75%;
-    --destructive: 347 75% 55%;
+    --background: 0 0% 3.9%;
+    --foreground: 0 0% 98%;
+    --card: 0 0% 7.8%;
+    --card-foreground: 0 0% 98%;
+    --popover: 0 0% 11%;
+    --popover-foreground: 0 0% 98%;
+    --primary: 221 97% 53.5%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 0 0% 13.3%;
+    --secondary-foreground: 0 0% 83.1%;
+    --muted: 0 0% 9%;
+    --muted-foreground: 0 0% 63.1%;
+    --accent: 0 0% 14.1%;
+    --accent-foreground: 0 0% 98%;
+    --destructive: 346 100% 56.3%;
     --destructive-foreground: 0 0% 100%;
-    --border: 220 10% 20%;
-    --input: 220 10% 20%;
-    --ring: 142 60% 46%;
+    --border: 180 1.1% 17.1%;
+    --input: 180 1.1% 17.1%;
+    --ring: 0 0% 63.1%;
   }
 }
 
 @layer base {
-  /* 全局界面密度：Tailwind 的间距/字号/宽度都基于 rem，根字号设 100% 即浏览器默认 16px。
-     之前是 90%，一级/二级字号挤在一起显得小，回调到 100% 让层级拉开。
-     不用 zoom/transform，避免 fixed 定位和画布内拖拽坐标跟着缩放。 */
+  /* 全局界面密度：根字号保持浏览器默认 16px，组件内按 §2.3 用具体字号
+     （正文 13 / 辅助 12 / 坐标轴 11）。不用 zoom/transform，避免 fixed 定位
+     与画布内拖拽坐标跟着缩放。 */
   html {
     font-size: 100%;
   }
@@ -63,29 +69,35 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground antialiased;
+    /* §2.3：数字一律 tabular-nums，全站统一 */
+    font-variant-numeric: tabular-nums;
+  }
+  /* §10：文本选中态与焦点环用低饱和亮色，避免默认蓝与语义色混淆 */
+  ::selection {
+    @apply bg-s4 text-ink-1;
   }
 }
 
-/* Custom scrollbar */
+/* Custom scrollbar（暗色：轨道贴页面底，滑块用 line 档） */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  @apply bg-muted;
+  @apply bg-background;
 }
 
 ::-webkit-scrollbar-thumb {
-  @apply bg-muted-foreground/30 rounded-full;
+  @apply rounded-full bg-line;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  @apply bg-muted-foreground/50;
+  @apply bg-line-strong;
 }
 
-/* 窄轨道（收起侧栏）隐藏滚动条：滚轮/触控板仍可滚动，内容按轨道真宽居中 */
+/* 窄轨道（抽屉内长列表）隐藏滚动条：滚轮/触控板仍可滚动 */
 .scrollbar-none {
   scrollbar-width: none;
 }
@@ -93,3 +105,20 @@
   display: none;
 }
 
+/* 反色主按钮（UI-DESIGN §2.2 inverse / §11：不把 colorPrimary 设成白色，
+   做成自定义类供“下载 / + 添加 / 导出离线案件”这类每区唯一的主按钮使用） */
+.btn-inverse.ant-btn {
+  background-color: #e5e5e5;
+  border-color: #e5e5e5;
+  color: #0a0a0a;
+}
+.btn-inverse.ant-btn:hover {
+  background-color: #fafafa;
+  border-color: #fafafa;
+  color: #0a0a0a;
+}
+.btn-inverse.ant-btn:active {
+  background-color: #d4d4d4;
+  border-color: #d4d4d4;
+  color: #0a0a0a;
+}

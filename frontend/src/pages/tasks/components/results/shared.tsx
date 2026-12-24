@@ -40,7 +40,6 @@ export function ResultTable({
 }: {
   ctx: ResultsTableCtx
   rowKey: string
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   columns: ColumnsType<any>
   scrollX: number
   emptyText?: string

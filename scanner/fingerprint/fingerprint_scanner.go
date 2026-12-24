@@ -418,9 +418,9 @@ func extractReferencedHosts(js string) map[string]int {
 
 // loadFingerprintRules loads fingerprint rules from YAML files
 func (s *FingerprintScanner) loadFingerprintRules() {
-	// 内置规则集（dddd 快照 + 种子）不依赖工作目录，先加载。
+	// 内置规则集（fingers 生态快照 + 种子）不依赖工作目录，先加载。
 	builtin := s.DSLEngine.LoadBuiltinRules()
-	fmt.Printf("Loaded %d builtin fingerprint rules (dddd snapshot + seeds)\n", builtin)
+	fmt.Printf("Loaded %d builtin fingerprint rules (fingers snapshots + seeds)\n", builtin)
 
 	// Try to find the config/dicts/yaml directory
 	paths := []string{
@@ -443,8 +443,9 @@ func (s *FingerprintScanner) loadFingerprintRules() {
 		rulesDir = "config/dicts/yaml"
 	}
 
-	// T13：finger.yaml 已退役（T10 用 reconkit 的 dddd 快照 + 种子替代）。
-	// sensitive.yaml 仍保留：它是内容敏感信息特征，dddd 快照不覆盖。
+	// 产品指纹只来自二进制内置的 fingers 生态快照与种子（上方 LoadBuiltinRules），
+	// 不从字典目录读产品指纹规则；sensitive.yaml 仍从这里加载：它是内容敏感
+	// 信息特征，不属于产品指纹，快照不覆盖。
 	sensitivePath := filepath.Join(rulesDir, "sensitive.yaml")
 	if err := s.DSLEngine.LoadRulesFromFile(sensitivePath); err != nil {
 		fmt.Printf("Warning: failed to load sensitive.yaml: %v\n", err)

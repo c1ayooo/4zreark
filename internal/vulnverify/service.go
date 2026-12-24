@@ -1,32 +1,32 @@
-// Package vulnverify —— 指纹命中后的自动 nuclei 最小验证（docs/archive/nuclei自动验证方案.md P3）。
+// Package vulnverify —— 指纹命中后的自动 PoC 最小验证（docs/archive/nuclei自动验证方案.md P3）。
 //
 // 定位：只回答「该已知漏洞是否存在」——对指纹识别出的产品，召回确定性边对应的
-// nuclei 模板（默认仅 critical/high/medium、http 类），后台串行执行最小验证；
+// nuclei 兼容模板（默认仅 critical/high/medium、http 类），后台串行执行最小验证；
 // 命中经注入的 RecordHit 回调走平台既有漏洞落库/证据/通知链路，未命中只记台账。
+// 执行载体是进程内 neutron 引擎（internal/pocengine）——nuclei 二进制已被取代。
 //
 // 安全边界（fail-closed）：
 //   - 每个目标执行前过 ScopeCheck（项目授权范围），拒绝即 skipped_out_of_scope；
 //   - 只允许 http/ 前缀模板（Recall 侧过滤，排除 network/file/code/javascript 队列）；
 //   - 目标必须来自本轮指纹探活结果（调用方保证，见 infocollect 钩子）；
-//   - 资源上限硬编码（单任务超时/速率/重试），配置只能调小不能放大。
+//   - 资源上限硬编码（单任务超时/速率），配置只能调小不能放大。
 //
 // 解耦：本包不 import knowledge/componentprofile/notify——模板召回（Recall）、
-// 命中落库（RecordHit）、scope 校验（ScopeCheck）均由 app 层注入闭包；执行器
-// （Runner）可注入以便测试。
+// 命中落库（RecordHit）、scope 校验（ScopeCheck）均由 app 层注入闭包。
 package vulnverify
 
 import (
 	"context"
 	"log"
 	"sync"
-	"time"
 )
 
 // TemplateRef 召回出的一条模板（Path 相对模板根，如 http/cves/2021/x.yaml）。
 type TemplateRef struct {
-	ID       string `json:"id"`
-	Path     string `json:"path"`
-	Severity string `json:"severity"`
+	ID          string `json:"id"`
+	Path        string `json:"path"`
+	Severity    string `json:"severity"`
+	Description string `json:"description,omitempty"` // 模板库侧描述（引擎结果不带，回填漏洞 impact）
 }
 
 // Task 一次验证任务。
@@ -63,17 +63,10 @@ type Options struct {
 	Store JobStore
 	// Cfg 动态读取自动验证配置。
 	Cfg func() Config
-	// BinPath 动态解析 nuclei 二进制（nucleiruntime.LocalBinary）。
-	BinPath func() string
-	// JSONFlagFunc 动态探测二进制的 JSON 输出旗标（nucleiruntime.JSONFlag；
-	// v3.11+ 为 -jsonl，旧版 -json）。nil = 写死 -json（旧版语义）。
-	JSONFlagFunc func(binPath string) string
-	// TemplatesRoot 动态解析模板根目录。
+	// TemplatesRoot 动态解析模板物化根目录（调用方传入，如 Recall 侧的
+	// poc-cache 物化产物目录）。引擎从这里加载已召回的模板文件。
 	TemplatesRoot func() string
-	// CustomTemplatesRoot 动态解析自定义模板根目录（知识库分域方案 P2；可空）。
-	// 模板文件在官方根缺失时按序回落自定义根解析（-t 双目录语义）。
-	CustomTemplatesRoot func() string
-	// ProxyURLFunc 动态读取 nuclei 执行的出站代理（nil/空 = 继承环境变量）。
+	// ProxyURLFunc 动态读取引擎执行的出站代理（nil/空 = 直连）。
 	ProxyURLFunc func() string
 	// Recall 模板召回（确定性边 + catalog 映射 + severity/http 过滤）。
 	Recall func(ctx context.Context, projectID, product string) ([]TemplateRef, error)
@@ -84,8 +77,6 @@ type Options struct {
 	ScopeCheck func(ctx context.Context, projectID, target string) error
 	// RecordHit 命中落库回调（漏洞+证据+通知，app 胶水复用既有链路）；返回漏洞 id。
 	RecordHit func(ctx context.Context, hit HitResult) (string, error)
-	// Runner 命令执行器（nil = 默认 exec）；测试注入假执行器。
-	Runner func(ctx context.Context, binPath string, args []string, timeout time.Duration) (string, error)
 	// OnJobDone 任务完结回调（可选：通知聚合等）。
 	OnJobDone func(jobID, status string)
 }

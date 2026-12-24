@@ -315,6 +315,7 @@ func unsupportedView(view string) (bool, string) {
 	}
 	return true, ""
 }
+
 // ListAssets 是资产列表的唯一入口，按 Kind 走三套 SQL。
 func (a *AssetRepo) ListAssets(ctx context.Context, q AssetQuery) (*AssetPage, error) {
 	if a == nil || a.r == nil {

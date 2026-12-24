@@ -212,7 +212,7 @@ func parseChecksums(data []byte) map[string]string {
 }
 
 // httpClient 每次按代理设置构造；release 资产 302 到的 CDN 在部分代理下
-// TLS 握手不兼容，沿 nucleiruntime 的经验只对资产 CDN 直连。
+// TLS 握手不兼容，沿旧 nuclei 运行时的经验只对资产 CDN 直连。
 // 下载 Transport 显式禁用 HTTP/2（TLSNextProto 置空表）：
 // 实测部分 gh 镜像的 h2 流会被对端中途打断（INTERNAL_ERROR）。
 //

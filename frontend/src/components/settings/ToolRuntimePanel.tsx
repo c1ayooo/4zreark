@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Card, Input, Tag } from 'antd'
 import { useToast } from '@/components/ui/use-toast'
-import { toolRuntimeApi, toolsApi, type ToolRuntimeStatus } from '@/api/tools'
+import { toolRuntimeApi, type ToolRuntimeStatus } from '@/api/tools'
 import RuntimeToolRow from '@/components/tools/RuntimeToolRow'
 import InstalledToolsCard from '@/components/tools/InstalledToolsCard'
 import { Loader2, RefreshCw, RotateCcw, Download, Gauge, CheckCircle2, XCircle, AlertTriangle } from 'lucide-react'
@@ -225,24 +225,9 @@ export function ToolRuntimePanel() {
     queryKey: ['tool-runtime'],
     queryFn: () => toolRuntimeApi.list(),
   })
-  const nucleiUpd = useMutation({
-    mutationFn: () => toolsApi.nucleiRuntimeUpdate({}),
-    onSuccess: () => {
-      toast({ title: 'nuclei 已更新' })
-      refreshOverview()
-    },
-    onError: (e: Error) => toast({ title: 'nuclei 更新失败', description: e.message, variant: 'destructive' }),
-  })
-  const nucleiRaw: any = overview.data?.nuclei || {}
-  const nucleiSt = {
-    ...nucleiRaw,
-    ...(nucleiRaw.binary_exists !== undefined ? {
-      BinaryExists: nucleiRaw.binary_exists,
-      BinaryVersion: nucleiRaw.binary_version,
-      AutoUpdate: nucleiRaw.auto_update,
-      TemplateCount: nucleiRaw.template_count,
-    } : {}),
-  }
+  // PoC 引擎（内置 neutron 进程内引擎）摘要：与 /nuclei/runtime/status 同形状的子集，
+  // 只做展示，没有安装/更新动作。
+  const nuclei = overview.data?.nuclei
   const browserUpd = useMutation({
     mutationFn: () => toolRuntimeApi.updateBrowser(),
     onSuccess: () => {
@@ -252,11 +237,10 @@ export function ToolRuntimePanel() {
     onError: (e: Error) => toast({ title: '浏览器更新失败', description: e.message, variant: 'destructive' }),
   })
 
-  // 总览口径：受管注册表 6 个 + 独立运行的 nuclei + 自带浏览器共 8 行，
-  // 全部计入分母；同时区分「项目内部安装」与「系统 PATH 上的环境外部副本」。
+  // 总览口径：受管工具 + 内置 PoC 引擎 + 自带浏览器全部计入分母；
+  // 同时区分「项目内部安装」与「系统 PATH 上的环境外部副本」。
+  // PoC 引擎为进程内内置，恒属「项目内部」，不存在环境外部副本。
   const tools = overview.data?.tools ?? []
-  const nucleiWarnings: string[] = nucleiSt.Warnings ?? nucleiSt.warnings ?? []
-  const nucleiExternal = nucleiWarnings.some((w) => w.includes('binary_path'))
   const browserRow = overview.data?.browser
   const allTools = [
     ...tools.map((t) => ({
@@ -264,7 +248,7 @@ export function ToolRuntimePanel() {
       installed: t.status !== 'missing',
       inProject: t.in_project !== false,
     })),
-    { name: 'nuclei', installed: !!nucleiSt.binary_exists || !!nucleiSt.BinaryExists, inProject: !nucleiExternal },
+    { name: 'nuclei', installed: !!nuclei?.binary_exists, inProject: true },
     ...(browserRow
       ? [{ name: 'browser', installed: !!browserRow.installed, inProject: browserRow.source !== 'system' }]
       : []),
@@ -285,7 +269,8 @@ export function ToolRuntimePanel() {
             <span>扫描工具运行时</span>
             <span className="text-xs font-normal leading-relaxed text-muted-foreground">
               5 个受管工具（gogo / spray / katana / httpx / rem）的版本与更新管理：下载校验 checksums、换版前跑
-              flag 探针（上游改名会被拦下）、旧版本保留一键回滚。nuclei 与自带浏览器由独立运行时管理，也计入下方总数。
+              flag 探针（上游改名会被拦下）、旧版本保留一键回滚。PoC 引擎为内置 neutron 进程内引擎，无需安装更新；
+              自带浏览器由独立运行时管理。它们与受管工具一并计入下方总数。
               只有装进项目内部目录的二进制算平台自身工具；系统 PATH 上的副本标为「环境外部」，自动补装会下载到项目目录。
             </span>
           </div>
@@ -310,7 +295,7 @@ export function ToolRuntimePanel() {
               </span>
               {missingNames.length > 0 ? (
                 <span className="text-xs text-rose-600">
-                  未安装：<span className="font-mono">{missingNames.join('、')}</span>（受管工具点对应行「安装/更新」，nuclei / browser 点各自「更新」）
+                  未安装：<span className="font-mono">{missingNames.join('、')}</span>（受管工具点对应行「安装/更新」，browser 点「更新」）
                 </span>
               ) : (
                 <span className="text-xs text-muted-foreground">全部就绪</span>
@@ -318,16 +303,38 @@ export function ToolRuntimePanel() {
             </div>
           )}
           {overview.data?.tools?.map((t) => <ToolRow key={t.name} tool={t} />)}
-          <RuntimeToolRow
-            name="nuclei"
-            description="独立运行时自更新（二进制 + 官方模板，详见漏洞模板页）"
-            installed={!!nucleiSt.binary_exists || !!nucleiSt.BinaryExists}
-            version={nucleiSt.BinaryVersion || (nucleiSt as any).binary_version}
-            detail={`自动更新 ${(nucleiSt.AutoUpdate ?? (nucleiSt as any).auto_update) ? '开' : '关'} · 模板 ${(nucleiSt.TemplateCount ?? (nucleiSt as any).template_count) ?? 0} 个`}
-            updateLabel="更新"
-            updateBusy={nucleiUpd.isPending}
-            onUpdate={() => nucleiUpd.mutate()}
-          />
+          {/* PoC 引擎：内置 neutron 进程内引擎，只展示状态，没有安装/更新动作 */}
+          <div className="grid gap-2 rounded-md border p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium">PoC 引擎</span>
+              <Tag className="inline-flex items-center gap-1 border-transparent bg-emerald-600 text-white">
+                <CheckCircle2 className="h-3 w-3" /> 内置
+              </Tag>
+              <span className="text-xs text-muted-foreground">
+                内置 neutron 进程内引擎，无需下载二进制，也没有检查更新 / 更新流程。
+              </span>
+            </div>
+            {overview.isLoading ? (
+              <p className="text-xs text-muted-foreground">加载引擎状态…</p>
+            ) : overview.isError ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                <span>PoC 引擎状态读取失败，模板数量暂不可用。</span>
+                <Button size="small" type="link" onClick={() => overview.refetch()}>重试</Button>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span>
+                    模板数量 <span className="font-mono text-foreground">{nuclei ? nuclei.template_count : '—'}</span> 个
+                  </span>
+                  <span>模板来自模板仓同步，扫描前自动物化</span>
+                </div>
+                {nuclei?.warnings?.length ? (
+                  <div className="text-xs text-amber-600">{nuclei.warnings.join('；')}</div>
+                ) : null}
+              </>
+            )}
+          </div>
           {overview.data?.browser && (
             <RuntimeToolRow
               name="browser"

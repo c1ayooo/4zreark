@@ -1,10 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
-import { Button, Card, Progress, Statistic, Table, Tag } from 'antd'
+import { Link } from 'react-router-dom'
+import { Card, Progress, Statistic, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
 import { Activity, GitBranch, ShieldAlert, Timer } from 'lucide-react'
-import { Link } from 'react-router-dom'
 import { sentinelApi, SentinelCommit } from '@/api/sentinel'
 import { formatDate } from '@/lib/utils'
+
+// 首页「代码审计」视角（2026-12-24 并入统一首页，原 /sentinel 哨兵总览；
+// 页头标题/视角切换/刷新由 pages/home/HomePage 统一提供）：采集公开仓库提交，
+// 用模型判断「这个提交是不是安全漏洞修复」。规则只做噪音过滤，判定权只属于模型。
 
 const severityColor: Record<string, string> = {
   critical: 'magenta',
@@ -111,19 +115,7 @@ export default function SentinelOverviewPage() {
   ]
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight">哨兵总览</h1>
-          <p className="text-sm text-muted-foreground">
-            采集公开仓库提交，用模型判断「这个提交是不是安全漏洞修复」。规则只做噪音过滤，判定权只属于模型。
-          </p>
-        </div>
-        <Link to="/sentinel/audit/tasks">
-          <Button>分析任务</Button>
-        </Link>
-      </header>
-
+    <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map((card) => {
           const Icon = card.icon

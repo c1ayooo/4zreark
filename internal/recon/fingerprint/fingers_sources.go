@@ -6,40 +6,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 )
 
-// fingers 生态规则源的翻译适配器（翻译规则数据文件，不引运行时库——
-// 与 wappalyzergo/dddd 适配器同一原则）。
+// fingers 出厂快照的翻译适配器（翻译规则数据文件，不引运行时库）。
 //
-// 数据来自 chainreactors/fingers 仓 resources/ 下的规范化 JSON（gzip）：
-//   - ehole.json.gz   EHole 指纹（cms/method/location/keyword），多关键字 AND
-//   - goby.json.gz    Goby 指纹（name/logic + 带 label 的 feature 子句）
-//   - fingers_http.json.gz  fingers 自维护 HTTP 指纹（regexps/favicon/version）
+// 数据来自 c1ayooo/fingers 镜像 resources/fingers_http.json.gz——fingers 库
+// 自维护的 HTTP 指纹（regexps/favicon/version），即 4zrcin/cyber-harness
+// 同引擎同源的规则集。指纹规则源只有三类：模板仓（fingers-template）、
+// 本出厂快照、种子/手工规则。
 //
-// 上游语义对照（读 fingers 库实现确认）：
-//   - ehole: keyword 多值全命中（AND）；location body/title 都按 body 匹配
-//     （EHole 实现就是拿整个 body 匹 title）；header 按 header；
-//     匹配内容统一转小写，因此 keyword 字面量翻译时转小写。
-//   - goby: 无 location 字段，feature 按全响应（banner）包含匹配；
-//     logic 是 label 的 &&/||/() 表达式，与本地 DSL 操作符一致，直接代换。
-//   - fingers_http: rule 条目间 OR，条目内字段 AND，同字段多值 OR；
-//     favicon.mmh3 → icon_hash==、favicon.md5 → icon_md5==。
+// fingers_http 上游语义对照（读 fingers 库实现确认）：
+// rule 条目间 OR，条目内字段 AND，同字段多值 OR；
+// favicon.mmh3 → icon_hash==、favicon.md5 → icon_md5==。
 
-// fingersPinnedCommit 规则数据钉在固定 commit，变更走手动升级。
-const fingersPinnedCommit = "385e7d586d6f00630e235c1e2f7dc2b0e8f406f4"
+// fingersPinnedCommit 出厂快照钉在 c1ayooo/fingers 镜像的固定 commit
+// （4zrcin/cyber-harness 同引擎同源，go.mod 同样 replace 到该镜像）。
+// 快照随二进制发布，升级 = 换快照文件并同步更新此值。
+const fingersPinnedCommit = "e870395e898422e43e271ec08f47ff2ccb4003ee"
 
-// FingersResourceURLs 生成某个 fingers 资源文件的候选 URL（raw + jsdelivr）。
-func FingersResourceURLs(file string) []string {
-	base := "chainreactors/fingers/" + fingersPinnedCommit + "/resources/" + file
-	return []string{
-		"https://raw.githubusercontent.com/" + base,
-		"https://cdn.jsdelivr.net/gh/" + base,
-	}
-}
-
-// gunzipIfCompressed 适配 raw/jsdelivr 返回的 .json.gz：内容是 gzip 就解压。
+// gunzipIfCompressed 适配 .json.gz 快照：内容是 gzip 就解压。
 func gunzipIfCompressed(data []byte) ([]byte, error) {
 	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
 		return data, nil
@@ -57,126 +43,6 @@ func quoteExprString(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	return `"` + s + `"`
-}
-
-// ---------------------------------------------------------------------------
-// EHole
-// ---------------------------------------------------------------------------
-
-type eholeFingerprint struct {
-	Cms      string   `json:"cms"`
-	Method   string   `json:"method"`
-	Location string   `json:"location"`
-	Keyword  []string `json:"keyword"`
-}
-
-type eholeData struct {
-	Fingerprints []eholeFingerprint `json:"fingerprint"`
-}
-
-// ParseEHoleFinger 翻译 ehole.json.gz。
-func ParseEHoleFinger(data []byte) ([]Rule, WappalyzerImportStats, error) {
-	raw, err := gunzipIfCompressed(data)
-	if err != nil {
-		return nil, WappalyzerImportStats{}, err
-	}
-	var parsed eholeData
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, WappalyzerImportStats{}, fmt.Errorf("解析 ehole 指纹失败: %w", err)
-	}
-	stats := WappalyzerImportStats{}
-	byName := map[string][]string{}
-	for _, fp := range parsed.Fingerprints {
-		if fp.Cms == "" || len(fp.Keyword) == 0 {
-			stats.Skipped++
-			continue
-		}
-		field := "body"
-		if strings.EqualFold(fp.Location, "header") {
-			field = "header"
-		}
-		op := "="
-		if strings.EqualFold(fp.Method, "regular") {
-			op = "~="
-		}
-		parts := make([]string, 0, len(fp.Keyword))
-		for _, k := range fp.Keyword {
-			lit := k
-			if op == "=" {
-				// ehole 对内容统一小写后匹配，字面量同步小写
-				lit = strings.ToLower(k)
-			}
-			parts = append(parts, fmt.Sprintf("%s %s %s", field, op, quoteExprString(lit)))
-		}
-		// ehole 语义：同一条指纹的多个关键字全命中
-		byName[fp.Cms] = append(byName[fp.Cms], "("+strings.Join(parts, " && ")+")")
-	}
-	return buildRulesFromOrGroups(SourceEHole, byName, &stats), stats, nil
-}
-
-// ---------------------------------------------------------------------------
-// Goby
-// ---------------------------------------------------------------------------
-
-type gobyRuleItem struct {
-	Label   string `json:"label"`
-	Feature string `json:"feature"`
-	IsEqual bool   `json:"is_equal"`
-}
-
-type gobyFingerprint struct {
-	Name  string         `json:"name"`
-	Logic string         `json:"logic"`
-	Rule  []gobyRuleItem `json:"rule"`
-}
-
-var gobyLabelRe = regexp.MustCompile("[a-zA-Z][a-zA-Z0-9_]*")
-
-// ParseGobyFinger 翻译 goby.json.gz：logic 表达式里的 label 原地代换成
-// banner 子句。goby 的 feature 无位置信息，按全响应（banner）包含匹配。
-func ParseGobyFinger(data []byte) ([]Rule, WappalyzerImportStats, error) {
-	raw, err := gunzipIfCompressed(data)
-	if err != nil {
-		return nil, WappalyzerImportStats{}, err
-	}
-	var parsed []gobyFingerprint
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, WappalyzerImportStats{}, fmt.Errorf("解析 goby 指纹失败: %w", err)
-	}
-	stats := WappalyzerImportStats{}
-	byName := map[string][]string{}
-	for _, fp := range parsed {
-		if fp.Name == "" || len(fp.Rule) == 0 {
-			stats.Skipped++
-			continue
-		}
-		clauses := map[string]string{}
-		for _, r := range fp.Rule {
-			if r.Label == "" || strings.TrimSpace(r.Feature) == "" {
-				continue
-			}
-			clauses[r.Label] = fmt.Sprintf("(banner=%s)", quoteExprString(r.Feature))
-		}
-		logic := strings.TrimSpace(fp.Logic)
-		if logic == "" && len(clauses) == 1 {
-			for _, c := range clauses {
-				logic = c
-			}
-		} else if logic != "" {
-			logic = gobyLabelRe.ReplaceAllStringFunc(logic, func(m string) string {
-				if c, ok := clauses[m]; ok {
-					return c
-				}
-				return m
-			})
-		}
-		if logic == "" {
-			stats.Skipped++
-			continue
-		}
-		byName[fp.Name] = append(byName[fp.Name], "("+logic+")")
-	}
-	return buildRulesFromOrGroups(SourceGoby, byName, &stats), stats, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -290,4 +156,19 @@ func buildRulesFromOrGroups(source string, byName map[string][]string, stats *Wa
 		stats.Imported++
 	}
 	return rules
+}
+
+// WappalyzerImportStats 一次翻译的统计（入库时随来源元数据落库）。
+// 名称是沿用至今的导出标识符（改名会牵连调用方），现在服务的是
+// fingers_http 出厂快照的翻译口径。
+type WappalyzerImportStats struct {
+	TechnologiesTotal   int      `json:"technologies_total"`
+	TechnologiesSkipped int      `json:"technologies_skipped"`
+	PatternsSkipped     int      `json:"patterns_skipped"`
+	SkipSamples         []string `json:"skip_samples,omitempty"` // 前 5 条跳过原因（技术名+原因）
+
+	// fingers 生态适配器使用的通用计数（同名合并后的口径）
+	Imported int `json:"imported"`
+	Skipped  int `json:"skipped"`
+	Invalid  int `json:"invalid"`
 }

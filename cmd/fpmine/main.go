@@ -3,7 +3,7 @@
 // 七种模式（-mode）：
 //   - icons（默认）  favicon 聚类：同一 icon_mmh3 出现在 >= min-sites 个站点上，
 //     即为同一套前端/模板的机器指纹——无论站点怎么改名、页面是否 JS 渲染，
-//     只要 favicon 一致就能命中（dddd 规则 icon_hash 字段）。
+//     只要 favicon 一致就能命中（fingers 生态规则的 icon_hash 字段，即 favicon.mmh3）。
 //   - body          body hash 聚类：响应体 MD5 相同的站点是同一静态页/模板/默认页。
 //     前提：指纹模块已把 BodyHash 随扫描入库（sites.body_hash）。错误页（403/502
 //     的网关默认页）也会聚出来——那识别的是中间件/防护，按需取舍。
@@ -199,7 +199,7 @@ where s.project_id = $1`, projectID)
 	defer rows.Close()
 
 	byIcon := map[int64]struct {
-		hosts []string
+		hosts  []string
 		titles map[string]bool
 		md5    string // favicon 内容 MD5（Hunter/Quake/ZoomEye 口径），来自 asset_icons
 	}{}
@@ -482,9 +482,9 @@ where project_id = $1 and cookie_names is not null and cookie_names != 'null' an
 }
 
 // mineJS JS 框架聚类 + API 归属挖掘：
-//   1) js_frameworks（框架@版本）相同 >= minSites 站 → body 规则候选（版本指纹）
-//   2) api_hosts 引用关系：站点 A 的 JS 里引用 B 域 → 输出 A→B 关联清单
-//      （B 不在本项目资产里 = 新发现线索；跨站引用 = 同一资产体系）
+//  1. js_frameworks（框架@版本）相同 >= minSites 站 → body 规则候选（版本指纹）
+//  2. api_hosts 引用关系：站点 A 的 JS 里引用 B 域 → 输出 A→B 关联清单
+//     （B 不在本项目资产里 = 新发现线索；跨站引用 = 同一资产体系）
 func mineJS(ctx context.Context, conn *pgx.Conn, projectID int64, minSites int, namePrefix string, apply bool) {
 	rows, err := conn.Query(ctx, `
 select host, js_frameworks, api_hosts from sites
@@ -598,7 +598,6 @@ func knownSuffix(api string, assets map[string]bool) bool {
 	}
 	return false
 }
-
 
 // mineCerts 证书归属聚类：cert_org（TLS Subject.Organization）相同的站点属
 // 同一企业。域名可以随意换，公司名写进证书就不常变——跨根域名归属的最强信号。

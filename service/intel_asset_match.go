@@ -111,7 +111,7 @@ func (s *IntelAssetMatchService) MatchRecent(ctx context.Context, days int, forc
 			SourceURL: row.SourceURL,
 			Sites:     sites,
 		}
-		if err := s.recordMatches(ctx, r, m); err != nil {
+		if err := s.recordMatches(ctx, r, row.ID, m); err != nil {
 			log.Printf("[intel-match] 写入资产事件失败 (intel=%s): %v", row.UniqueKey, err)
 			continue
 		}
@@ -133,7 +133,7 @@ func (s *IntelAssetMatchService) recentIntelWithCVE(ctx context.Context, r *repo
 	since := time.Now().AddDate(0, 0, -days)
 	var out []*repo.IntelRow
 	for page := 1; page <= 5; page++ {
-		rows, _, err := r.Intels().List(ctx, repo.IntelFilter{Page: page, PageSize: 200})
+		rows, _, err := r.Intels().List(ctx, repo.IntelFilter{Page: page, PageSize: 200, EntitiesOnly: true})
 		if err != nil {
 			return nil, err
 		}
@@ -266,8 +266,11 @@ func (s *IntelAssetMatchService) sitesForProducts(ctx context.Context, r *repo.R
 	return out, nil
 }
 
-// recordMatches 给每个命中站点写一条资产事件（变更时间线可见）。
-func (s *IntelAssetMatchService) recordMatches(ctx context.Context, r *repo.Repo, m IntelAssetMatch) error {
+// recordMatches 给每个命中站点写一条资产事件（变更时间线可见），并同步落
+// watch_hits(match_type='asset') 系统级命中（契约 §C.8 最小扩展：user_id 为空
+// ＝全体可见，「命中我方资产」列表的数据源之一）。intelID<=0 时跳过 watch_hits
+// （防御：外部调用方拿不到情报主键时资产事件语义不变）。
+func (s *IntelAssetMatchService) recordMatches(ctx context.Context, r *repo.Repo, intelID int64, m IntelAssetMatch) error {
 	assets := repo.NewAssetRepo()
 	title := "情报命中: " + m.CVE
 	for _, st := range m.Sites {
@@ -282,6 +285,19 @@ func (s *IntelAssetMatchService) recordMatches(ctx context.Context, r *repo.Repo
 		})
 		if err != nil {
 			return err
+		}
+		if intelID > 0 {
+			if _, err := r.WatchHits().RecordHit(ctx, repo.WatchHitInsert{
+				IntelID:   intelID,
+				MatchType: "asset",
+				Word:      st.Product,
+				SiteID:    st.SiteID,
+				ProjectID: st.Project,
+				Evidence:  st.Evidence,
+			}); err != nil {
+				log.Printf("[intel-match] 写入 watch_hits 资产命中失败 (intel=%d site=%d): %v",
+					intelID, st.SiteID, err)
+			}
 		}
 	}
 	return nil

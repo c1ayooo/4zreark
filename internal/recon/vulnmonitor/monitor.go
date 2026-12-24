@@ -77,7 +77,9 @@ type Monitor struct {
 	minRank       int
 	useValuable   bool
 	notify        func(newHigh []string)
-	logger        *log.Logger
+	// afterPoll 每轮轮询结束后的回调（含空轮），见 WithAfterPoll。
+	afterPoll func(res PollResult)
+	logger    *log.Logger
 
 	refreshCh chan struct{}
 	mu        sync.Mutex
@@ -154,6 +156,13 @@ func WithValuableFilter(enabled bool) Option {
 // WithNotifyHook receives newly created high/critical titles after each poll.
 func WithNotifyHook(fn func(newHigh []string)) Option {
 	return func(m *Monitor) { m.notify = fn }
+}
+
+// WithAfterPoll receives the full PollResult after every poll, whether or not
+// anything new arrived. Downstream ingestion (merging source rows into unified
+// entities) hooks here: NotifyHook only fires for new high/critical titles.
+func WithAfterPoll(fn func(res PollResult)) Option {
+	return func(m *Monitor) { m.afterPoll = fn }
 }
 
 // WithLogger overrides the default stderr logger.
@@ -266,6 +275,9 @@ func (m *Monitor) Poll(ctx context.Context) PollResult {
 
 	if len(res.NewHigh) > 0 && m.notify != nil {
 		m.notify(res.NewHigh)
+	}
+	if m.afterPoll != nil {
+		m.afterPoll(res)
 	}
 	return res
 }

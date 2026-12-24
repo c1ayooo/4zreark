@@ -37,27 +37,27 @@ import (
 // POST /api/nodes/deploy
 func (h *NodeHandler) DeployNode(c *gin.Context) {
 	var req struct {
-		Host          string   `json:"host" binding:"required"`
-		Port          int      `json:"port"`
-		OS            string   `json:"os"`
-		Username      string   `json:"username" binding:"required"`
-		Password      string   `json:"password"`
-		PrivateKey    string   `json:"private_key"`
-		KeyPassphrase string   `json:"key_passphrase"`
+		Host          string `json:"host" binding:"required"`
+		Port          int    `json:"port"`
+		OS            string `json:"os"`
+		Username      string `json:"username" binding:"required"`
+		Password      string `json:"password"`
+		PrivateKey    string `json:"private_key"`
+		KeyPassphrase string `json:"key_passphrase"`
 		// OverwriteFingerprint 主机重装等合法换钥场景：显式替换 known-hosts 里
 		// 的旧指纹（审计 H3）。不传时指纹不匹配的连接直接拒绝。
-		OverwriteFingerprint bool `json:"overwrite_fingerprint"`
-		Name          string   `json:"name"`
-		MaxTasks      int      `json:"max_tasks"`
-		Capabilities  []string `json:"capabilities"`
-		Tags          []string `json:"tags"`
-		PlatformURL   string   `json:"platform_url" binding:"required"`
-		Proxy         string   `json:"proxy"`
-		Dir           string   `json:"dir"`
-		ReverseTunnel bool     `json:"reverse_tunnel"`
-		RelayPort     int      `json:"relay_port"`
-		TunnelPort    int      `json:"tunnel_port"`
-		PlatformPort  int      `json:"platform_port"`
+		OverwriteFingerprint bool     `json:"overwrite_fingerprint"`
+		Name                 string   `json:"name"`
+		MaxTasks             int      `json:"max_tasks"`
+		Capabilities         []string `json:"capabilities"`
+		Tags                 []string `json:"tags"`
+		PlatformURL          string   `json:"platform_url" binding:"required"`
+		Proxy                string   `json:"proxy"`
+		Dir                  string   `json:"dir"`
+		ReverseTunnel        bool     `json:"reverse_tunnel"`
+		RelayPort            int      `json:"relay_port"`
+		TunnelPort           int      `json:"tunnel_port"`
+		PlatformPort         int      `json:"platform_port"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "参数错误: "+err.Error())

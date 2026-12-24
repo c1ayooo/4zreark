@@ -38,7 +38,7 @@ export default function SetupPage() {
         description: `管理员 ${response.data.user.username} 已创建，正在进入系统`,
       })
       // 整页跳转：让应用重新拉取初始化状态，避免被引导逻辑再次拦回本页。
-      window.location.replace('/dashboard')
+      window.location.replace('/')
     },
     onError: (error: { code?: number; message?: string }) => {
       // 1003 = Forbidden：系统已有账号，初始化入口已关闭。

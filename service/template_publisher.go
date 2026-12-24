@@ -1,0 +1,757 @@
+package service
+
+// 模板仓自动发布（intel-module 契约 §C.6 的 River worker 落地版，文件名按
+// 交接指示为 template_publisher.go，契约 §F 变更记录已登记）。
+//
+// 职责：把「已归档、L1 审计通过、成熟度证据 ≥T2」的 nuclei 载体自动提交到
+// 模板仓 c1ayooo/4zrecon-template 的 pocs/<CVE|VP>/ 下。流程：
+//  ① 本地持久克隆 data/template-repo（ZRE_TEMPLATE_PUBLISH_DIR 覆盖）；
+//     缺失则 clone，存在则 fetch --ff-only 同步，远端分叉先 ff 后 rebase，
+//     都不行就跳过并记录（远端绝不留半成品，失败即 reset --hard + clean）；
+//  ② 整仓校验 template.Validate（error 与 Blocking 都阻断，硬规则 9
+//    「校验守门不可绕过」；换入侧 kernel.validateTemplateTree 是同一套口径，
+//     推送前再拦一次，坏模板进不了共享仓）；
+//  ③ git add/commit（消息注明来源漏洞与产物哈希）→ push；
+//  ④ 凭据：PublishToken = ZRE_GITHUB_TOKEN → $HOME/.config/4zrecon/github.env
+//     的 GH_TOKEN（与 kernel.GithubToken 同源），token 只进 http.extraheader，
+//     绝不进 URL、不落盘、不落日志（硬规则 6；git 参数一律不进日志，
+//     stderr 输出过 redactAuth 脱敏）。
+//
+// 开关：settings 键 poc_publish.enabled（交接指定键名；兼容契约的
+// intel.publish.enabled），默认 false——功能关闭时 PublishArtifact 只返回
+// Skipped，队列 worker 也不消费（硬规则 4「对外推送默认关闭，管理员显式
+// 开启」）。并发预算与优雅停机链的挂接归集成修复工（契约 §C.11/F.1），
+// 本文件只提供 Start/Stop 与手动触发入口。
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/c1ayooo/4zreark/internal/kernel"
+	"github.com/c1ayooo/4zreark/repo"
+	"github.com/c1ayooo/4zrecon/intel"
+	"github.com/c1ayooo/4zrecon/template"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
+	"github.com/riverqueue/river/rivertype"
+)
+
+// 发布的配置键与常量。repo/ref 有契约默认值；本地克隆目录与 GitHub 同步
+// 布局解耦（kernel.DefaultTemplateRoot 是只读的换入树，发布写的是工作克隆）。
+const (
+	PocPublishQueueName = "poc_publish"
+	PocPublishJobKind   = "poc_publish_artifact"
+
+	pocPublishEnabledKey  = "poc_publish.enabled"
+	pocPublishRepoKey     = "poc_publish.repo"
+	pocPublishRefKey      = "poc_publish.ref"
+	pocPublishLastKey     = "poc_publish.last_result"
+	pocPublishEnabledAlt  = "intel.publish.enabled" // 契约 §C.12 键名，兼容读取
+	pocPublishRepoAlt     = "intel.publish.repo"
+	pocPublishRefAlt      = "intel.publish.ref"
+	pocPublishDefaultRepo = "c1ayooo/4zrecon-template"
+	pocPublishDefaultRef  = "main"
+	pocPublishJobTimeout  = 20 * time.Minute
+)
+
+// IntelPublishResult 是一次发布的结论（契约 §C.6 形态）。
+type IntelPublishResult struct {
+	Commit    string `json:"commit"`            // 远端新 commit（空=没推成）
+	Path      string `json:"path"`              // 模板仓内路径 pocs/<CVE|VP>/<文件名>
+	Validated bool   `json:"validated"`         // template.Validate 通过
+	Skipped   string `json:"skipped,omitempty"` // 非空=跳过原因
+}
+
+// pocPublishGitMu 序列化对同一份本地克隆的 git 操作（包级锁：TriggerPublish
+// 每次新建服务实例，队列多 worker 也不并发推同一份克隆）。
+var pocPublishGitMu sync.Mutex
+
+// IntelPublishService 是模板仓发布的编排入口。零值即生产形态；测试可注入
+// tokenFn / validateFn / remoteURL / cloneDir / settingsFn 五个接缝离线跑 git 流程。
+type IntelPublishService struct {
+	// tokenFn 解析发布凭据；默认 PublishToken（环境变量 → github.env）。
+	tokenFn func() string
+	// validateFn 整仓校验；默认 4zrecon template.Validate（error/Blocking 阻断）。
+	validateFn func(dir string) error
+	// remoteURL 返回远端仓地址；默认 https://github.com/<repo>.git（测试注入本地 bare 仓）。
+	remoteURL func(repoFullName string) string
+	// cloneDir 本地工作克隆；默认 data/template-repo（环境变量覆盖）。
+	cloneDir string
+	// settingsFn 读设置表；默认 vuln_intel_settings（测试注入固定键值）。
+	settingsFn func(ctx context.Context) (map[string]string, error)
+}
+
+func NewIntelPublishService() *IntelPublishService {
+	return &IntelPublishService{
+		tokenFn:    PublishToken,
+		validateFn: defaultPublishValidate,
+		remoteURL:  defaultPublishRemoteURL,
+		cloneDir:   pocPublishCloneDir(),
+		settingsFn: defaultPublishSettings,
+	}
+}
+
+func pocPublishCloneDir() string {
+	if p := strings.TrimSpace(os.Getenv("ZRE_TEMPLATE_PUBLISH_DIR")); p != "" {
+		return p
+	}
+	return filepath.Join("data", "template-repo")
+}
+
+// defaultPublishValidate 与 kernel.validateTemplateTree 同口径：4zrecon
+// template.Validate，error（目录缺失/解析失败）与 Report.Errors 都阻断。
+func defaultPublishValidate(dir string) error {
+	rep, err := template.Validate(dir, template.Options{Bindings: true})
+	if err != nil {
+		return err
+	}
+	if rep.Blocking() {
+		msgs := rep.Errors
+		if len(msgs) > 5 {
+			msgs = append(msgs[:5], fmt.Sprintf("…共 %d 条", len(rep.Errors)))
+		}
+		return fmt.Errorf("模板校验发现 %d 个阻断错误: %s", len(rep.Errors), strings.Join(msgs, "; "))
+	}
+	return nil
+}
+
+func defaultPublishRemoteURL(repoFullName string) string {
+	return "https://github.com/" + repoFullName + ".git"
+}
+
+func defaultPublishSettings(ctx context.Context) (map[string]string, error) {
+	r := repo.Default()
+	if r == nil {
+		return nil, errors.New("数据库未就绪")
+	}
+	return r.Intels().GetSettings(ctx)
+}
+
+func (s *IntelPublishService) settings(ctx context.Context) (map[string]string, error) {
+	if s.settingsFn != nil {
+		return s.settingsFn(ctx)
+	}
+	return defaultPublishSettings(ctx)
+}
+
+// PublishToken 解析发布凭据（契约 §C.7 的两档）：ZRE_GITHUB_TOKEN 环境变量
+// → $HOME/.config/4zrecon/github.env 的 GH_TOKEN 键。与 kernel.GithubToken
+// 同源复用；日志只允许打「已配置 / 未配置」，绝不打值（硬规则 6）。
+func PublishToken() string { return kernel.GithubToken() }
+
+// publishConfig 是一次发布的生效配置。
+type publishConfig struct {
+	Enabled bool
+	Repo    string
+	Ref     string
+}
+
+func (s *IntelPublishService) publishConfig(ctx context.Context) (publishConfig, error) {
+	kv, err := s.settings(ctx)
+	if err != nil {
+		return publishConfig{}, err
+	}
+	cfg := publishConfig{
+		Enabled: kv[pocPublishEnabledKey] == "true" || kv[pocPublishEnabledAlt] == "true",
+		Repo:    firstNonEmptyString(kv[pocPublishRepoKey], kv[pocPublishRepoAlt], pocPublishDefaultRepo),
+		Ref:     firstNonEmptyString(kv[pocPublishRefKey], kv[pocPublishRefAlt], pocPublishDefaultRef),
+	}
+	return cfg, nil
+}
+
+var publishDirKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$`)
+
+// PublishArtifact 把一个载体发布到模板仓（契约 §C.6 主入口）。闸门按序：
+// 功能开关 → nuclei 载体 → L1 审计 pass → T2 证据（有 pass 载体且有快照，
+// 与 SetEvidenceMaturity 的 T2 判据同源）→ 已归档快照 → 模板解析 → git 流程。
+// 任何一闸不过返回 Skipped（不是错误）；git/校验失败返回错误。
+func (s *IntelPublishService) PublishArtifact(ctx context.Context, pocID int64) (*IntelPublishResult, error) {
+	return s.PublishArtifactWithContext(ctx, pocID, "")
+}
+
+// PublishArtifactWithContext 带 VP 上下文的发布：vpID 非空时用它解析目标
+// 目录（pocs/<CVE|VP>/）；为空时退回模板自身的 classification.cve-id。
+// 队列 worker 从管道带 vpID 入队；手动触发（UI 在实体详情页）同样有 vpID。
+func (s *IntelPublishService) PublishArtifactWithContext(ctx context.Context, pocID int64, vpID string) (*IntelPublishResult, error) {
+	res := &IntelPublishResult{}
+	cfg, err := s.publishConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Enabled {
+		res.Skipped = "功能关闭（" + pocPublishEnabledKey + "=false，硬规则 4：对外推送默认关闭）"
+		return s.recordResult(ctx, res), nil
+	}
+
+	r := repo.Default()
+	if r == nil {
+		return nil, errors.New("数据库未就绪")
+	}
+	poc, err := r.IntelPocs().GetPoc(ctx, pocID)
+	if err != nil {
+		return nil, err
+	}
+	// 模板仓 pocs/ 是 nuclei 模板树，脚本类载体不进（放行会污染 Validate）。
+	if poc.Kind != "nuclei_yaml" {
+		res.Skipped = "仅 nuclei 模板载体可发布，该载体是 " + poc.Kind
+		return s.recordResult(ctx, res), nil
+	}
+	if poc.AuditState != "pass" {
+		res.Skipped = "审计未通过（audit_state=" + poc.AuditState + "），未验证的产物不可发布（硬规则 5）"
+		return s.recordResult(ctx, res), nil
+	}
+	// T2 证据闸门：与 repo.SetEvidenceMaturity 的 DB 判据同源——本实体至少
+	// 一份「pass + 有快照」载体（即归并器/管道判 T2 的同一证据）。已 T2+
+	// 的实体必满足；反例（审计 pass 却被判了更高档但没有归档证据）按保守
+	// 处理直接跳过。
+	archived, err := r.IntelPocs().CountArchivedByIntel(ctx, []int64{poc.IntelID})
+	if err != nil {
+		return nil, err
+	}
+	if archived[poc.IntelID] < 1 {
+		res.Skipped = "T2 证据不足（无已归档且审计通过的载体），maturity<2 不可发布"
+		return s.recordResult(ctx, res), nil
+	}
+	snaps, err := r.IntelPocs().ListSnapshots(ctx, pocID)
+	if err != nil {
+		return nil, err
+	}
+	if len(snaps) == 0 {
+		res.Skipped = "载体没有归档快照"
+		return s.recordResult(ctx, res), nil
+	}
+
+	// 读快照里第一份模板文件（writeArchiveFiles 只存白名单文本，yaml 按名
+	// 排序取第一个 .yaml）。
+	content, _, err := readTemplateFromSnapshot(snaps[0].StoragePath)
+	if err != nil {
+		res.Skipped = err.Error()
+		return s.recordResult(ctx, res), nil
+	}
+	parsed, err := parseTemplate(content, fmt.Sprintf("publish-poc-%d", pocID))
+	if err != nil {
+		res.Skipped = "模板解析失败: " + err.Error()
+		return s.recordResult(ctx, res), nil
+	}
+
+	// 目标目录键：CVE 优先（模板 classification 或实体 CVE），缺 CVE 用 VP。
+	dirKey := publishDirKey(parsed.poc.CVEID, vpID)
+	if dirKey == "" {
+		res.Skipped = "无法确定目标目录（模板无 cve-id 且缺 VP 编号）"
+		return s.recordResult(ctx, res), nil
+	}
+	if !publishDirKeyRe.MatchString(dirKey) {
+		res.Skipped = "目标目录键不合法: " + dirKey
+		return s.recordResult(ctx, res), nil
+	}
+	target := filepath.ToSlash(filepath.Join("pocs", dirKey, parsed.templateID+".yaml"))
+
+	commit, err := s.publishToRepo(ctx, publishTarget{
+		cfg:        cfg,
+		dirKey:     dirKey,
+		filePath:   target,
+		content:    string(content),
+		message:    publishCommitMessage(parsed.templateID, dirKey, poc, snaps[0].SHA256),
+		templateID: parsed.templateID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.Commit = commit
+	res.Path = target
+	res.Validated = true
+	log.Printf("[IntelPublish] 发布完成 poc=%d path=%s commit=%s", pocID, target, shortPublishSHA(commit))
+	return s.recordResult(ctx, res), nil
+}
+
+// publishDirKey 定目标目录：CVE（模板 classification 或调用方实体的 CVE）
+// 优先，缺 CVE 用 VP 编号。
+func publishDirKey(cves []string, vpID string) string {
+	for _, c := range cves {
+		c = strings.TrimSpace(c)
+		if c != "" && publishDirKeyRe.MatchString(c) {
+			return c
+		}
+	}
+	vpID = strings.TrimSpace(vpID)
+	if vpID != "" && publishDirKeyRe.MatchString(vpID) {
+		return vpID
+	}
+	return ""
+}
+
+// publishTarget 是一次 git 发布的输入（与 DB 解耦，便于离线测试 git 流程）。
+type publishTarget struct {
+	cfg        publishConfig
+	dirKey     string
+	filePath   string // 仓库内路径 pocs/<key>/<id>.yaml
+	content    string
+	message    string
+	templateID string
+}
+
+// publishToRepo 执行完整 git 流程：ensure clone → fetch/--ff-only 同步（分叉
+// 先 rebase，不行跳过）→ 写文件 → 整仓校验 → add/commit → push（一次非快进
+// 重试）→ 失败即恢复远端对应状态（reset --hard + clean），不留半成品。
+// 返回推送后的 commit SHA；content 与远端一致时返回空 commit（跳过）。
+func (s *IntelPublishService) publishToRepo(ctx context.Context, t publishTarget) (string, error) {
+	pocPublishGitMu.Lock()
+	defer pocPublishGitMu.Unlock()
+
+	dir := s.cloneDir
+	if dir == "" {
+		dir = pocPublishCloneDir()
+	}
+	remote := s.remoteURL
+	if remote == nil {
+		remote = defaultPublishRemoteURL
+	}
+	remoteURL := remote(t.cfg.Repo)
+	token := ""
+	if s.tokenFn != nil {
+		token = strings.TrimSpace(s.tokenFn())
+	}
+	if err := s.ensureClone(ctx, dir, remoteURL, t.cfg.Ref, token); err != nil {
+		return "", err
+	}
+	if err := s.syncBranch(ctx, dir, remoteURL, t.cfg.Ref, token); err != nil {
+		return "", err
+	}
+
+	origHead, _ := s.gitOut(ctx, dir, remoteURL, token, "rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, filepath.FromSlash(t.filePath))), 0o700); err != nil {
+		return "", fmt.Errorf("创建目标目录失败: %w", err)
+	}
+	fullPath := filepath.Join(dir, filepath.FromSlash(t.filePath))
+	existing, _ := os.ReadFile(fullPath)
+	if strings.TrimSpace(string(existing)) == strings.TrimSpace(t.content) {
+		return "", nil // 内容一致：远端已有，跳过
+	}
+	if err := os.WriteFile(fullPath, []byte(t.content), 0o600); err != nil {
+		return "", fmt.Errorf("写模板文件失败: %w", err)
+	}
+
+	// 校验守门（硬规则 9）：commit 之前跑整仓校验，阻断则回滚工作区。
+	if s.validateFn != nil {
+		if err := s.validateFn(dir); err != nil {
+			s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
+			return "", fmt.Errorf("模板仓整仓校验未通过，已回滚: %w", err)
+		}
+	}
+
+	if _, err := s.gitOut(ctx, dir, remoteURL, token, "add", filepath.ToSlash(filepath.Dir(t.filePath))); err != nil {
+		s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
+		return "", fmt.Errorf("git add 失败: %w", err)
+	}
+	// nothing to commit：极端情况（内容只有行尾差异被 git 归一）按跳过处理。
+	if out, err := s.gitOut(ctx, dir, remoteURL, token, "status", "--porcelain", filepath.ToSlash(filepath.Dir(t.filePath))); err == nil && strings.TrimSpace(out) == "" {
+		return "", nil
+	}
+	if _, err := s.gitOut(ctx, dir, remoteURL, token,
+		"-c", "user.name=4zreark", "-c", "user.email=4zreark@localhost",
+		"commit", "-m", t.message); err != nil {
+		s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
+		return "", fmt.Errorf("git commit 失败: %w", err)
+	}
+
+	// push；非快进失败时同步远端后重试一次（重试仍失败则放弃本轮）。
+	if _, err := s.gitOut(ctx, dir, remoteURL, token, "push", "origin", "HEAD:refs/heads/"+t.cfg.Ref); err != nil {
+		log.Printf("[IntelPublish] push 非快进失败，尝试同步后重试: %v", redactAuth(err.Error()))
+		if err2 := s.syncBranch(ctx, dir, remoteURL, t.cfg.Ref, token); err2 != nil {
+			s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
+			return "", fmt.Errorf("远端分叉且同步失败，已回滚: %w", err2)
+		}
+		if _, err := s.gitOut(ctx, dir, remoteURL, token, "push", "origin", "HEAD:refs/heads/"+t.cfg.Ref); err != nil {
+			s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
+			return "", fmt.Errorf("git push 失败（已回滚）: %w", err)
+		}
+	}
+
+	commit, err := s.gitOut(ctx, dir, remoteURL, token, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("读取新 commit 失败: %w", err)
+	}
+	return strings.TrimSpace(commit), nil
+}
+
+// ensureClone 保证本地工作克隆存在且指向目标分支。
+func (s *IntelPublishService) ensureClone(ctx context.Context, dir, remoteURL, ref, token string) error {
+	if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi.IsDir() {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return fmt.Errorf("创建克隆父目录失败: %w", err)
+	}
+	// 半成品克隆清理后重来。
+	_ = os.RemoveAll(dir)
+	_, err := s.gitOut(ctx, "", remoteURL, token, "clone", "--branch", ref, "--single-branch", remoteURL, dir)
+	if err != nil {
+		return fmt.Errorf("克隆模板仓失败: %w", err)
+	}
+	log.Printf("[IntelPublish] 已克隆模板仓（ref=%s）", ref)
+	return nil
+}
+
+// syncBranch fetch --ff-only 同步本地分支；分叉时先试 rebase（本地未推的
+// 发布提交重放到远端最新之上），rebase 冲突则放弃并恢复（返回错误，调用方
+// 记录跳过）。持久克隆里只应有本服务的发布提交，rebase 冲突极罕见。
+func (s *IntelPublishService) syncBranch(ctx context.Context, dir, remoteURL, ref, token string) error {
+	if _, err := s.gitOut(ctx, dir, remoteURL, token, "fetch", "origin", ref); err != nil {
+		return fmt.Errorf("fetch 失败: %w", err)
+	}
+	if _, err := s.gitOut(ctx, dir, remoteURL, token, "merge", "--ff-only", "origin/"+ref); err == nil {
+		return nil
+	}
+	// 本地领先（有未推提交）时 --ff-only 会失败：此时先确认本地包含远端
+	//（git merge-base --is-ancestor），领先则直接返回（等 push）。
+	if _, err := s.gitOut(ctx, dir, remoteURL, token, "merge-base", "--is-ancestor", "origin/"+ref, "HEAD"); err == nil {
+		return nil
+	}
+	if _, err := s.gitOut(ctx, dir, remoteURL, token, "rebase", "origin/"+ref); err != nil {
+		_, _ = s.gitOut(ctx, dir, remoteURL, token, "rebase", "--abort")
+		return fmt.Errorf("远端分叉且 rebase 失败，跳过本轮发布")
+	}
+	return nil
+}
+
+// restoreWorktree 失败清理：回到 fetch 后的远端状态，删掉本目录的未跟踪
+// 文件，保证远端与本地克隆都不留半成品（契约 §C.6 ④）。
+func (s *IntelPublishService) restoreWorktree(ctx context.Context, dir, remoteURL, token, origHead, dirKey string) {
+	if strings.TrimSpace(origHead) != "" {
+		_, _ = s.gitOut(ctx, dir, remoteURL, token, "reset", "--hard", strings.TrimSpace(origHead))
+	} else {
+		_, _ = s.gitOut(ctx, dir, remoteURL, token, "reset", "--hard")
+	}
+	_ = s.gitClean(ctx, dir, remoteURL, token, dirKey)
+}
+
+// publishCommitMessage 生成提交消息：注明来源漏洞、载体出处与产物哈希
+// （交接要求：消息注明来源漏洞与产物哈希；不含任何凭据）。
+func publishCommitMessage(templateID, dirKey string, poc *repo.IntelPocRow, snapSHA string) string {
+	var b strings.Builder
+	b.WriteString("intel(poc): add " + templateID + " (" + dirKey + ")\n")
+	b.WriteString("\n来源: 4zreark 情报载体管道（poc_publish）\n")
+	if poc != nil {
+		b.WriteString("载体: " + poc.Origin + " " + poc.ExternalKey + "\n")
+		if poc.URL != "" {
+			b.WriteString("出处: " + poc.URL + "\n")
+		}
+	}
+	b.WriteString("载体快照: sha256:" + snapSHA + "\n")
+	b.WriteString("漏洞: " + dirKey + "\n")
+	b.WriteString("审计: L1 pass（发布由管理员开启 poc_publish.enabled）\n")
+	return b.String()
+}
+
+// readTemplateFromSnapshot 从快照目录读第一份 .yaml 模板。
+func readTemplateFromSnapshot(storagePath string) (content []byte, name string, err error) {
+	dir := filepath.FromSlash(storagePath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, "", fmt.Errorf("读快照目录失败: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if ext == ".yaml" || ext == ".yml" {
+				names = append(names, e.Name())
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, "", errors.New("快照里没有模板 YAML")
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		data, err := os.ReadFile(filepath.Join(dir, n))
+		if err == nil {
+			return data, n, nil
+		}
+	}
+	return nil, "", errors.New("读快照模板失败")
+}
+
+func shortPublishSHA(sha string) string {
+	if len(sha) > 10 {
+		return sha[:10]
+	}
+	return sha
+}
+
+// ---------------------------------------------------------------- git 执行（消毒 + 凭据）
+
+var reAuthHeader = regexp.MustCompile(`(?i)AUTHORIZATION[^\s]*\s+basic\s+[A-Za-z0-9+/=]+`)
+
+// redactAuth 从任何要进日志/错误的字符串里抹掉 basic 认证头。
+func redactAuth(s string) string {
+	return reAuthHeader.ReplaceAllString(s, "AUTHORIZATION: basic [已脱敏]")
+}
+
+// gitExtraArgs 返回带凭据与传输策略的全局参数：
+//   - 消毒 -c 复用 4zrecon intel 的 GitSafeConfigFlags（关掉 ext 协议/
+//     hooks/fsmonitor）；
+//   - http(s) 远端 + 有 token：Authorization 只进 http.extraheader（GitHub
+//     的 git over HTTPS 接受 basic base64("x-access-token:<token>")），与
+//     URL/环境变量/日志完全解耦；
+//   - 本地路径远端（本地镜像/测试 bare 仓）：沙箱环境把 protocol.file 挡在
+//     user 之外（GitSafeEnv 的 GIT_PROTOCOL_FROM_USER=0），这里按远端范围
+//     显式放开 file 传输——生产远端是 https，此分支不会命中。
+func (s *IntelPublishService) gitExtraArgs(remoteURL, token string) []string {
+	args := intel.GitSafeConfigFlags()
+	isHTTP := strings.HasPrefix(remoteURL, "https://") || strings.HasPrefix(remoteURL, "http://")
+	switch {
+	case isHTTP && token != "":
+		header := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+		args = append(args, "-c", "http.extraheader="+header)
+	case !isHTTP && remoteURL != "":
+		args = append(args, "-c", "protocol.file.allow=always")
+	}
+	return args
+}
+
+// gitOut 执行一条 git 命令并返回 stdout。参数独立传入不经 shell；环境套
+// 4zrecon intel.GitSafeEnv(false)（屏蔽系统/全局 git config、禁凭据提示）；
+// 错误信息过 redactAuth，绝不回显 token（硬规则 6）。
+func (s *IntelPublishService) gitOut(ctx context.Context, dir, remoteURL, token string, args ...string) (string, error) {
+	full := append([]string{}, s.gitExtraArgs(remoteURL, token)...)
+	full = append(full, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = append(os.Environ(), intel.GitSafeEnv(false)...)
+
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		sub := "git"
+		if len(args) > 0 {
+			sub = "git " + args[0]
+		}
+		return "", errors.New(redactAuth(fmt.Sprintf("%s 失败: %s", sub, strings.TrimSpace(stderr.String()))))
+	}
+	return string(out), nil
+}
+
+// gitClean 删掉指定目录键下的未跟踪文件（失败清理用）。
+func (s *IntelPublishService) gitClean(ctx context.Context, dir, remoteURL, token, dirKey string) error {
+	if dirKey == "" {
+		return nil
+	}
+	_, err := s.gitOut(ctx, dir, remoteURL, token, "clean", "-fd", filepath.ToSlash(filepath.Join("pocs", dirKey)))
+	return err
+}
+
+// PublishStatus 回显上次发布结果与当前配置（契约 §C.6；token 只回「已配置」
+// 布尔，不回值）。
+func (s *IntelPublishService) PublishStatus(ctx context.Context) (map[string]any, error) {
+	cfg, err := s.publishConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"enabled":          cfg.Enabled,
+		"repo":             cfg.Repo,
+		"ref":              cfg.Ref,
+		"token_configured": PublishToken() != "",
+		"clone_dir":        pocPublishCloneDir(),
+	}
+	if kv, err := s.settings(ctx); err == nil {
+		if raw := kv[pocPublishLastKey]; raw != "" {
+			var last IntelPublishResult
+			if json.Unmarshal([]byte(raw), &last) == nil {
+				out["last_result"] = last
+			}
+		}
+	}
+	return out, nil
+}
+
+// recordResult 把发布结论写入 poc_publish.last_result（读侧容忍缺键/坏 JSON）。
+func (s *IntelPublishService) recordResult(ctx context.Context, res *IntelPublishResult) *IntelPublishResult {
+	r := repo.Default()
+	if r == nil {
+		return res
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		return res
+	}
+	dbCtx1, cancel := dbCtx()
+	defer cancel()
+	if err := r.Intels().SetSetting(dbCtx1, pocPublishLastKey, string(b)); err != nil {
+		log.Printf("[IntelPublish] 记录发布结果失败: %v", err)
+	}
+	return res
+}
+
+// ---------------------------------------------------------------- River 队列（poc_publish）
+
+// PocPublishArgs 发布一个载体。VPID 由管道/调用方带上（目标目录键的 VP
+// 兜底来源）；同一载体的活跃作业按参数去重。
+type PocPublishArgs struct {
+	PocID int64  `json:"poc_id" river:"unique"`
+	VPID  string `json:"vp_id,omitempty"`
+}
+
+// Kind 实现 river.JobArgs。
+func (PocPublishArgs) Kind() string { return PocPublishJobKind }
+
+type pocPublishWorker struct {
+	river.WorkerDefaults[PocPublishArgs]
+	pub *IntelPublishService
+}
+
+func (w *pocPublishWorker) Work(ctx context.Context, job *river.Job[PocPublishArgs]) error {
+	res, err := w.pub.PublishArtifactWithContext(ctx, job.Args.PocID, job.Args.VPID)
+	if err != nil {
+		return err // 网络校验/git 瞬时错误走 River 默认退避重试
+	}
+	if res.Skipped != "" {
+		// 跳过是结论不是失败：闸门状态（未审计/证据不足/功能关闭）不会因
+		// 重试改变，取消作业避免无意义的退避循环。
+		return river.JobCancel(fmt.Errorf("发布跳过: %s", res.Skipped))
+	}
+	return nil
+}
+
+var (
+	pocPublishQueueMu sync.RWMutex
+	pocPublishQueue   *PocPublishQueue
+)
+
+// SetDefaultPocPublishQueue 设置进程级发布队列（装配层调用）。
+func SetDefaultPocPublishQueue(q *PocPublishQueue) {
+	pocPublishQueueMu.Lock()
+	pocPublishQueue = q
+	pocPublishQueueMu.Unlock()
+}
+
+// DefaultPocPublishQueue 返回进程级发布队列；未初始化（功能关闭/未装配）时为 nil。
+func DefaultPocPublishQueue() *PocPublishQueue {
+	pocPublishQueueMu.RLock()
+	defer pocPublishQueueMu.RUnlock()
+	return pocPublishQueue
+}
+
+// PocPublishQueue 是模板仓发布的 River 客户端（照 sentinel_worker.go 模式：
+// 与 ScanQueue 共用 pgxpool 与 river_job 表，只轮询 poc_publish 队列）。
+type PocPublishQueue struct {
+	client     *river.Client[pgx.Tx]
+	pool       *pgxpool.Pool
+	workerMode bool
+}
+
+// NewPocPublishQueue 初始化 River 客户端。workerMode=false 时只能入队；
+// workerMode=true 时注册 pocPublishWorker 并按 workers 消费（发布含 clone/
+// fetch/push，默认单 worker 串行，worktree 竞争在服务层还有 cloneMu 兜底）。
+func NewPocPublishQueue(ctx context.Context, pool *pgxpool.Pool, pub *IntelPublishService, workers int, workerMode bool) (*PocPublishQueue, error) {
+	if pool == nil {
+		return nil, errors.New("模板发布队列缺少 PostgreSQL 连接池")
+	}
+	if workerMode && pub == nil {
+		return nil, errors.New("worker 模式需要 IntelPublishService")
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	driver := riverpgxv5.New(pool)
+	migrator, err := rivermigrate.New(driver, nil)
+	if err != nil {
+		return nil, fmt.Errorf("初始化模板发布 River 迁移器失败: %w", err)
+	}
+	if _, err := migrator.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return nil, fmt.Errorf("执行模板发布 River 迁移失败: %w", err)
+	}
+
+	cfg := &river.Config{
+		MaxAttempts:          3,
+		JobTimeout:           pocPublishJobTimeout,
+		RescueStuckJobsAfter: pocPublishJobTimeout + 10*time.Minute,
+		SoftStopTimeout:      30 * time.Second,
+	}
+	if workerMode {
+		workers2 := river.NewWorkers()
+		river.AddWorker(workers2, &pocPublishWorker{pub: pub})
+		cfg.Workers = workers2
+		cfg.Queues = map[string]river.QueueConfig{
+			PocPublishQueueName: {MaxWorkers: workers},
+		}
+	}
+	client, err := river.NewClient(driver, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("创建模板发布 River 客户端失败: %w", err)
+	}
+	return &PocPublishQueue{client: client, pool: pool, workerMode: workerMode}, nil
+}
+
+// Start 启动 Work 循环（非 worker 模式为空操作）。优雅停机链由集成修复工
+// 把本方法的 Stop 挂到 §4.1 顺序里（契约 §C.11）。
+func (q *PocPublishQueue) Start(ctx context.Context) error {
+	if q == nil || !q.workerMode {
+		return nil
+	}
+	if err := q.client.Start(ctx); err != nil {
+		return fmt.Errorf("启动模板发布 River 客户端失败: %w", err)
+	}
+	log.Printf("[IntelPublish] River 已启动（queue=%s）", PocPublishQueueName)
+	return nil
+}
+
+// Stop 停止拉取并等待在跑发布收尾（SoftStopTimeout 到点升级为取消）。
+func (q *PocPublishQueue) Stop(ctx context.Context) error {
+	if q == nil || !q.workerMode {
+		return nil
+	}
+	return q.client.Stop(ctx)
+}
+
+// Enqueue 把发布作业放进队列；手动触发走 TriggerPublish（同步）或本方法。
+func (q *PocPublishQueue) Enqueue(ctx context.Context, pocID int64, vpID string) error {
+	if q == nil || q.client == nil {
+		return errors.New("模板发布队列未初始化")
+	}
+	_, err := q.client.Insert(ctx, PocPublishArgs{PocID: pocID, VPID: vpID}, &river.InsertOpts{
+		Queue:       PocPublishQueueName,
+		MaxAttempts: 3,
+		UniqueOpts: river.UniqueOpts{
+			ByArgs: true,
+			ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable,
+				rivertype.JobStatePending,
+				rivertype.JobStateRetryable,
+				rivertype.JobStateRunning,
+				rivertype.JobStateScheduled,
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("发布作业入队失败: %w", err)
+	}
+	return nil
+}
+
+// TriggerPublish 同步手动触发一次发布（API handler 用；不走队列，结果直接
+// 返回给调用方）。开关关闭时返回 Skipped 结果而非错误。
+func TriggerPublish(ctx context.Context, pocID int64, vpID string) (*IntelPublishResult, error) {
+	return NewIntelPublishService().PublishArtifactWithContext(ctx, pocID, vpID)
+}

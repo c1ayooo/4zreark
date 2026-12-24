@@ -16,15 +16,18 @@ func TestFingerprintRulePage(t *testing.T) {
 	defer cancel()
 	fp := r.Fingerprints()
 
-	// dddd 规则只有 expression，也必须能在指纹库列表里分页看到。
+	// fingers（fingers_http 出厂快照，现役最大源）只有 expression，
+	// 也必须能在指纹库列表里分页看到。
 	rules, total, err := fp.ListRulesPage(ctx, repo.FpRuleFilter{
-		Source: "dddd", Page: 1, PageSize: 5,
+		Source: "fingers", Page: 1, PageSize: 5,
 	})
 	if err != nil {
 		t.Fatalf("分页查询失败: %v", err)
 	}
-	if total < 1000 || len(rules) != 5 {
-		t.Fatalf("dddd 分页不符: total=%d len=%d", total, len(rules))
+	// fingers_http 快照 3989 条原始规则按 name 合并成唯一名规则后约 3678 条，
+	// 500 是「fingers_http 基线还在」的回归检测线。
+	if total < 500 || len(rules) != 5 {
+		t.Fatalf("fingers 分页不符: total=%d len=%d", total, len(rules))
 	}
 	if rules[0].Expression == "" {
 		t.Fatalf("列表应带出 expression: %+v", rules[0])

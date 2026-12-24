@@ -35,7 +35,6 @@ func (h *AssessmentHandler) GetProjectAssessment(c *gin.Context) {
 	utils.Success(c, gin.H{"latest": latest, "trend": trend})
 }
 
-
 // ListAssessmentSites GET /api/projects/:id/assessment/sites?filter=
 // 评估风险下钻：plain_http=明文 HTTP 站点、odd_port=非常规端口站点、cert_expiring=证书 30 天内到期。
 func (h *AssessmentHandler) ListAssessmentSites(c *gin.Context) {
@@ -75,12 +74,12 @@ select s.id, s.host, se.port, se.scheme, coalesce(se.status_code, 0), coalesce(s
 		}
 		defer rows.Close()
 		type epRow struct {
-			ID     int64  `json:"id"`
-			Host   string `json:"host"`
-			Port   int    `json:"port"`
+			ID       int64  `json:"id"`
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
 			Protocol string `json:"protocol"`
-			Status int    `json:"status_code"`
-			Title  string `json:"title"`
+			Status   int    `json:"status_code"`
+			Title    string `json:"title"`
 		}
 		out := make([]epRow, 0, 16)
 		for rows.Next() {

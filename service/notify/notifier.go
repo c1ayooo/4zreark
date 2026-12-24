@@ -61,6 +61,9 @@ type NotifyConfig struct {
 	Type    NotifyType `json:"type"`
 	Enabled bool       `json:"enabled"`
 	Name    string     `json:"name"`
+	// UserID 渠道归属（契约 §C.10 / migration_notify_user_scope.sql）：
+	// 空 = 系统级（管理员维护）；非空 = 个人渠道，只投递给该用户。
+	UserID string `json:"user_id,omitempty"`
 	// MinLevel 是该渠道的最低接收级别：info/warning/critical。
 	// 空 = 全收。级别低于门槛的消息跳过该渠道（critical 渠道不被 info 刷屏）。
 	MinLevel NotifyLevel `json:"min_level,omitempty"`

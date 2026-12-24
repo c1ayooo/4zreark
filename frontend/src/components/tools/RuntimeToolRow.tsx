@@ -1,8 +1,8 @@
 import { Button, Tag } from 'antd'
 import { AlertTriangle, CheckCircle2, Download, RefreshCw, XCircle } from 'lucide-react'
 
-// RuntimeToolRow 与 toolruntime 的 ToolRow 同款视觉：nuclei（独立运行时）
-// 与自带浏览器（rod 托管）用这行渲染进工具列表，不再是样式各异的摘要行。
+// RuntimeToolRow 与 toolruntime 的 ToolRow 同款视觉：自带浏览器（rod 托管）
+// 用这行渲染进工具列表（PoC 引擎已改为内置 neutron 进程内引擎，不再经此行渲染更新按钮）。
 // 数据形状由调用方适配（各自状态源 → 这里的纯展示 props）。
 export interface RuntimeToolRowProps {
   name: string

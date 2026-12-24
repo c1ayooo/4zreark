@@ -117,7 +117,6 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 			projectOpsHandler := api.NewProjectOpsHandler()
 			seedRestartHandler := api.NewSeedRestartHandler()
 			fpImportHandler := api.NewFingerprintImportHandler()
-			fpUpstreamHandler := api.NewFingerprintUpstreamHandler()
 			retentionHandler := api.NewRetentionHandler()
 			compatHandler := api.NewCompatHandler()
 			monitoringHandler := api.NewMonitoringHandler()
@@ -292,7 +291,6 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 				protected.GET("/governance/fingerprints", middleware.RequirePermission("fingerprint:read"), govHandler.ListFingerprints)
 				protected.GET("/governance/fingerprints/sources", middleware.RequirePermission("fingerprint:read"), govHandler.FingerprintSources)
 				protected.POST("/governance/fingerprints/sync", middleware.RequirePermission("fingerprint:write"), govHandler.SyncFingerprints)
-				protected.POST("/governance/fingerprints/sync-upstream", middleware.RequirePermission("fingerprint:write"), fpUpstreamHandler.Sync)
 				protected.POST("/governance/fingerprints", middleware.RequirePermission("fingerprint:write"), govHandler.UpsertFingerprint)
 				protected.POST("/governance/fingerprints/preview", govHandler.PreviewFingerprint)
 				protected.POST("/governance/fingerprints/import", middleware.RequirePermission("fingerprint:write"), fpImportHandler.PreviewImport)
@@ -478,6 +476,84 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 				// 富化会真实访问 GitHub API 并消耗配额，只给管理员。
 				intelGroup.POST("/:unique_key/enrich", middleware.AdminMiddleware(), intelHandler.Enrich)
 				intelGroup.GET("/:unique_key/enrich", intelHandler.EnrichStatus)
+			}
+
+			// 情报实体 v2（统一实体 / 载体 / 审计 / AI 研判 / 态势）。
+			// 路由契约：docs/contracts/intel-module.md §D.1/§D.2。个人页面登录即可；
+			// 出网抓取、AI 触发、发布等危险动作走管理员（与 /vuln-intel poll/enrich
+			// 同口径，不新增权限码）。
+			intelV2Handler := api.NewIntelV2Handler()
+			intelV2Group := protected.Group("/intel")
+			{
+				intelV2Group.GET("", intelV2Handler.List)
+				intelV2Group.GET("/hunting", intelV2Handler.Hunting)
+				intelV2Group.GET("/stats/overview", intelV2Handler.OverviewKpis)
+				intelV2Group.GET("/stats/trends", intelV2Handler.Trends)
+				intelV2Group.GET("/stats/distribution", intelV2Handler.Distribution)
+				intelV2Group.GET("/stats/feeds", intelV2Handler.Feeds)
+				intelV2Group.GET("/stats/poison", intelV2Handler.PoisonIntercept)
+				// 归并与载体管道的手动触发：归并扫描 / 出网抓取 / AI 审计，只给管理员。
+				intelV2Group.POST("/merge/run", middleware.AdminMiddleware(), intelV2Handler.RunMerge)
+				intelV2Group.POST("/pipeline/run", middleware.AdminMiddleware(), intelV2Handler.RunPipeline)
+				intelV2Group.GET("/entities/:vpId", intelV2Handler.GetEntity)
+				intelV2Group.GET("/entities/:vpId/aliases", intelV2Handler.ListAliases)
+				intelV2Group.GET("/entities/:vpId/artifacts", intelV2Handler.ListArtifacts)
+				intelV2Group.GET("/entities/:vpId/http-pairs", intelV2Handler.ListHTTPPairs)
+				// 静态推演不发包、不出网，登录即可（契约 §D.1）。
+				intelV2Group.POST("/entities/:vpId/http-pairs/derive", intelV2Handler.DeriveHTTPPairs)
+				intelV2Group.GET("/entities/:vpId/audits", intelV2Handler.ListAudits)
+				// L2 审计计 AI 用量，AI 研判同理：管理员显式触发（硬规则 4）。
+				intelV2Group.POST("/entities/:vpId/audit", middleware.AdminMiddleware(), intelV2Handler.RunAudit)
+				intelV2Group.GET("/entities/:vpId/analysis", intelV2Handler.GetAnalysis)
+				intelV2Group.POST("/entities/:vpId/analyze", middleware.AdminMiddleware(), intelV2Handler.Analyze)
+				intelV2Group.GET("/entities/:vpId/exposure-queries", intelV2Handler.ListExposureQueries)
+				intelV2Group.POST("/entities/:vpId/exposure-queries", middleware.AdminMiddleware(), intelV2Handler.GenerateExposureQueries)
+				intelV2Group.GET("/entities/:vpId/case", intelV2Handler.ExportCase)
+				intelV2Group.POST("/entities/:vpId/archive", middleware.AdminMiddleware(), intelV2Handler.ArchiveEntity)
+				// 发布会真实推送模板仓（危险能力默认关，硬规则 4）。
+				intelV2Group.POST("/entities/:vpId/publish", middleware.AdminMiddleware(), intelV2Handler.Publish)
+				intelV2Group.GET("/artifacts/:id", intelV2Handler.GetArtifact)
+				intelV2Group.GET("/artifacts/:id/content", intelV2Handler.ArtifactContent)
+				intelV2Group.GET("/artifacts/:id/snapshots", intelV2Handler.ListSnapshots)
+				intelV2Group.POST("/artifacts/:id/archive", middleware.AdminMiddleware(), intelV2Handler.ArchiveArtifact)
+			}
+
+			// 关注清单与订阅告警（P07/P08）：个人数据登录即可，无管理员动作
+			//（契约 §D.4/§D.5；个人页面所有角色可用）。
+			watchHandler := api.NewWatchHandler()
+			watchGroup := protected.Group("/watch")
+			{
+				watchGroup.GET("/overview", watchHandler.Overview)
+				watchGroup.GET("/products", watchHandler.ListProducts)
+				watchGroup.PUT("/groups/:slug/enabled", watchHandler.SetGroupEnabled)
+				watchGroup.POST("/custom", watchHandler.CreateCustomGroup)
+				watchGroup.PUT("/custom/:slug", watchHandler.UpdateCustomGroup)
+				watchGroup.DELETE("/custom/:slug", watchHandler.DeleteCustomGroup)
+				watchGroup.POST("/custom/:slug/copy", watchHandler.CopyBuiltinGroup)
+				watchGroup.GET("/settings", watchHandler.GetSettings)
+				watchGroup.PUT("/settings", watchHandler.UpdateSettings)
+				watchGroup.POST("/match/run", watchHandler.RunMatch)
+				watchGroup.GET("/hits", watchHandler.ListHits)
+				// 个人推送渠道（契约 §C.10/§D.6 scope 语义；走 NotifyManager 的
+				// user 作用域变体，密钥掩码回显、登录即可）。
+				watchGroup.GET("/channels", watchHandler.ListChannels)
+				watchGroup.POST("/channels", watchHandler.CreateChannel)
+				watchGroup.PUT("/channels", watchHandler.UpdateChannel)
+				watchGroup.DELETE("/channels", watchHandler.DeleteChannel)
+				watchGroup.POST("/channels/enable", watchHandler.EnableChannel)
+				watchGroup.POST("/channels/test", watchHandler.TestChannel)
+			}
+
+			// 订阅规则 / 投递记录 / 额度（契约 §D.5；handler 在 watch_handler.go）。
+			subGroup := protected.Group("/sub")
+			{
+				subGroup.GET("/rules", watchHandler.ListRules)
+				subGroup.POST("/rules", watchHandler.CreateRule)
+				subGroup.PUT("/rules/:id", watchHandler.UpdateRule)
+				subGroup.DELETE("/rules/:id", watchHandler.DeleteRule)
+				subGroup.PUT("/rules/:id/enabled", watchHandler.SetRuleEnabled)
+				subGroup.GET("/deliveries", watchHandler.ListDeliveries)
+				subGroup.GET("/quota", watchHandler.Quota)
 			}
 
 			// 平台出网代理设置：规则库同步/工具下载/情报/被动收集/通知等出网走代理。
@@ -750,7 +826,6 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 
 			// Nuclei POC 扫描
 			nucleiHandler := api.NewNucleiHandler()
-			nucleiRuntimeHandler := api.NewNucleiRuntimeHandler()
 			nucleiGroup := protected.Group("/nuclei")
 			{
 				// 模板管理
@@ -767,10 +842,17 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 
 				// 扫描：真实执行 nuclei 打目标，与任务同权限
 				nucleiGroup.POST("/scan", middleware.RequirePermission("task:write"), nucleiHandler.ScanTarget)
-				nucleiGroup.GET("/runtime/status", nucleiRuntimeHandler.Status)
-				nucleiGroup.POST("/runtime/ensure", middleware.AdminMiddleware(), nucleiRuntimeHandler.Ensure)
-				nucleiGroup.POST("/runtime/update", middleware.AdminMiddleware(), nucleiRuntimeHandler.Update)
-				nucleiGroup.PUT("/runtime/settings", middleware.AdminMiddleware(), nucleiRuntimeHandler.UpdateSettings)
+
+				// PoC 引擎状态：进程内 neutron 引擎，模板来自模板仓同步进 PoC 库，
+				// 扫描前自动物化。路径沿用 /runtime/status（设置页在用），没有
+				// 二进制可下载 / 更新，所以不存在 ensure / update / settings 接口。
+				nucleiGroup.GET("/runtime/status", func(c *gin.Context) {
+					c.JSON(http.StatusOK, gin.H{
+						"code":    0,
+						"message": "success",
+						"data":    service.PoCEngineStatus(c.Request.Context()),
+					})
+				})
 
 				// 误报黑名单：按 template-id 排除，KV 层可运行时增删
 				scannerDenyHandler := api.NewScannerDenylistHandler()

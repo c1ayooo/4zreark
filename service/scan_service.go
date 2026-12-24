@@ -318,7 +318,7 @@ func (s *ScanService) NucleiScan(ctx context.Context, targets []string, severity
 	defer cancel()
 	results, err := scanner.Scan(c, targets, &vulnscan.NucleiScanConfig{
 		Concurrency: 25,
-		RateLimit:   50, // 与自动链路 nucleiruntime 的 50 硬顶对齐：150rps 对小目标是 DoS 级
+		RateLimit:   50, // 与自动验证链路的 50 硬顶对齐：150rps 对小目标是 DoS 级
 		Timeout:     10 * time.Minute,
 		ExcludeIDs:  ResolveNucleiDenyTemplateIDs(ctx),
 	})

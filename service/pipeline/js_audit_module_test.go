@@ -1,16 +1,7 @@
 package pipeline
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/exec"
-	"strings"
 	"testing"
-	"time"
-
-	"github.com/c1ayooo/4zreark/scanner/scope"
 )
 
 func TestLooksLikeJS(t *testing.T) {
@@ -65,75 +56,9 @@ func TestLooksLikeHTML(t *testing.T) {
 	}
 }
 
-// TestJSAuditFetchesAndScans 端到端：本地起 HTTP 服务提供含假凭据的 JS，
-// 模块应下载落盘并命中 nuclei keys 规则。需要 NUCLEI_BIN 与 JS_AUDIT_KEYS 环境变量。
-func TestJSAuditFetchesAndScans(t *testing.T) {
-	bin := os.Getenv("NUCLEI_BIN")
-	keysDir := os.Getenv("JS_AUDIT_KEYS")
-	if bin == "" || keysDir == "" {
-		t.Skip("未设置 NUCLEI_BIN / JS_AUDIT_KEYS，跳过端到端")
-	}
-	if _, err := os.Stat(bin); err != nil {
-		t.Skipf("nuclei 二进制不存在: %v", err)
-	}
-	if _, err := exec.LookPath(bin); err != nil {
-		// 允许相对路径
-		_ = err
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/app.js", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/javascript")
-		w.Write([]byte(`var cfg={aws:"AKIA` + "IOSFODNN7EXAMPLE" + `"};`))
-	})
-	mux.HandleFunc("/style.css", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("body{}"))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	collector := newCollectSink()
-	m := NewJSAuditModule(context.Background(), collector, 2, keysDir)
-	m.SetNucleiBinary(bin)
-	m.SetScope(scope.New(nil))
-	m.SetInput(make(chan interface{}, 10))
-
-	done := make(chan error, 1)
-	go func() { done <- m.ModuleRun() }()
-
-	m.GetInput() <- UrlResult{Output: srv.URL + "/app.js", ContentType: "application/javascript"}
-	m.GetInput() <- UrlResult{Output: srv.URL + "/style.css", ContentType: "text/css"}
-	m.CloseInput()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("ModuleRun 出错: %v", err)
-		}
-	case <-time.After(180 * time.Second):
-		t.Fatal("ModuleRun 超时")
-	}
-
-	found := 0
-	for _, r := range collector.results {
-		if vr, ok := r.(VulnResult); ok {
-			if vr.Type != "js_secret" {
-				t.Errorf("Type 应为 js_secret，得到 %q", vr.Type)
-			}
-			if vr.Target != srv.URL+"/app.js" {
-				t.Errorf("Target 应回填源 JS URL，得到 %q", vr.Target)
-			}
-			if !strings.HasPrefix(vr.MatchedAt, "http") {
-				t.Errorf("MatchedAt 未回填源 URL: %q", vr.MatchedAt)
-			}
-			found++
-		}
-	}
-	if found == 0 {
-		t.Fatal("未命中任何密钥规则，端到端链路未打通")
-	}
-	t.Logf("命中 %d 条 js_secret", found)
-}
+// TestJSAuditFetchesAndScans 已随引擎切换移除：file 协议 keys 模板（审计的
+// 执行载体）在进程内 neutron 引擎中不受支持，模块自任务执行器起不再装配，
+// 端到端链路无法打通。纯函数测试（上方）保留；引擎具备 file 能力后恢复。
 
 // collectSink 是最小化的下游模块，只把收到的数据存下来。
 type collectSink struct {

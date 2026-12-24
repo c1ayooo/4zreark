@@ -361,12 +361,11 @@ func faviconMMH3(data []byte) string {
 }
 
 // stdBase64MIME 输出 76 列断行 + 结尾补 \n 的 MIME 风格 base64（与 Python
-// base64.encodebytes 逐字节一致）。🔴 2026-09-28（EHole 对标 E1）：favicon mmh3
-// 的社区标准配方是 mmh3(encodebytes(favicon))，dddd/EHole/FOFA 的 icon_hash 值全部
-// 生成于该空间；此前用 base64.StdEncoding 单行编码，算出的哈希与规则值域完全
-// 不同空间，库内 80 条 icon_hash 规则（dddd 快照）永不命中。实证：同一字节串
-// 单行算法与标准算法产出两个不相干的哈希（docs/EHole指纹库对标-4zreco缺口
-// 盘点与补齐方案.md §五）。
+// base64.encodebytes 逐字节一致）。favicon mmh3 的社区标准配方是
+// mmh3(encodebytes(favicon))，规则库的 icon_hash 值（fingers 快照与模板仓
+// 规则的 favicon.mmh3）全部生成于该空间；换任何别的编码（如 base64.StdEncoding
+// 单行）算出的哈希会落到不相干的值域，icon_hash 规则一条都命中不了——同一
+// 字节串两种算法的产出互不相干。golden 基准见 favicon_hash_golden_test.go。
 func stdBase64MIME(data []byte) string {
 	raw := base64.StdEncoding.EncodeToString(data)
 	var buf bytes.Buffer

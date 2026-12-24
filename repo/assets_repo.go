@@ -391,7 +391,7 @@ func (a *AssetRepo) Overview(ctx context.Context) (*Overview, error) {
 	rows, err := a.r.pool.Query(ctx, `
 		-- 只统计能在指纹库里对上号的名称：sites.tech 里混着敏感信息抽取器写的
 		-- 「电话号」「内网IP」这类非技术项，直接聚合会把它们排进技术栈 Top8。
-		-- 同一产品被 dddd 与 wappalyzergo 各记一条（OpenResty / OpenResty-product），
+		-- 同一产品被不同指纹源各记一条（OpenResty / OpenResty-product），
 		-- 去掉 -product 后缀并按站点去重，避免一个产品占两行。
 		SELECT base, count(*) FROM (
 			SELECT DISTINCT s.id, regexp_replace(t.key, '-product$', '', 'i') AS base

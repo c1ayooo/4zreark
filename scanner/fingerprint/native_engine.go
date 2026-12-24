@@ -23,7 +23,7 @@ import (
 //
 // T10 起内部直接使用 internal/recon/fingerprint 的表达式解析器与 AST（支持 && / || / ! / 括号），
 // 不再保留旧的逐函数 dispatch 求值器。两套规则并存于同一个规则表：
-//   - 内置规则（dddd 快照 + 种子）：表达式原样编译；
+//   - 内置规则（fingers 生态快照 + 种子）：表达式原样编译；
 //   - 旧 YAML 规则（finger.yaml / sensitive.yaml）：加载时把
 //     contains / contains_all / title / regex / status / header / icon
 //     翻译成表达式，规则文件一行不改。
@@ -254,7 +254,7 @@ func regexNodeLiterals(re *syntax.Regexp) ([]string, bool) {
 	}
 }
 
-// LoadBuiltinRules 加载内置规则集（dddd 快照 + 种子）。
+// LoadBuiltinRules 加载内置规则集（fingers 生态快照 + 种子）。
 // 返回成功编译的条数。YAML 规则随后加载时按 name 覆盖同名内置规则。
 func (e *DSLEngine) LoadBuiltinRules() int {
 	e.mu.Lock()

@@ -142,7 +142,7 @@ func scanFpRule(row pgx.Row) (*FpRule, error) {
 
 func (r *fingerprintRepo) ListRules(ctx context.Context, enabledOnly bool) ([]*FpRule, error) {
 	// 只取「治理域可执行」的规则：有条件树，或旧版扁平 rules 非空。
-	// T10 同步进来的 dddd/seed 规则只有 expression（供 reconkit 引擎用），
+	// T10 同步进来的指纹规则（fingers 生态与种子）只有 expression（供 reconkit 引擎用），
 	// 在这里没有求值器，排除掉可避免治理列表膨胀与每轮扫描空转。
 	q := `select ` + fpRuleColumns + ` from fingerprint_rules
 	      where (condition_tree is not null or rules <> '[]'::jsonb)`
@@ -404,7 +404,7 @@ func (r *fingerprintRepo) ListHits(ctx context.Context, siteID int64) ([]*FpHit,
 
 // UpdateSiteProfile 回写站点的标题 / Server / 技术栈（探测时顺手更新）。
 // tech 语义是合并不是覆盖：这列同时承载流水线扫描写的 scanner 词汇
-//（Linkfinder 等，与 fingerprint_rules 零重合），整组覆盖会把另一引擎的
+// （Linkfinder 等，与 fingerprint_rules 零重合），整组覆盖会把另一引擎的
 // 结论冲掉；零命中探测（tech 为空）更不能把既有技术栈抹成 []——
 // 118 站仅 7 站技术栈可见的主因。代价是 tech 只增不减，过期词条随
 // 站点生命周期清理（统一词汇的深度方案见派单 20261031 工单 02）。

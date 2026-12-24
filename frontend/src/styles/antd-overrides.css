@@ -1,34 +1,36 @@
 /* antd 与 Tailwind preflight 共存的定向中和 + 动效降级。
-   只解决实测出现的冲突，不预防式堆规则。 */
+   只解决实测出现的冲突，不预防式堆规则。
+   圆角体系随洞脉令牌（UI-DESIGN §2.4）：卡片 12 / 控件 8 / 芯片 6，
+   只有状态胶囊是 999px（SeverityPill / MaturityPill 组件自绘）。 */
 
 /* antd 弹层挂在 body 下，Tailwind 的 border 默认色不生效，统一用 antd token */
 .ant-popover-inner,
 .ant-dropdown-menu,
 .ant-select-dropdown {
-  border-radius: 14px;
+  border-radius: 8px;
 }
 
-/* 纯白轻线（G 打样定稿）：按钮 / 标签 / 分段器全胶囊 */
+/* 控件圆角 8；标签/芯片 6 */
 .ant-btn {
-  border-radius: 999px;
+  border-radius: 8px;
 }
 .ant-tag {
-  border-radius: 999px;
+  border-radius: 6px;
 }
 .ant-segmented {
-  border-radius: 999px;
+  border-radius: 8px;
 }
 .ant-segmented .ant-segmented-item,
 .ant-segmented .ant-segmented-thumb {
-  border-radius: 999px;
+  border-radius: 6px;
 }
-/* 分页器小方块跟着圆一点，与胶囊语言协调 */
+/* 分页器小方块与控件圆角一致 */
 .ant-pagination .ant-pagination-item,
 .ant-pagination .ant-pagination-button {
-  border-radius: 999px;
+  border-radius: 6px;
 }
 
-/* 动效降级：系统开了减少动态效果时，antd 内建动画/过渡全部直切 */
+/* 动效降级：系统开了减少动态效果时，antd 内建动画/过渡全部直切（§10） */
 @media (prefers-reduced-motion: reduce) {
   .ant-motion-collapse,
   [class^='ant-'],

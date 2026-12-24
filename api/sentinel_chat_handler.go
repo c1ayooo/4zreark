@@ -30,9 +30,9 @@ func NewSentinelChatHandler() *SentinelChatHandler {
 
 // chatEvent 与前端 deriveBlocks 的事件协议对齐。
 type chatEvent struct {
-	Seq     int     `json:"seq"`
-	Type    string  `json:"type"`
-	Payload gin.H   `json:"payload"`
+	Seq     int    `json:"seq"`
+	Type    string `json:"type"`
+	Payload gin.H  `json:"payload"`
 }
 
 // Chat POST /api/sentinel/chat

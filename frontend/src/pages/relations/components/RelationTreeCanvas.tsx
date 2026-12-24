@@ -250,7 +250,7 @@ function SiteIcon({ sha, host, size = 16 }: { sha?: string; host: string; size?:
         height={size}
         className="shrink-0 rounded-sm"
         onError={(e) => {
-          ;(e.target as HTMLImageElement).style.visibility = 'hidden'
+          (e.target as HTMLImageElement).style.visibility = 'hidden'
         }}
       />
     )

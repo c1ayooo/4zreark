@@ -1,26 +1,23 @@
 package vulnscan
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
+	"log"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/c1ayooo/4zreark/internal/useragent"
-	"github.com/c1ayooo/4zreark/scanner/core"
+	"github.com/c1ayooo/4zreark/internal/pocengine"
 )
 
-// NucleiCLIScanner 基于命令行的 Nuclei 扫描器
+// NucleiCLIScanner 名字保留（调用方与历史语义对齐），实现已从「exec nuclei
+// 二进制」切换为「进程内 neutron 引擎（internal/pocengine）」：构造时把模板
+// 目录加载进引擎，Scan 直接在进程内执行，不再有二进制与命令行。
 type NucleiCLIScanner struct {
-	nucleiBinary   string
 	templatesDir   string
+	engine         *pocengine.Engine
 	concurrency    int
 	rateLimit      int
 	timeout        time.Duration
@@ -28,7 +25,9 @@ type NucleiCLIScanner struct {
 	mu             sync.Mutex
 }
 
-// NucleiResult Nuclei 扫描结果
+// NucleiResult 扫描结果。JSON 字段名与旧 nuclei CLI 输出对齐（调用方/前端
+// 不感知引擎切换）；Description/Reference/Tags/CVEID 来自模板 info，
+// 引擎结果不带这些元数据，现留空（由模板库侧展示补齐）。
 type NucleiResult struct {
 	TemplateID       string    `json:"template-id"`
 	TemplateName     string    `json:"info,omitempty"`
@@ -46,94 +45,42 @@ type NucleiResult struct {
 	Timestamp        time.Time `json:"timestamp"`
 }
 
-// NucleiJSONOutput Nuclei JSON 输出格式
-type NucleiJSONOutput struct {
-	TemplateID   string `json:"template-id"`
-	TemplatePath string `json:"template-path"`
-	Info         struct {
-		Name           string   `json:"name"`
-		Author         []string `json:"author"`
-		Tags           []string `json:"tags"`
-		Description    string   `json:"description"`
-		Reference      []string `json:"reference"`
-		Severity       string   `json:"severity"`
-		Classification struct {
-			CVEID []string `json:"cve-id"`
-		} `json:"classification"`
-	} `json:"info"`
-	MatcherName      string   `json:"matcher-name"`
-	Type             string   `json:"type"`
-	Host             string   `json:"host"`
-	Port             string   `json:"port"`
-	MatchedAt        string   `json:"matched-at"`
-	ExtractedResults []string `json:"extracted-results"`
-	Request          string   `json:"request"`
-	Response         string   `json:"response"`
-	Timestamp        string   `json:"timestamp"`
-}
-
-// NucleiScanConfig 扫描配置
+// NucleiScanConfig 扫描配置（字段与旧 CLI 参数语义同名；不再支持的项在
+// Scan 里按引擎 Warnings 语义透传并记录日志）。
 type NucleiScanConfig struct {
-	Templates       []string      // 模板路径或 ID
-	Tags            []string      // 标签过滤
-	ExcludeTags     []string      // 排除标签
-	// ExcludeIDs 是误报黑名单：按 template-id 排除（nuclei -eid）。
+	Templates   []string // 模板路径或 ID
+	Tags        []string // 标签过滤
+	ExcludeTags []string // 排除标签
+	// ExcludeIDs 是误报黑名单：按 template-id 排除（旧 nuclei -eid）。
 	ExcludeIDs      []string
 	Severity        string        // 严重程度过滤: critical,high,medium,low,info
-	ExcludeSeverity string        // 排除严重程度
+	ExcludeSeverity string        // 排除严重程度（引擎不支持，忽略并记警告）
 	Concurrency     int           // 并发数
 	RateLimit       int           // 速率限制
-	Timeout         time.Duration // 超时时间
-	// UserAgent 由调用方按站点会话注入；为空时 buildArgs 按首个目标 host 派生。
+	Timeout         time.Duration // 整轮扫描墙钟上限
+	// UserAgent 由调用方按站点会话注入；neutron 无全局头注入点，设置时
+	// 记入引擎 Warnings 并忽略（不再能隐匿工具指纹——迁移代价，见交接说明）。
 	UserAgent string
 }
 
-// NewNucleiCLIScanner 创建 Nuclei CLI 扫描器
+// NewNucleiCLIScanner 创建引擎扫描器：把 templatesDir 递归加载进独立引擎
+// 实例（坏文件记录在 LoadErrors，不阻断其余模板）。
 func NewNucleiCLIScanner(templatesDir string) *NucleiCLIScanner {
 	scanner := &NucleiCLIScanner{
 		templatesDir: templatesDir,
+		engine:       &pocengine.Engine{},
 		concurrency:  25,
 		rateLimit:    150,
 		timeout:      5 * time.Minute,
 	}
-
-	// 自动检测 nuclei 二进制文件路径
-	scanner.nucleiBinary = scanner.findNucleiBinary()
-
-	return scanner
-}
-
-// findNucleiBinary 查找 nuclei 二进制文件
-func (s *NucleiCLIScanner) findNucleiBinary() string {
-	tm := core.NewToolsManager()
-	path := tm.GetToolPath("nuclei")
-	if path != "" {
-		return path
-	}
-
-	// Fallback to PATH
-	if path, err := exec.LookPath("nuclei"); err == nil {
-		return path
-	}
-
-	// 项目内运行时目录（nuclei runtime 自动下载到这里）
-	if st, err := os.Stat(filepath.Join("data", "nuclei", "bin", "nuclei")); err == nil && !st.IsDir() {
-		return filepath.Join("data", "nuclei", "bin", "nuclei")
-	}
-
-	// 常见安装位置（服务进程的 PATH 往往不含用户目录）
-	if home, err := os.UserHomeDir(); err == nil {
-		for _, p := range []string{
-			filepath.Join(home, ".local", "bin", "nuclei"),
-			filepath.Join(home, "go", "bin", "nuclei"),
-		} {
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
-			}
+	if templatesDir != "" {
+		// 加载期不带 severity/tags 过滤：选择器在 Run 期按每次扫描的配置收窄，
+		// 同一引擎实例才能服务不同过滤条件的扫描。单请求超时取引擎默认 10s。
+		if err := scanner.engine.LoadTemplateDir(templatesDir, pocengine.FilterOptions{}); err != nil {
+			log.Printf("[vulnscan] 模板目录 %s 加载失败: %v", templatesDir, err)
 		}
 	}
-
-	return "nuclei"
+	return scanner
 }
 
 // SetResultCallback 设置结果回调函数
@@ -155,101 +102,47 @@ func (s *NucleiCLIScanner) SetRateLimit(r int) {
 	}
 }
 
-// SetNucleiBinary 设置 nuclei 二进制文件路径
-func (s *NucleiCLIScanner) SetNucleiBinary(path string) {
-	s.nucleiBinary = path
-}
-
-// buildArgs 构建命令行参数
-func (s *NucleiCLIScanner) buildArgs(targets []string, config *NucleiScanConfig) []string {
-	args := []string{
-		"-jsonl",
-		"-silent",
-		"-no-color",
-		"-duc", // 关闭更新检查，扫描时不能联网拉模板
-		"-ni",  // 关闭 interactsh，避免 OAST 模板挂住整轮
+// buildRunOptions 把扫描配置映射成引擎 RunOptions。引擎不支持的选择
+// （ExcludeSeverity / ExcludeTags / UserAgent 全局头）记录日志后忽略；
+// 无任何选择器时默认全跑已加载集合——物化目录语义（调用方物化前已做过
+// severity/tags/id 筛选，目录本身就是本轮的选定范围），同时满足引擎
+// 「选择器至少一个」的防全量扫描守卫。
+func (s *NucleiCLIScanner) buildRunOptions(targets []string, config *NucleiScanConfig) (pocengine.RunOptions, error) {
+	opts := pocengine.RunOptions{
+		Targets:        targets,
+		ExcludeIDs:     config.ExcludeIDs,
+		ExcludeTags:    config.ExcludeTags,
+		Tags:           config.Tags,
+		Templates:      config.Templates,
+		Concurrency:    config.Concurrency,
+		RateLimit:      config.RateLimit,
+		IncludeRequest: true, // 命中附带请求/响应原文（对齐旧 JSONL 证据链）
 	}
-
-	// 本地路径目标（JS 产物、配置文件、备份目录）需要 -file 才会加载 file 协议模板。
-	// 注意 -file 是「启用 file 模板」开关，不是目标列表文件；用 os.Stat 判定，
-	// 避免把裸域名（无 scheme）误判成路径而改变线上 http 扫描行为。
-	fileMode := false
-	for _, target := range targets {
-		if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-			continue
-		}
-		if fi, err := os.Stat(target); err == nil && (fi.IsDir() || fi.Mode().IsRegular()) {
-			fileMode = true
-			break
+	if config.Severity != "" {
+		for _, sev := range strings.Split(config.Severity, ",") {
+			if sev = strings.TrimSpace(sev); sev != "" {
+				opts.Severity = append(opts.Severity, sev)
+			}
 		}
 	}
-	if fileMode {
-		args = append(args, "-file")
+	if config.ExcludeSeverity != "" {
+		log.Printf("[vulnscan] 引擎不支持 ExcludeSeverity，已忽略: %s", config.ExcludeSeverity)
 	}
-
-	// 添加目标
-	for _, target := range targets {
-		args = append(args, "-u", target)
+	if len(config.ExcludeTags) > 0 {
+		log.Printf("[vulnscan] 引擎不支持 ExcludeTags，已忽略: %s", strings.Join(config.ExcludeTags, ","))
 	}
-
-	// 并发设置
-	concurrency := s.concurrency
-	if config != nil && config.Concurrency > 0 {
-		concurrency = config.Concurrency
+	if ua := strings.TrimSpace(config.UserAgent); ua != "" {
+		opts.Headers = map[string]string{"User-Agent": ua} // 引擎无注入点：记 Warnings 并忽略
 	}
-	args = append(args, "-c", fmt.Sprintf("%d", concurrency))
-
-	// 速率限制
-	rateLimit := s.rateLimit
-	if config != nil && config.RateLimit > 0 {
-		rateLimit = config.RateLimit
-	}
-	args = append(args, "-rl", fmt.Sprintf("%d", rateLimit))
-
-	// 模板路径
-	if config != nil && len(config.Templates) > 0 {
-		for _, t := range config.Templates {
-			args = append(args, "-t", t)
+	if len(opts.Templates) == 0 && len(opts.Tags) == 0 && len(opts.Severity) == 0 && opts.TemplateType == "" {
+		ids := s.engine.TemplateIDs()
+		if len(ids) == 0 {
+			return opts, fmt.Errorf("无可用模板：模板目录 %s 为空或全部加载失败（loadErrors=%d）",
+				s.templatesDir, len(s.engine.LoadErrors()))
 		}
-	} else if s.templatesDir != "" {
-		args = append(args, "-t", s.templatesDir)
+		opts.Templates = ids
 	}
-
-	// 误报黑名单：按 template-id 永久排除。
-	if config != nil && len(config.ExcludeIDs) > 0 {
-		args = append(args, "-eid", strings.Join(config.ExcludeIDs, ","))
-	}
-
-	// 标签过滤
-	if config != nil {
-		if len(config.Tags) > 0 {
-			args = append(args, "-tags", strings.Join(config.Tags, ","))
-		}
-		if len(config.ExcludeTags) > 0 {
-			args = append(args, "-etags", strings.Join(config.ExcludeTags, ","))
-		}
-		if config.Severity != "" {
-			args = append(args, "-severity", config.Severity)
-		}
-		if config.ExcludeSeverity != "" {
-			args = append(args, "-es", config.ExcludeSeverity)
-		}
-	}
-
-	// 同站一致：调用方未显式指定 UA 时，按首个目标 host 派生站点会话。
-	// 批量跨站场景应在调用侧拆单，避免一个进程复用一个 UA。
-	ua := ""
-	if config != nil {
-		ua = strings.TrimSpace(config.UserAgent)
-	}
-	if ua == "" && len(targets) > 0 {
-		ua = useragent.ForSite("", nucleiSiteKey(targets[0])).UserAgent
-	}
-	if ua != "" {
-		args = append(args, "-H", "User-Agent: "+ua)
-	}
-
-	return args
+	return opts, nil
 }
 
 // nucleiSiteKey 从目标 URL 取站点键；裸域名/IP 原样返回。
@@ -265,93 +158,68 @@ func (s *NucleiCLIScanner) Scan(ctx context.Context, targets []string, config *N
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("目标列表为空")
 	}
+	if config == nil {
+		config = &NucleiScanConfig{}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	args := s.buildArgs(targets, config)
-
 	// 设置超时
 	timeout := s.timeout
-	if config != nil && config.Timeout > 0 {
+	if config.Timeout > 0 {
 		timeout = config.Timeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, s.nucleiBinary, args...)
-
-	// 获取输出管道
-	stdout, err := cmd.StdoutPipe()
+	opts, err := s.buildRunOptions(targets, config)
 	if err != nil {
-		return nil, fmt.Errorf("创建输出管道失败: %w", err)
+		return nil, err
+	}
+	opts.MaxDuration = timeout
+
+	res, err := s.engine.Run(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("引擎执行失败: %w", err)
+	}
+	for _, w := range res.Warnings {
+		log.Printf("[vulnscan] 引擎警告: %s", w)
 	}
 
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("启动 nuclei 失败: %w", err)
-	}
-
-	var results []*NucleiResult
-	scanner := bufio.NewScanner(stdout)
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
-
-		result, err := s.parseJSONLine(line)
-		if err != nil {
-			continue
-		}
-
+	results := make([]*NucleiResult, 0, len(res.Results))
+	for i := range res.Results {
+		r := res.Results[i]
+		result := mapEngineResult(&r)
 		results = append(results, result)
-
-		// 调用回调
 		if s.resultCallback != nil {
 			s.resultCallback(result)
 		}
 	}
-
-	// 等待命令完成
-	if err := cmd.Wait(); err != nil {
-		// 如果有结果，忽略退出错误（nuclei 可能返回非零状态码）
-		if len(results) == 0 && ctx.Err() == nil {
-			return nil, fmt.Errorf("nuclei 执行失败: %w", err)
-		}
-	}
-
 	return results, nil
 }
 
-// parseJSONLine 解析 JSON 行
-func (s *NucleiCLIScanner) parseJSONLine(line string) (*NucleiResult, error) {
-	var output NucleiJSONOutput
-	if err := json.Unmarshal([]byte(line), &output); err != nil {
-		return nil, err
-	}
-
-	result := &NucleiResult{
-		TemplateID:       output.TemplateID,
-		TemplateName:     output.Info.Name,
-		Severity:         output.Info.Severity,
-		Host:             output.Host,
-		URL:              output.MatchedAt,
-		Description:      output.Info.Description,
-		Reference:        output.Info.Reference,
-		Tags:             strings.Join(output.Info.Tags, ","),
-		ExtractedResults: output.ExtractedResults,
-		Request:          output.Request,
-		Response:         output.Response,
+// mapEngineResult 把引擎命中映射成对外结果结构（JSON 字段名不变）。
+func mapEngineResult(r *pocengine.Result) *NucleiResult {
+	out := &NucleiResult{
+		TemplateID:       r.TemplateID,
+		TemplateName:     r.Name,
+		Severity:         r.Severity,
+		Host:             r.Host,
+		URL:              r.MatchedAt,
+		Matched:          r.MatchedAt,
+		ExtractedResults: r.Extracted,
+		Request:          r.Request,
+		Response:         r.Response,
 		Timestamp:        time.Now(),
 	}
-
-	// 提取 CVE ID
-	if len(output.Info.Classification.CVEID) > 0 {
-		result.CVEID = strings.Join(output.Info.Classification.CVEID, ",")
+	if out.URL == "" {
+		out.URL = r.URL
 	}
-
-	return result, nil
+	if ts, err := time.Parse(time.RFC3339, r.Timestamp); err == nil {
+		out.Timestamp = ts
+	}
+	return out
 }
 
 // ScanSingle 扫描单个目标
@@ -359,24 +227,13 @@ func (s *NucleiCLIScanner) ScanSingle(ctx context.Context, target string, config
 	return s.Scan(ctx, []string{target}, config)
 }
 
-// ScanWithTemplateID 使用指定模板扫描
+// ScanWithTemplateID 使用指定模板扫描。entry 为绝对路径或 .yaml 文件时按路径
+// 选择；否则按模板 ID 在已加载集合中匹配（物化文件名是净化后的 ID，不再拼
+// id+".yaml" 猜路径）。
 func (s *NucleiCLIScanner) ScanWithTemplateID(ctx context.Context, targets []string, templateIDs []string) ([]*NucleiResult, error) {
-	var templates []string
-	for _, id := range templateIDs {
-		// 如果是完整路径，直接使用
-		if filepath.IsAbs(id) || strings.HasSuffix(id, ".yaml") {
-			templates = append(templates, id)
-		} else {
-			// 否则在模板目录中查找
-			templatePath := filepath.Join(s.templatesDir, id+".yaml")
-			templates = append(templates, templatePath)
-		}
-	}
-
 	config := &NucleiScanConfig{
-		Templates: templates,
+		Templates: templateIDs,
 	}
-
 	return s.Scan(ctx, targets, config)
 }
 
@@ -385,7 +242,6 @@ func (s *NucleiCLIScanner) ScanBySeverity(ctx context.Context, targets []string,
 	config := &NucleiScanConfig{
 		Severity: severity,
 	}
-
 	return s.Scan(ctx, targets, config)
 }
 
@@ -394,7 +250,6 @@ func (s *NucleiCLIScanner) ScanByTags(ctx context.Context, targets []string, tag
 	config := &NucleiScanConfig{
 		Tags: tags,
 	}
-
 	return s.Scan(ctx, targets, config)
 }
 
@@ -412,25 +267,27 @@ func (s *NucleiCLIScanner) VerifyVulnerability(ctx context.Context, target strin
 	return nil, nil // 未验证到漏洞
 }
 
-// IsAvailable 检查 nuclei 是否可用
+// IsAvailable 检查引擎是否可用：有编译成功的模板，且失败的不是全部
+// （全失败说明模板目录不可用，而不是个别模板语法问题）。
 func (s *NucleiCLIScanner) IsAvailable() bool {
-	cmd := exec.Command(s.nucleiBinary, "-version")
-	return cmd.Run() == nil
-}
-
-// GetVersion 获取 nuclei 版本
-func (s *NucleiCLIScanner) GetVersion() string {
-	cmd := exec.Command(s.nucleiBinary, "-version")
-	output, err := cmd.Output()
-	if err != nil {
-		return "unknown"
+	if s == nil || s.engine == nil {
+		return false
 	}
-	return strings.TrimSpace(string(output))
+	count := s.engine.Count()
+	if count <= 0 {
+		return false
+	}
+	return len(s.engine.LoadErrors()) < count+len(s.engine.LoadErrors())
 }
 
-// Close 关闭扫描器（CLI 版本不需要特殊清理）
+// GetVersion 返回引擎标识（无二进制版本概念）。
+func (s *NucleiCLIScanner) GetVersion() string {
+	return "neutron in-process engine (pocengine)"
+}
+
+// Close 关闭扫描器（进程内引擎无需清理）
 func (s *NucleiCLIScanner) Close() {
-	// CLI 版本不需要清理
+	// 进程内引擎不需要清理
 }
 
 // 全局实例

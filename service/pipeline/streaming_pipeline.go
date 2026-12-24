@@ -85,8 +85,8 @@ type PipelineConfig struct {
 	ApiProbe bool `json:"api_probe"`
 
 	// JS 产物审计：爬虫拿到的 JS 下载落盘后，用 nuclei file 模板查密钥泄露。
-	// NucleiCustomTemplatesDir 是 keys 规则目录，由任务执行器注入（相对路径在
-	// worker 工作目录下不成立，必须显式传绝对路径）。
+	// 进程内引擎（neutron）不支持 file 协议模板，任务执行器已停止注入
+	// NucleiCustomTemplatesDir，本模块当前不会被装配（见 task_executor）。
 	JsAudit                  bool   `json:"js_audit"`
 	NucleiCustomTemplatesDir string `json:"-"`
 

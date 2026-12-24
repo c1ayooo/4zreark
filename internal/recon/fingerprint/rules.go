@@ -1,21 +1,23 @@
 package fingerprint
 
 import (
+	_ "embed"
 	"log"
 	"strings"
 	"sync"
 )
 
-// 来源标识(与上游同步版本的语义一致;本仓库 v1 只有内置快照与种子)。
+// 来源标识。指纹规则源只有三类：模板仓（fingers-template）+ fingers_http
+// 出厂快照 + 种子/手工。
 const (
-	SourceWappalyzergo = "wappalyzergo"
-	SourceWebanalyze   = "webanalyze"
-	SourceDddd         = "dddd"
-	SourceCustom       = "custom"
-	// fingers 生态（chainreactors/fingers resources/ 的规范化数据翻译）
-	SourceEHole   = "ehole"
-	SourceGoby    = "goby"
+	SourceCustom = "custom"
+	// fingers 引擎自维护 HTTP 指纹（chainreactors/fingers resources/ 的规范化
+	// 数据翻译，出厂快照钉在 c1ayooo/fingers 镜像）——4zrcin/cyber-harness
+	// 同引擎同源。
 	SourceFingers = "fingers"
+	// 模板仓（4zrecon-template fingers/ 的 regexps 规则，kernel 翻译入库，
+	// 随 commit 同步自动更新）。
+	SourceTemplate = "fingers-template"
 )
 
 // Rule 一条指纹规则(未编译形态,来源解析/种子的产物)。
@@ -47,8 +49,16 @@ var (
 	defaultInfo    string
 )
 
-// DefaultRules 内置规则集:dddd 出厂快照(7,587 条)+ 内置种子,进程内
-// 一次编译常驻。匹配是纯内存计算,数千条规则对一次观测在毫秒级。
+// fingers 出厂快照：c1ayooo/fingers resources/fingers_http.json.gz 的规范化
+// 数据（gzip JSON），离线开箱即用。
+var (
+	//go:embed snapshots/fingers_http.json.gz
+	fingersHTTPSnapshotGZ []byte
+)
+
+// DefaultRules 内置规则集:fingers_http 出厂快照(fingers 库自维护 HTTP 指纹,
+// 约 3.7k 条)+ 内置种子,进程内一次编译常驻。
+// 匹配是纯内存计算,数千条规则对一次观测在毫秒级。
 func DefaultRules() []CompiledRule {
 	defaultOnce.Do(loadDefaultRules)
 	return defaultRules
@@ -71,10 +81,14 @@ func DefaultRulesInfo() string {
 
 func loadDefaultRules() {
 	var rules []Rule
-	rules, stats, err := ParseDdddFinger(ddddSnapshotYAML)
+	snapshotSkipped := 0
+	// fingers_http 出厂快照（c1ayooo/fingers resources/，与镜像数据同一翻译器）。
+	part, stats, err := ParseFingersHTTP(fingersHTTPSnapshotGZ)
 	if err != nil {
-		log.Printf("[fingerprint] 快照解析失败: %v", err)
-		rules = nil
+		log.Printf("[fingerprint] fingers_http 快照解析失败: %v", err)
+	} else {
+		snapshotSkipped += stats.PatternsSkipped
+		rules = append(rules, part...)
 	}
 	seedRules, seedErrs := loadEmbeddedSeedRules()
 	rules = append(rules, seedRules...)
@@ -84,14 +98,14 @@ func loadDefaultRules() {
 	defaultRuleSet = append([]Rule(nil), rules...)
 
 	compiled := make([]CompiledRule, 0, len(rules))
-	skipped := 0
+	compileSkipped := 0
 	for _, r := range rules {
 		if !r.Enabled && r.Source == SourceCustom {
 			continue
 		}
 		expr, err := ParseExpression(r.Expression)
 		if err != nil {
-			skipped++
+			compileSkipped++
 			continue
 		}
 		compiled = append(compiled, CompiledRule{
@@ -103,8 +117,8 @@ func loadDefaultRules() {
 		})
 	}
 	defaultRules = compiled
-	defaultInfo = "dddd 快照 " + itoa(len(rules)-len(seedRules)) + " 条(跳过 " +
-		itoa(stats.PatternsSkipped) + ") + 种子 " + itoa(len(seedRules)) + " 条,编译生效 " +
+	defaultInfo = "fingers 生态快照 " + itoa(len(rules)-len(seedRules)) + " 条(跳过 " +
+		itoa(snapshotSkipped+compileSkipped) + ") + 种子 " + itoa(len(seedRules)) + " 条,编译生效 " +
 		itoa(len(compiled)) + " 条"
 	log.Printf("[fingerprint] 规则集就绪: %s", defaultInfo)
 }

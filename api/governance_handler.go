@@ -483,7 +483,7 @@ func (h *GovernanceHandler) UnprotectAsset(c *gin.Context) {
 
 // --- 指纹规则（条件树） ---
 
-// SyncFingerprints 把内置规则集（dddd 快照 + 种子）幂等写入 PG。
+// SyncFingerprints 把内置规则集（fingers_http 出厂快照 + 种子）幂等写入 PG。
 // POST /api/governance/fingerprints/sync
 func (h *GovernanceHandler) SyncFingerprints(c *gin.Context) {
 	stats, err := h.fpSync.SyncEmbedded(c.Request.Context())

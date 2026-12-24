@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
 import { Alert, Button, Card, Input, InputNumber, Modal, Space, Switch, Table, Tag, Tooltip } from 'antd'
-import { History, RefreshCw, Save } from 'lucide-react'
+import { CheckCircle2, History, RefreshCw, Save } from 'lucide-react'
 import { useToast } from '@/components/ui/use-toast'
 import {
   toolRuntimeApi,
@@ -15,8 +14,9 @@ import {
 import RuntimeToolRow from '@/components/tools/RuntimeToolRow'
 import InstalledToolsCard from '@/components/tools/InstalledToolsCard'
 
-// 更新策略面板：gogo/spray/katana/rem 托管工具 + nuclei 运行时的
-// 自动更新开关 / 检查间隔 / 版本锁定，以及检查/更新/回滚/历史操作。
+// 更新策略面板：gogo/spray/katana/rem 托管工具的自动更新开关 / 检查间隔 /
+// 版本锁定，以及检查/更新/回滚/历史操作。PoC 引擎为内置 neutron 进程内引擎，
+// 只展示状态（模板数量与来源），没有安装/更新动作；自带浏览器单独更新。
 // 后端语义：auto_update 默认开、间隔默认 24h；pin 非空时 Update 固定装该版本。
 
 interface StrategyDraft {
@@ -37,21 +37,11 @@ const TOOL_HINTS: Record<string, string> = {
   rem: 'rem 当前为 fork 构建（官方版本反向转发不通）。建议关闭自动更新，或把版本锁定在 0.3.0，待官方修复后再放开。',
 }
 
-// templatesSyncDetail 拼官方模板同步的版本/增量摘要；从未同步过返回空串。
-function templatesSyncDetail(nuclei: any): string {
-  const sync = nuclei?.TemplatesSync ?? nuclei?.templates_sync
-  if (!sync) return ''
-  const parts: string[] = []
-  if (sync.version) parts.push(`上游 ${sync.version}`)
-  if (typeof sync.total === 'number') parts.push(`快照 ${sync.total}`)
-  if (sync.added || sync.removed) parts.push(`上次同步 +${sync.added ?? 0}/-${sync.removed ?? 0}`)
-  return parts.length ? ` · ${parts.join(' · ')}` : ''
-}
-
 export default function ToolUpdatePanel() {
   const { toast } = useToast()
   const [overview, setOverview] = useState<ToolsRuntimeOverview | null>(null)
   const [nuclei, setNuclei] = useState<NucleiRuntimeStatus | null>(null)
+  const [nucleiError, setNucleiError] = useState(false)
   const [browser, setBrowser] = useState<BrowserRuntimeStatus | null>(null)
   const [browserBusy, setBrowserBusy] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -82,10 +72,14 @@ export default function ToolUpdatePanel() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [data, nuc] = await Promise.all([toolRuntimeApi.list(), toolsApi.nucleiRuntimeStatus().catch(() => null)])
+      const [data, nuc] = await Promise.all([
+        toolRuntimeApi.list(),
+        toolsApi.nucleiRuntimeStatus().then((s) => ({ ok: true as const, s })).catch(() => ({ ok: false as const })),
+      ])
       setBrowser(data.browser || null)
       applyOverview(data)
-      setNuclei(nuc)
+      setNuclei(nuc.ok ? nuc.s : null)
+      setNucleiError(!nuc.ok)
     } catch (e) {
       toast({ title: (e as Error)?.message || '读取工具运行时失败', variant: 'destructive' })
     } finally {
@@ -119,17 +113,6 @@ export default function ToolUpdatePanel() {
       setSaving('')
     }
   }
-
-  const nucleiUpd = useMutation({
-    mutationFn: () => toolsApi.nucleiRuntimeUpdate({}),
-    onSuccess: (res) => {
-      const sync = (res as any)?.data?.templates_sync ?? (res as any)?.templates_sync
-      const desc = sync ? templatesSyncDetail({ TemplatesSync: sync }).replace(' · ', '') : undefined
-      toast({ title: 'nuclei 已更新', description: desc })
-      load()
-    },
-    onError: (e: Error) => toast({ title: 'nuclei 更新失败', description: e.message, variant: 'destructive' }),
-  })
 
   const updateBrowser = async () => {
     setBrowserBusy(true)
@@ -331,17 +314,38 @@ export default function ToolUpdatePanel() {
         </p>
       </Card>
 
-      <RuntimeToolRow
-        name="nuclei"
-        description="独立运行时自更新（二进制 + 官方模板）"
-        installed={!!nuclei?.BinaryExists || !!(nuclei as any)?.binary_exists}
-        version={nuclei?.BinaryVersion || (nuclei as any)?.binary_version}
-        detail={`自动更新 ${(nuclei?.AutoUpdate ?? (nuclei as any)?.auto_update) ? '开' : '关'} · 模板 ${(nuclei?.TemplateCount ?? (nuclei as any)?.template_count) ?? 0} 个 · 自定义 ${(nuclei?.CustomTemplateCount ?? (nuclei as any)?.custom_template_count) ?? 0} 个${templatesSyncDetail(nuclei)}`}
-        updateBusy={nucleiUpd.isPending}
-        updateLabel="更新"
-        onUpdate={() => nucleiUpd.mutate()}
-        note={nuclei?.Warnings?.join('；')}
-      />
+      {/* PoC 引擎：内置 neutron 进程内引擎，只展示状态，没有安装/更新动作 */}
+      <div className="grid gap-2 rounded-md border p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">PoC 引擎</span>
+          <Tag className="inline-flex items-center gap-1 border-transparent bg-emerald-600 text-white">
+            <CheckCircle2 className="h-3 w-3" /> 内置
+          </Tag>
+          <span className="text-xs text-muted-foreground">
+            内置 neutron 进程内引擎，无需下载二进制，也没有检查更新 / 更新流程。
+          </span>
+        </div>
+        {nucleiError && !loading ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+            <span>PoC 引擎状态读取失败，模板数量暂不可用。</span>
+            <Button size="small" type="link" icon={<RefreshCw className="h-3 w-3" />} onClick={load}>
+              重试
+            </Button>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <span>
+                模板数量 <span className="font-mono text-foreground">{nuclei ? nuclei.template_count : '—'}</span> 个
+              </span>
+              <span>模板来自模板仓同步，扫描前自动物化</span>
+            </div>
+            {nuclei?.warnings?.length ? (
+              <div className="text-xs text-amber-600">{nuclei.warnings.join('；')}</div>
+            ) : null}
+          </>
+        )}
+      </div>
 
       <RuntimeToolRow
         name="browser"

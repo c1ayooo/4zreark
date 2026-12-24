@@ -1,0 +1,405 @@
+# AGENTS.md — 4zreark
+
+给编码 agent 的项目章程：先读 §2 硬规则，再动代码。视觉与页面规格在
+[docs/UI-DESIGN.md](docs/UI-DESIGN.md)，两份文档同笔维护。
+
+**标注**：**✅ 既定**＝来自 4zrecon / 4zreark 的现有代码、原型图，或你已确认的决定；
+**🔶 提案**＝本文起草时的建议，未经确认，可以改，改了就回写本文。
+
+## 1. 这个仓是什么
+
+4zreark 是**资产侦察与漏洞管理平台**的下一代：保留现有 4zreark 的全部功能（信息收集、资产图谱、
+代码审计哨兵、节点与队列、通知、管理），在其上新增**漏洞情报**的八项能力。两条主线在一个平台里汇合：
+
+```text
+信息收集（已有，全量保留）                    漏洞情报（新增）
+种子 → 子域 / 端口 / 指纹 / 爬虫 → 资产图谱 → 巡航    多源聚合(01) → AI 研判(02) → T0–T4 分级(03)
+企业 / 备案 / 数字资产 → 测绘引擎 → 泄露监控         → 防投毒审计(04) → 归档与验证(05)
+                     ↘ 情报 × 资产 ↙               → 关注匹配(06) → 订阅告警(07) → 态势(08)
+```
+
+产品名与项目名都叫 **4zreark**。与 4z 生态其他仓的关系：
+
+| 仓 | 角色 | 本仓怎么用 |
+| --- | --- | --- |
+| [`c1ayooo/4zreark`](https://github.com/c1ayooo/4zreark)（现有发布仓） | **代码基座**：本仓由它整体移植而来 | 目录、表结构、路由、前端结构全部保留；只改 module 路径与环境变量前缀（🔶 见 §7.1） |
+| [`4zrecon`](https://github.com/c1ayooo/4zrecon) | 内核库：指纹匹配、POC 选择、漏洞情报同步、GitHub 检索、模板仓同步、内容守卫与隔离区 | **以 go.mod 依赖引入**，不复制源码 |
+| `4zrecon-template`（私有数据仓） | fingers / pocs / entries / aliases | 经 `4zrecon/source` 同步，校验通过后换入 |
+
+已确认的决定（2026-12-23）：全量整合 4zreark 功能；新仓 ＋ 整体移植；"命中我方资产"＝关注词库 ＋ 真实资产。
+导航（2026-12-24 修订）：页头域 Tab（总览/信息收集/漏洞/系统）＋ 浮动圆角侧栏（按域显示分组、可折叠），
+统一首页 `/` 三视角（UI-DESIGN §3、§6.1）。
+
+## 2. 硬规则
+
+1. **项目种子就是授权边界。** 所有会发包的信息收集（子域、端口、爬虫、目录、探测）只在项目范围内执行。
+   全局禁扫名单（`scanner.deny_domain_suffixes`、`deny_cidrs`）与范围守卫不可绕过。
+2. **出站流量走受控通道。** `internal/outbound`（按模块代理）＋ `internal/safehttp`（拦截回环、链路本地、
+   云元数据 `169.254.0.0/16` 与 `100.100.100.200`、CGNAT `100.64.0.0/10`）；`/api/scan/*` 过元数据守卫；
+   git 调用带 `GitSafeEnv` / `GitSafeConfigFlags`；tarball 解包拒绝非常规条目与 `..`。
+3. **PoC 是不可信数据。** 采集、归档、展示的 PoC / 模板 / 脚本只做静态解析与审计；运行只进隔离环境
+   （`--network none` 或 `--internal`、镜像白名单、内存与 CPU 上限）。前端按文本渲染，禁用 `dangerouslySetInnerHTML`。
+4. **危险能力默认关闭。** 漏洞扫描、自动验证、弱口令、PoC、gogo POC、对外推送、AI 自动生成模板默认 off，
+   管理员显式开启并留审计。AI 研判按配置的触发范围运行，每次调用计入用量与成本。
+5. **证据先于结论。** T4、"已验真"、"可下载"、"可发布"只能由机器证据触发；未验证的产物不可下载、不可发布。
+   AI 产出必带 `AI` 标识，引用的证据必须能在原文逐字找到，否则降置信度。**指纹相似 ≠ 漏洞存在**：
+   情报 × 资产命中只产事件，不自动建漏洞记录。
+6. **凭据不落盘、不回显。** 密钥只走环境变量；落库走 AES-256-GCM 信封加密（`internal/secretbox`）；
+   JWT 默认密钥下控制面拒绝启动；节点 token 只存哈希、只显示一次；日志脱敏；导出包与 API 响应不含明文；
+   界面只显示掩码。
+7. **按用户隔离。** 关注清单、订阅规则、推送渠道、站内通知都是用户私有数据：每条查询带 `user_id` 约束，
+   跨用户读写一律 404；每个仓储方法配一条跨用户隔离测试。
+8. **依赖方向不可逆。** 4zrecon 不得 import 本仓；本仓通过接口注入（`intel.DB`、`brief.Intel / KBSearch / SkillIndex`）。
+   指纹↔POC 绑定契约改动三处同笔：`poc/select.go` ＋ 两份 `docs/bindings.md`。
+9. **校验守门不可绕过。** 模板仓换入前必跑 `template.Validate`（error 阻断）；PoC 模板进扫描链前过禁扫名单
+   与元数据守卫。**PoC 执行引擎 = neutron 进程内库**（c1ayooo/neutron fork，vendor 于
+   `third_party/neutron`，本地目录 replace；2026-12-24 起 nuclei 二进制与
+   `internal/nucleiruntime` 已整体移除）——引擎无 panic 隔离/速率限制/在途取消，
+   适配层 `internal/pocengine` 已补齐（每模板 recover + 墙钟硬超时 + 全局节流），
+   改动执行路径时不得绕过这三层。
+10. **移植与重构分开提交。** 整体移植只做机械替换，不顺手改逻辑；4zreark 的已知缺陷
+    （`docs/backend/guide/pending-fixes.md`）移植完成后再逐项修。
+11. **搬代码注明来源。** 自 4zrecon / `c1ayooo/4zreark` 移植的文件在包注释与 NOTICE 写来源。4zrecon 是 AGPL-3.0，
+    现有 4zreark 没有 LICENSE 文件，本仓的许可需你定（🔶）。
+12. **仅限已授权的资产与漏洞测试。**
+13. **不重复造轮子。** 新增任何功能前，先在 GitHub 上搜索同类实现（WebSearch / GitHub 搜索，不限生态、
+    面向整个开源社区），评估是否已有成熟方案可直接复用或移植。优先级：现成库 > 移植改造 > 自研。
+    引入依赖前核查维护状态与许可证（GPL/AGPL 传染，参照第 11 条；借鉴设计不抄 GPL 代码）。
+    确需自研时，在包注释写明"为什么 GitHub 上的现成方案不适用"。
+
+## 3. 功能地图
+
+### 3.1 信息收集（✅ 已有，全量保留）
+
+| 模块 | 内容 | 主要代码 |
+| --- | --- | --- |
+| 种子与项目 | 7 类种子（domain / cidr / company / repo / app / dict / cert），项目即授权边界 | `service/project_ops_service.go`、`service/seed_*` |
+| 发现流水线 | 子域 → 接管 → 端口 → 指纹 → 爬虫 → JS / 接口 / 目录 / 敏感；分阶段采集 S1–S5 | `service/pipeline/`、`scanner/`、`internal/recon/`、`service/collection_*` |
+| 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 出厂快照（c1ayooo/fingers 镜像，仅内置基线、不再拉取任何第三方规则包）＋ 内置种子与手工规则、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 基线 + 手工 | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/fpscore`、`internal/recon/fingerprint` |
+| 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档 | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
+| 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak` |
+| 调度与执行 | 任务模板、自动巡航、River 队列、master / worker 节点、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
+| 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
+| 代码审计哨兵 | 仓库提交监控 → AI 判定 → 发现与产物 → 靶场验证 | `service/sentinel_*`、`cmd/pocsmith` |
+| 漏洞与验证 | 扫描漏洞管理、复核台账、验证状态、指纹触发的自动验证 | `service/vuln_*`、`internal/vulnverify`、`internal/verifyrunner` |
+| 平台 | 用户与 RBAC、API Key、MCP、审计、报告导出、系统设置、通知 | `middleware/`、`service/mcp_*`、`report/`、`service/notify/` |
+
+### 3.2 漏洞情报（01–08）
+
+| # | 能力 | 基座已有（直接扩展） | 4zrecon 提供 | 本仓实现 |
+| --- | --- | --- | --- | --- |
+| 01 | 全域漏洞情报聚合 | `internal/recon/vulnmonitor`（长亭、奇安信 TI、微步、OSCS、Seebug、启明星辰、Aliyun AVD、Struts2 公告 ＋ 3 个 GitHub 雷达）；`service/intel_service.go`；`internal/recon/githubpoc` ＋ `triage` | `intel`：NVD、CISA KEV、GHSA、EPSS、GitHub PoC 仓库检索（`Run`、快通道 `RunFastLane`、`SearchVulns`），表 `vuln_cves` / `vuln_cpe_products` / `vuln_pocs` / `vuln_sync_state` | 统一实体归并器 `service/intel_merge.go`（`IntelMergeService`：按 `(synced_at, id)` 水线增量，别名表 `vuln_intel_aliases` 是归并主键，无 CVE 的发 `VP-` 编号）；`repo/intel_merge_repo.go`。**统一实体列表 / 态势 / 关注匹配 / 研判只看 `vp_id` 非空的实体**，被吸收的源记录行不进这些口径 |
+| 02 | AI 智能漏洞研判 | `internal/llm`（eino OpenAI 兼容层、错误分类、重试、用量记账）；`service/sentinel_judge*.go`（`compose.Graph` 编排、严格 JSON 裁决、证据逐字校验 `applyEvidenceCheck`）；`sentinel_deep.go` | — | `service/intel_report_service.go`（五段固定结构报告、质量分、证据逐字校验、`AnalyzePending` 按触发范围批量）；`service/intel_exposure_service.go`（FOFA / 鹰图语句 ＋ 本地语法校验，不走模型）；落库与读取 `repo/intel_analysis_repo.go` |
+| 03 | PoC 可信度分级 T0–T4 | `triage` 五档裁决；`service/nuclei_service.go` 的 `verified: true` 门槛；哨兵产物的 `verified` 状态与 `verified_at` | — | 晋级全部由数据库按证据放行、只升不降：T1/T2 `IntelPocRepo.SetEvidenceMaturity`，T3/T4 `IntelMergeRepo.PromoteMaturity`（T3 = pass＋快照＋权威来源载体，T4 = `verified` 载体；`verified` 只由验证流水线经 `MarkVerified` 写入）；入口 `IntelPocService.RecomputeMaturity`。紧迫度 `ComputeUrgency`；高危待捕 `ListHunting` ＋ `RunHunting` |
+| 04 | AI 防投毒与代码安全审计 | `internal/recon/triage`（恶意特征表 ＋ 预编译二进制判定）；`sentinel_deep.go` 的 LLM 代码审计；`internal/evidenceguard` | `ghintel/guard.go`（`Inspect`：safe / suspicious / dangerous；`Sanitize`：去控制字符）；`ghintel/quarantine`（SHA-256 内容寻址隔离区）；`rules.json` 91 条凭据规则 | L1（`service/intel_poc_service.go`，归档时恒跑）＋ L2（`service/poc_audit_service.go`，`intel.audit.l2_enabled` 默认关）；结果追加 `vuln_intel_poc_audits`，实体投毒风险取全载体最大值 |
+| 05 | PoC 自动归档与验证工作台 | `service/poc_service.go`、`nuclei_service.go`、`nuclei_denylist.go`、`internal/pocengine`（neutron 进程内执行）；`internal/verifyrunner`；`internal/sentinelsandbox`；`service/sentinel_repro.go`、`sentinel_pocverify.go`、`cmd/pocsmith` | `source`（模板仓按 commit 同步、原子换入、回退、退避） | 载体索引 `vuln_intel_pocs`：GitHub 仓库载体走归档下载（`ArchiveArtifact` / `ArchiveEntity`），内容已在本地的不出网直接接入（`service/intel_adopt.go`：哨兵 verified 产物、PoC 库模板）；快照 `vuln_intel_poc_snapshots`；HTTP 报文推演 `DeriveHTTPPairs`（不发包）；离线案件 `service/intel_case.go`；模板仓发布 `service/template_publisher.go`（队列 `poc_publish`，`poc_publish.enabled` 默认关） |
+| 06 | 个人资产监控与精准匹配 | `service/intel_asset_match.go`（情报 × 指纹命中 → `asset_events`，刻意不建漏洞记录） | `intel/link.go`（资产指纹令牌与 CPE 的交集匹配） | 内置产品库 `service/watch_seed.go`（启动时幂等落库）；关注清单与命中 `service/watch_service.go` / `watch_match_service.go`（词库级 ＋ 站点级，`watch_hits`）；按用户隔离 |
+| 07 | 自定义漏洞订阅与即时告警 | `service/notify`（钉钉 / 飞书 / 企业微信 / Telegram / 邮件 / Webhook；级别门槛、来源开关、冷却、脱敏） | — | 订阅规则 `service/sub_service.go`（`sub_rules`）；投递器 `service/notify/delivery.go`（`DeliverIntel`：规则匹配 → 渠道 → 去重 → 每用户每日 20 条额度 → 脱敏），投递记录 `notify_deliveries`；投递评估走 `notify_deliver` 队列并按情报去重 |
+| 08 | 漏洞态势与数据可视化 | `repo/dashboard_repo.go`；前端 recharts 用法 | — | 聚合 `repo/intel_stats_repo.go`；接口 `/api/intel/stats/{overview,trends,distribution,feeds,poison}`；页面 `pages/intel/OverviewPage.tsx`（UI-DESIGN §6.1） |
+
+### 3.3 两条主线在哪交汇
+
+| 交汇点 | 做法 | 复用 |
+| --- | --- | --- |
+| 命中我方资产 | 两级结果：① 关注产品词库匹配，所有用户可用；② 真实资产匹配，漏洞 CVE × 项目内站点的指纹命中，给出站点 | `service/intel_asset_match.go`、`componentprofile.MineCVEEdges`、`fingerprint_hits` |
+| 资产页里的情报 | 资产详情展示与之相关的情报与漏洞 | 现有的资产漏洞维度 |
+| 验证工作台接真目标 | 情报详情可对授权项目内的资产发起验证（默认关闭，受范围守卫），结果进 `/verifications` | `internal/vulnverify`、`service/vuln_verify_service.go` |
+| 扫描漏洞 ↔ 情报实体 | 扫描发现的漏洞留在 `vulnerabilities`，经 `intel_id` 与 `cve_id[]` 关联情报实体，两张表不合并 | `repo/vuln_repo.go` |
+| 总览 | 统一首页 `/`：跨域"需要处理"条 ＋ 漏洞（原型 P01）/ 资产（原仪表盘 ＋ 资产总览合并）/ 代码审计（原哨兵总览）三视角；`/dashboard`、`/asset-overview`、`/sentinel` 重定向到对应视角 | `repo/dashboard_repo.go`、`pages/home/HomePage.tsx` |
+| 通知与订阅 | 现有 `/notify`（渠道 / 来源 / 站内信 / 历史）与关注清单、订阅规则合成一页 | `service/notify/`、`pages/notify` |
+| 采集来的 PoC 进情报 | 哨兵发布的已验证 nuclei 产物、`pocs` 库、GitHub 雷达结果，都挂到情报实体的载体索引上 | `service/sentinel_finding.go`、`service/poc_service.go` |
+
+## 4. 架构
+
+### 4.1 技术栈（✅ 沿用基座）
+
+| 层 | 选型 |
+| --- | --- |
+| 后端 | Go 1.26、Gin、pgx/v5（无 ORM）、PostgreSQL 16（schema `zre`）、River、robfig/cron、gorilla/websocket、golang-jwt/v5、viper、eino、goja、rod |
+| 内核 | `github.com/c1ayooo/4zrecon`（go.mod 依赖，唯一三方依赖是 yaml.v3） |
+| 前端 | React 18、TypeScript（strict）、Vite 5、antd 6、Tailwind、TanStack Query、zustand、axios、lucide-react、recharts |
+| 部署 | Docker 多阶段镜像 ＋ docker-compose（postgres ＋ app ＋ pocsmith）；不引入 Redis / MongoDB |
+
+### 4.2 部署拓扑（✅）
+
+```text
+浏览器 ─► master（控制面） :8080  Web / REST / JWT / API Key
+                          :9443  节点专用 TLS 网关（只暴露 /api/node/* 与 /health）
+             River 队列 · 巡航调度 · 落库 ──pgx──► PostgreSQL 16
+                 ▲ WebSocket ＋ HTTPS（不连数据库）
+             worker × N（数据面）：只认 platform_url ＋ 可吊销的 node token
+          pocsmith（独立进程）：消费 PoC 复现与靶场验证队列，经 docker.sock 起隔离容器
+```
+
+角色 `master / worker / all`；worker 不持有数据库账号。
+
+### 4.3 分层与请求流（✅）
+
+```text
+router/      组装路由与中间件链（统一挂 /api，无版本前缀）
+ └ api/      *_handler.go：解析参数 → 调 service → utils.Success / Error
+    └ service/  *_service.go：业务编排；后台协程一律经 service.GoSafe
+       └ repo/  *_repo.go：唯一允许写 SQL、唯一允许 import pgx 的层
+internal/    纯能力包（kernel、llm、pocengine、nucleiruntime→已删、safehttp、outbound、secretbox…），不 import gin / repo
+scanner/     子域、端口、Web、指纹、漏洞扫描器      report/  报告生成
+frontend/    React SPA，构建产物由后端从磁盘托管在 /static
+```
+
+- 启动顺序：配置 →（worker 角色到此返回）→ 数据库自检（缺表退出码 2）→ 运行期幂等 DDL → JWT 默认密钥守卫
+  → 节点网关 → 执行器 → 队列 → 调度器 → 路由 → HTTP → 优雅停机（先停队列，再停执行器，最后关连接池）。
+- 响应包：`{code, message, data}`；分页另带 `total / page / size`，参数 `page`、`page_size`（默认 10，上限 100）。
+  业务错误走 HTTP 200 ＋ 非零 `code`；认证、参数、权限、未找到用真实状态码。
+- 认证：JWT（HS256）＋ `token_version` 吊销；角色 `admin / operator / user / viewer` ＋ 权限码；
+  空库经 `/api/auth/bootstrap` 建首个管理员；API Key（前缀 `zr_`）只用于 MCP 与对外接口。
+
+### 4.4 后台任务（✅ 沿用；新增队列见规则）
+
+| River 队列 | 用途 | 并发 / 超时 |
+| --- | --- | --- |
+| `scan` | 侦察任务 `scan_task` | 默认 5 / 24h，重试 3 |
+| `sentinel_collect`、`sentinel_judge` | 哨兵采集与判定 | 4、8 / 30m |
+| `sentinel_repro` 及 PoC 靶场验证队列 | 由 `cmd/pocsmith` 消费 | 各 1 |
+| `sentinel_artifacts` | 哨兵产物生成 | 1 / 25m |
+| `collection_gate` | 采集结果的 AI 影子判定 | 4 / 30m |
+| `intel_ingest`、`intel_report`、`poc_audit`、`watch_match`、`notify_deliver` | 情报模块：归并、按范围研判、防投毒审计、关注匹配、订阅投递 | 2、2、2、2、4 / 10m |
+| `poc_publish` | 载体发布到模板仓（`poc_publish.enabled` 默认关） | 1 / 20m |
+
+- 并发预算 `ComputeConcurrencyBudget`：超出连接池上限时按"Gate → 情报队列 → 通用队列 → 探测"的顺序压，不动 `scan`。
+- **情报模块队列**（✅）：`intel_ingest`（归并）、`intel_report`（按触发范围研判）、`poc_audit`（L1/L2 审计）、
+  `watch_match`（关注匹配）、`notify_deliver`（订阅投递）共用一个 River 客户端（`service/intel_queue.go`），
+  `poc_publish`（模板仓发布，单 worker 串行）单独一个（`service/template_publisher.go`）。触发：内核同步每轮结束
+  （`kernel.SyncScheduler.SetAfterRound`）、vulnmonitor 每轮落库（`WithAfterPoll`）、模板仓同步回调、启动首轮；
+  作业内部需要续排时用 `river.JobSnooze(0)`（参数去重对运行中的作业也生效，再入队同参数作业会被吸收）。
+  并发预算项 `Intel` / `Publish`，压减顺序 Gate → 情报队列 → 通用队列 → 探测；两个客户端都挂在优雅停机链上。
+
+### 4.5 数据模型
+
+**既有表一律不动**（✅）：`projects`、`seeds`、`sites`、`site_endpoints`、`site_routes`、`raw_records`、
+`asset_events`、`fingerprint_rules`、`fingerprint_hits`、`tasks`、`task_jobs`、`task_logs`、`scan_results`、
+`vulnerabilities`、`vuln_reviews`、`pocs`、`vulnverify_jobs`、`vuln_intel`、`vuln_intel_analysis`、
+`vuln_intel_settings`、哨兵的 `repo` / `commit` / `judgment` / `finding` / `artifact` / `run` / `run_event`、
+`notify_configs`、`notifications`、`notification_reads`、`notify_cooldowns`、`users`、`roles`、`permissions`、
+`api_keys`、`token_blacklist`、`operation_logs`、`app_settings`、`llm_usage`、`github_leak_*`、`github_token_pool`。
+
+**4zrecon 内核的表随库引入**（✅，`intel/schema.sql`）：`vuln_cves`、`vuln_cpe_products`、`vuln_pocs`、
+`vuln_sync_state`。它们是 NVD / KEV / GHSA / EPSS 的采集暂存，由归并任务写入统一情报实体。
+
+**新增与扩展**（🔶 v0 草案，落地以 `docs/sql/` 为准）：
+
+| 实体 | 表 | 说明 |
+| --- | --- | --- |
+| 情报实体（扩展） | `vuln_intel` ＋ 新列 | `vp_id`（`VP-YYYY-NNNNNN`，唯一）、`maturity`、`urgency`、`kev`、`kev_date_added`、`epss`、`epss_percentile`、`summary_zh`、`verify_form`、`first_seen_at`、`ai_quality_score`、`poison_risk` |
+| 外部编号 | `vuln_intel_aliases` | `intel_id`、`id_type`、`id_value`（唯一）；跨源归并的依据 |
+| 载体 | `vuln_intel_pocs` | 情报实体下的 PoC / 模板 / 脚本 / HTTP 报文索引；与 `pocs`（扫描模板库）、哨兵 `artifact` 靠来源字段关联，不复制内容 |
+| 归档快照 | `vuln_intel_poc_snapshots` | 仓库、commit、版本、大小、时间 |
+| HTTP 报文 | `vuln_intel_http_pairs` | 变量、原始请求、推演响应、匹配表达式、cURL |
+| 审计结果 | `vuln_intel_poc_audits` | L1 / L2、风险级、投毒风险、质量分、命中位置（jsonb）、模型、理由 |
+| AI 研判（扩展） | `vuln_intel_analysis` ＋ 新列 | 现有表只有结构没有写入方；补齐五段报告、质量分、投毒风险、用量 |
+| 排查指纹 | `vuln_intel_exposure_queries` | FOFA / 鹰图语句与校验时间 |
+| 内置产品库 | `watch_product_groups`、`watch_product_words` | 分类、分组、路径标签、核心标记、词条 |
+| 关注清单 | `user_watch_settings`、`user_watch_groups` | `user_id`、生效模式、分组启停、自定义词 |
+| 命中记录 | `watch_hits` | 词库命中与资产命中统一记录，带 `match_type` |
+| 订阅规则 | `sub_rules` | 按用户 |
+| 渠道（扩展） | `notify_configs` ＋ `user_id` | 空值表示系统级；个人渠道按用户隔离 |
+| 投递记录 | `notify_deliveries` | 规则 × 情报 × 渠道、状态、去重键 |
+
+既有表里 24 位十六进制 `oid` 与 `bigserial` 两种主键并存，不动；**新增表一律 `bigserial`**。
+
+### 4.6 关键口径（✅ 已定案 2026-12-23；改动先改这里，代码以此为准）
+
+- **严重度**：`critical / high / medium / low / unknown`，界面显示 严重 / 高危 / 中危 / 低危 / 待评。
+  外部源的中文分级（如 `vulnmonitor` 输出的 `低危 / 中危 / 高危 / 严重`）在入库映射层统一转换。
+- **成熟度**（情报实体的属性，取其所有载体中可信度最高的证据）：
+
+  | 级别 | 文案 | 判定 |
+  | --- | --- | --- |
+  | T0 | 公告 | 只有公告或情报记录，没有任何公开 PoC |
+  | T1 | 线索 | 有 PoC 线索（仓库提及、未归档或未通过校验），但没有可用的已归档载体 |
+  | T2 | 归档 | 至少一份载体通过结构 / 语法校验与 L1 静态审计，并已本地归档 |
+  | T3 | 权威 | 载体来自权威源（官方 `verified: true` 模板、厂商公告 PoC、Exploit-DB），或通过严格校验与防误报校验 |
+  | T4 | 实战验真 | 有机器复现证据（靶场 / 差分复现 / 剧本判定通过），证据可追溯 |
+
+  晋级只由证据驱动：T4 只能由验证流水线写入；人工只能降级并记录理由，不能手动升到 T4。
+- **代码等级**：质量分 0–100 → `S ≥ 90`、`A 80–89`、`B 70–79`、`C < 70`（按原型的 95/S、92/S、88/A 推断）。
+- **投毒风险**：取该漏洞全部载体审计结果的最大值；≥40% 显示"疑似投毒"（≥70% 用红色），计入总览"投毒预警 & 噪音拦截"的计数。
+- **紧迫度指数**：0–100，`round(min(100, 30×KEV + 25×EPSS百分位 + 20×(CVSS/10) + 成熟度加分[T4=25/T3=15/T2=8/T1=3/T0=0] + 10×命中我方资产))`；列表默认按紧迫度降序。
+- **高危待捕**：严重或高危且成熟度 < T2 的情报实体，后台持续为其检索新载体。
+  检索动作在 `internal/kernel/hunt.go`（`HuntPoCs`：按 CVE 名单查 GitHub → 写内核 `vuln_pocs`，限速与收工条件对齐内核 `syncPoCs`），
+  编排在 `service/intel_hunt.go`（`IntelPocService.Hunt`：按 `vuln_intel.hunted_at` 轮转，每 5 分钟 20 个实体、同一实体 7 天不重查；
+  查完跑载体管道把线索落索引、实体到 T1；顺带把内核每轮聚合写的未入索引线索补进载体）。
+  总闸 `intel.kernel.poc_enabled`（设置键或 `ZRE_INTEL_POC=1`，默认关——关着时不检索，成熟度只会出现 T0 与模板仓 T3）。
+- **载体类型**：`nuclei_yaml`、`script`（python / ruby / powershell / go / shell…）、`http_pair`、`advisory`；
+  用途 `attack`（攻击）/ `verify`（验证）。
+- **验证形态**：`remote_http`（远程 HTTP / 网络验证）、`remote_net`（非 HTTP 网络协议）、`local`（本地触发）、
+  `logic`（逻辑缺陷，无需流量验证）、`unknown`；界面显示中文。
+
+## 5. 目录结构
+
+```text
+.                        # Go module 根（没有 backend/ 子目录）
+├── AGENTS.md  NOTICE  Dockerfile  docker-compose.yml  .github/workflows/
+├── main.go               # 启动与装配
+├── config/  router/  middleware/  api/  service/  repo/  models/  internal/  scanner/  report/  cmd/
+├── docs/
+│   ├── backend/guide/    # 既有文档（部分已过期，见 §7.3）
+│   ├── sql/              # 幂等 SQL：schema_*.sql / migration_*.sql / apply_all.sh
+│   ├── prototypes/       # 情报模块原型图 P01–P08（🔶 建议从仓库根目录迁入）
+│   └── UI-DESIGN.md
+└── frontend/src/{api,components,hooks,layouts,lib,pages,store}
+```
+
+**代码放哪**（✅）：
+
+- 情报：`service/intel_*.go`、`api/intel_v2_handler.go`（统一实体 `/api/intel`）与既有 `api/intel_handler.go`
+  （`/api/vuln-intel`）、`repo/intel_*_repo.go`，不另起一套。路由契约与偏离登记在 `docs/contracts/intel-module.md`。
+- 4zrecon 的调用集中在适配包 `internal/kernel/`（数据库接线、intel 同步调度、模板同步管理器、指纹导入），
+  业务编排仍在 `service/`。存量例外（搬自内核包，待收进 kernel）：`service/intel_poc_service.go` 与
+  `service/intel_adopt.go` 直接用 `ghintel` / `ghintel/quarantine`，`service/template_publisher.go` 直接用
+  `intel.GitSafe*` 与 `template.Validate`；新代码不要再直接 import 4zrecon。
+- 关注与订阅：`service/watch_*.go`、`service/sub_*.go`、`api/watch_handler.go`；投递并入 `service/notify/delivery.go`。
+- 情报模块开关管理面与高危待捕检索：`service/intel_module_settings.go`（全部 §C.12 键的定义表、
+  校验与操作日志审计；`PUT /api/vuln-intel/settings` 的 `module` 对象）、`service/intel_hunt.go`（检索轮转）、
+  `internal/kernel/hunt.go`（GitHub 检索适配）、`api/intel_v2_handler.go` 同文件复用；前端 `pages/intel/components/IntelSettingsModal.tsx`（仅管理员）。
+- 防投毒审计：L1 规则在 `service/intel_poc_service.go`，L2 与编排在 `service/poc_audit_service.go`（未建独立包）。
+- 前端：情报页面在 `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，
+  渠道、通知中心沿用 `pages/notify/`。
+
+## 6. 约定（✅ 沿用基座）
+
+### 6.1 后端
+
+- 文件命名：`api/*_handler.go`、`service/*_service.go`、`repo/*_repo.go`、`middleware/<feature>.go`、`internal/<capability>/`。
+- 接收者与构造：`func (h *XxxHandler)`、`func (s *XxxService)`、`func (r *xxxRepo)`、`NewXxx()`。仓储对外是接口，内部结构体不导出。
+- 错误：仓储返回 `repo.ErrNotFound` / `repo.ErrDuplicate`；服务层用 `fmt.Errorf("…: %w", err)` 包装并翻成中文；处理器映射到 `utils.ErrCode*`。
+- 上下文：仓储首参 `ctx`；处理器传 `c.Request.Context()`；后台任务用带超时的 `context.Background()`。
+- 日志：标准库 `log`（go.mod 里声明了 zap，但没有任何文件引用；新代码不要引入）。用户可见的错误信息一律中文。
+- 后台协程一律 `service.GoSafe(name, fn)`，不裸写 `go func()`。
+- 配置：`config/config.yaml` ＋ `ZRE_*` 环境变量覆盖（环境变量优先）；密钥只走环境变量。
+
+### 6.2 前端（工程约定沿用基座；视觉按 UI-DESIGN）
+
+- 目录：`pages/<feature>/XxxPage.tsx`，页面私有组件放同目录 `components/`；`api/<feature>.ts` 导出 `xxxApi` 对象与 TS 类型。
+- 服务端状态只走 TanStack Query；queryKey 用数组 `['feature', ...filters, page]`；变更后按前缀失效；列表查询带 `placeholderData: keepPreviousData`。
+- 客户端状态只用 zustand；不引入第二套状态库。
+- 样式只用 Tailwind 令牌类与 UI-DESIGN §2 的令牌，页面里不写任意色值。
+- 加载、错误、空三种状态每个列表都要显式处理；错误给重试入口；统计数据失败不能显示成 0。
+- 数据里的 `href` 一律过 `safeExternalURL`；危险操作走 `useConfirm`；提示走统一 toast。
+- 外链、下载、复制都是显式点击；页面不做自动跳转。
+- 图标只用 lucide-react；文案简体中文；不做 i18n。
+
+### 6.3 SQL 与迁移
+
+- 只用 PostgreSQL；无 ORM；参数化 SQL（`$1…$n`）；列名走白名单，绝不拼接用户输入。
+- 迁移是幂等 SQL 文件，放 `docs/sql/`，按内容命名（`schema_*.sql` / `migration_*.sql` / `backfill_*.sql`，
+  不用数字前缀），由 `apply_all.sh` 统一执行；新表要加进启动自检的必需表列表。
+- 表名、列名 snake_case；时间一律 `timestamptz`；复杂结构用 `jsonb`；检索用 `pg_trgm` ＋ `ILIKE`；
+  业务键建唯一索引，写入用 `ON CONFLICT` 保持幂等。
+- 基座没有软删除；新增的用户数据表（规则、渠道）建议带 `deleted_at`（🔶）。
+
+### 6.4 测试
+
+- 标准库 `testing`，不引 testify；外部服务用 `httptest` 假服务；文件类用 `t.TempDir()`。
+- 不写靠 `sleep` 等定时器的测试，用可注入的 `Sleep` / `Now` 接缝与 `Wait`。
+- 需要数据库的集成测试放 `test/`，未设置 `ZRE_PG_PASSWORD` 时自动跳过。
+- 每个对外行为配测试。跨用户隔离、SSRF 拦截、凭据脱敏、AI 证据校验四类必须有专门用例。
+- 路由快照基线测试（`ZRE_ROUTE_SNAPSHOT`）照用；改路由必跑。
+
+### 6.5 注释、文案与语言
+
+- 文档注释与关键设计注释用中文，写清"为什么"（基座的现有风格）；用户可见字符串中文；代码、标识符、英文漏洞标题保持原文。
+- 文档只写当前实现；删掉的能力不留描述。
+
+## 7. 整体移植与源码审阅结论
+
+### 7.1 整体移植要做的机械替换
+
+| 项 | 规模 | 做法 |
+| --- | --- | --- |
+| module 路径 `github.com/c1ayooo/4zreark` | 1066 处、492 个 Go 文件 | 全量替换后 `gofmt -l .` 必须为空 |
+| 环境变量前缀 `ZRE_` | 约 130 个变量名；高频：`ZRE_PG_PASSWORD`(70)、`ZRE_SECRET_KEY`(38)、`ZRE_JWT_SECRET`(16)、`ZRE_CHROME`(11) | Go、TS、YAML、Shell、文档、Dockerfile 一起替换 |
+| 品牌字符串 | `frontend/index.html` 标题与描述、页脚 `4zreark · c1ayoo`、`WWW-Authenticate: Bearer realm="4zreark-mcp"`、UA `4zreark-collect/1.0`、镜像 `ghcr.io/c1ayooo/4zreark`、API Key 前缀 `zr_` | **产品名不变，全部保留** |
+
+已定（2026-12-23）：module 路径保留 `github.com/c1ayooo/4zreark`、环境变量前缀保留 `ZRE_`，**不做**机械替换；开发仓位于工作区 `4zreark/` 子目录。
+验收：`go build` / `go vet` / `go test ./... -count=1` 全绿；路由快照零差异；`tsc --noEmit`、`npm run lint`、`npm run build` 通过。
+
+### 7.2 移植时不要顺手改的
+
+- `docs/backend/guide/pending-fixes.md` 里的已知缺陷（巨型函数、`repo` / `api` 测试覆盖不足、被吞掉的错误）。
+- 两套主键并存、`models/` 里遗留的 `bson` tag、`setupRouter` 的结构。
+- 配置键名、表名、路由路径、环境变量语义。
+
+### 7.3 源码审阅结论（动手前自行复核）
+
+1. **三套情报表不互通。** 基座的 `vuln_intel`、4zrecon 的 `vuln_cves` / `vuln_cpe_products`、扫描用的 `vulnerabilities` 各自独立。统一情报实体落在扩展后的 `vuln_intel`，其余只当采集器或关联表（§4.5）。
+2. **KEV 两边都采。** 4zrecon 把它写成 CVE 行上的 `kev` 标记，基座把 KEV 当一个情报源写行。统一成情报实体上的标记。
+3. **中文严重度。** `vulnmonitor` 输出 `低危 / 中危 / 高危 / 严重`，入库前必须映射（§4.6）。
+4. **两个容易误读的文件。** `service/auto_verify_service.go` 是站点存活探测，`service/replay_service.go` 是历史结果回灌，都不是 PoC 验证或 HTTP 重放。
+5. **`pocs.origin` 约束与代码不一致。** CHECK 只允许 `manual / intel / import`，但 `service/sentinel_finding.go` 写入 `sentinel`。
+6. **AI 研判默认关。** `vuln_intel_analysis` 的写入在 `service/intel_report_service.go`，受 `intel.analysis.enabled`（默认 false）与触发范围 `intel.analysis.scope`（默认 manual）控制；开关不开时手动触发会返回明确的中文错误。
+7. **钉钉与飞书加签算法不同。** 钉钉：key 是密钥，消息是 `timestamp\n密钥`；飞书：key 是 `timestamp\n密钥`，消息体为空。两家官方算法本就如此，不要"统一"。
+8. **通知不是订阅。** 基座的通知是全球广播 ＋ 每用户已读状态；订阅规则、个人渠道、投递去重是另一套（`service/sub_service.go`、`service/notify/delivery.go`），不要混进全局通知。
+9. **基座的 `/notify` 与 `/vuln-intel` 目前只对管理员和操作员开放。** 关注清单、订阅规则、个人渠道属于个人数据，权限要拆：个人 Tab 对所有角色开放（🔶）。
+10. **部分文档已过期。** `getting-started.md`、`development.md`、`configuration.md`、`scanners.md`、`introduction.md` 还在讲 MongoDB / Redis 时代；以 `README.md`、`architecture.md`、`queue.md`、`database.md` 为准。
+11. **前端缺两个库。** 基座前端没有代码高亮和 Markdown 渲染依赖；情报详情的代码查看器与报告渲染需要新增（UI-DESIGN §11）。
+12. **GitHub token 的环境变量顺序。** 4zrecon 按 `GHP_TOKEN` > `GH_TOKEN` > `GITHUB_TOKEN` 读取，与基座的 `ZRE_GITHUB_TOKEN`、token 池不是同一套；适配包里统一取值，启动日志只打印"已配置 / 未配置"。
+
+## 8. 命令
+
+```sh
+# 后端
+gofmt -l .                               # 必须为空
+go build ./... && go vet ./...
+go test ./... -count=1                   # 需要数据库的用例：先设置 ZRE_PG_PASSWORD
+go build -trimpath -ldflags="-s -w" -o 4zreark .
+
+# 数据库
+PGURL='postgres://zre:pass@127.0.0.1:25433/zreark?sslmode=disable' bash docs/sql/apply_all.sh
+
+# 路由快照（改路由必跑）
+CONFIG_PATH=config/config.yaml ZRE_ROUTE_SNAPSHOT=/tmp/routes.tsv go test ./router -run TestRouteSnapshot -v
+
+# 前端
+cd frontend
+npm ci
+npx tsc --noEmit
+npm run lint
+npm run build
+
+# 本地起全栈
+docker compose up -d postgres            # 再执行上面的 apply_all.sh
+docker compose up -d --build app
+```
+
+## 9. 交付纪律
+
+- 每个改动自测四件事：`gofmt -l .` 为空；`go build` / `go vet` / `go test` 全绿；`tsc --noEmit` 与 `npm run lint`
+  零错误；动了路由就跑路由快照。
+- 动了 UI，先改 `docs/UI-DESIGN.md` 的对应条目；动了 §4.6 的口径，先改本文。
+- 新增 River 队列或调度器，必须纳入并发预算与优雅停机链。
+- 新增外部依赖要在说明里写理由；新增出站域名要进出站白名单并补 SSRF 测试。
+- 没有判定标准的"待办"不写进代码注释，写成 issue。
+- 不提交密钥、`data/`、含授权目标信息的本地文档。
+
+## 10. 已定决策（2026-12-23，用户授权按最优设计定案）
+
+1. **基座与路径**：整体移植自 `c1ayooo/4zreark`；开发仓在工作区 `4zreark/` 子目录；module 路径
+   `github.com/c1ayooo/4zreark` 与 `ZRE_` 环境变量前缀不变。
+2. **口径**：§4.6 全部定案（T0–T4 晋级、S ≥90 / A 80–89 / B 70–79 / C <70、投毒风险阈值 40%、
+   紧迫度公式、高危待捕＝critical/high 且 T<T2）。
+3. **数据模型**：§4.5 定案——统一实体落 `vuln_intel` 扩展列；`notify_configs` 加 `user_id`（空＝系统级）；
+   新表一律 `bigserial`。
+4. **权限**：`/intel`、`/watch` 个人页面登录即可用（所有角色）；管理动作沿用现有权限码。
+5. **前端依赖**：v1 不新增运行时依赖——代码高亮由 CodeViewer 自绘（UI-DESIGN §2.5 主题），
+   AI 报告 Markdown 走 `MarkdownLite` 模式（禁原始 HTML）；不够用再评估 shiki / react-markdown。
+6. **许可**：AGPL-3.0；NOTICE 注明 4zrecon（AGPL-3.0）与 c1ayooo/4zreark 的移植来源。
+7. **导航**：页头域 Tab（总览/信息收集/漏洞/系统）＋ 浮动圆角侧栏（四周 8px、圆角 16px，按域显示分组、
+   分组可折叠），统一首页三视角（2026-12-24 修订；UI-DESIGN §3、§6.1；域模型唯一事实源
+   `frontend/src/components/layout/nav.ts`）。
+8. **原型未覆盖页面**：推送渠道、通知中心、登录/设置按 UI-DESIGN §6.4.3 / §6.5 建议实现；
+   全局搜索 v1 做跳转占位（回车跳 `/intel?q=`）。
+
+## 11. 参考文档
+
+- 本仓：[docs/UI-DESIGN.md](docs/UI-DESIGN.md)（§12 是原型图 P01–P08 的索引）。
+- 4zrecon：`AGENTS.md`（内核的硬规则）、`docs/bindings.md`（绑定契约）。
+- 基座：`docs/backend/guide/` 下的 `architecture.md`、`queue.md`、`database.md`、`nodes.md`。

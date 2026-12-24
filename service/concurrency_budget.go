@@ -7,7 +7,7 @@ import (
 )
 
 // ConcurrencyBudget 汇总所有队列/执行器的并发上限，并与 pgxpool 连接预算对齐。
-// 超出时按「先降 Gate，再降通用队列，最后降探测」夹紧；扫描队列不动。
+// 超出时按「先降 Gate，再降情报队列，再降通用队列，最后降探测」夹紧；扫描队列不动。
 type ConcurrencyBudget struct {
 	Scan      int
 	Gate      int
@@ -17,9 +17,14 @@ type ConcurrencyBudget struct {
 	Repro     int
 	TaskQueue int
 	Probe     int
-	Total     int
-	MaxConns  int
-	Warnings  []string
+	// Intel 是情报模块五个 River 队列（归并 / 研判 / 审计 / 关注匹配 / 投递）的
+	// 并发合计；Publish 是模板仓发布队列（单 worker 串行）。两者优先级都低于 scan
+	//（契约 intel-module §C.11），压减顺序排在 Gate 之后、通用队列之前。
+	Intel    int
+	Publish  int
+	Total    int
+	MaxConns int
+	Warnings []string
 }
 
 func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
@@ -56,23 +61,27 @@ func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
 	}
 	// 全局口径：同域最多 2 并发（可慢不可挂）。
 	b.Probe = 2
+	b.Intel = DefaultIntelQueueWorkers().Total()
+	b.Publish = 1
 	b.MaxConns = cfg.Postgres.MaxConns
 	if b.MaxConns <= 0 {
 		b.MaxConns = 50
 	}
 
-	b.Total = b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe
+	b.Total = b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe + b.Intel + b.Publish
 	if b.Total <= b.MaxConns {
 		return b
 	}
 
 	original := b.Total
 	b.Warnings = append(b.Warnings, fmt.Sprintf(
-		"并发预算 %d 超过 pgxpool.max_conns=%d，开始按 Gate→通用队列→探测 夹紧", b.Total, b.MaxConns))
+		"并发预算 %d 超过 pgxpool.max_conns=%d，开始按 Gate→情报队列→通用队列→探测 夹紧", b.Total, b.MaxConns))
 	for b.Total > b.MaxConns {
 		switch {
 		case b.Gate > 1:
 			b.Gate--
+		case b.Intel > intelBudgetFloor:
+			b.Intel--
 		case b.TaskQueue > 1:
 			b.TaskQueue--
 		case b.Probe > 1:
@@ -86,7 +95,35 @@ func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
 		b.Total--
 	}
 	b.Warnings = append(b.Warnings, fmt.Sprintf(
-		"并发预算已从 %d 夹紧到 %d（gate=%d task=%d probe=%d）",
-		original, b.Total, b.Gate, b.TaskQueue, b.Probe))
+		"并发预算已从 %d 夹紧到 %d（gate=%d intel=%d task=%d probe=%d）",
+		original, b.Total, b.Gate, b.Intel, b.TaskQueue, b.Probe))
 	return b
+}
+
+// intelBudgetFloor 是情报队列被夹紧后的下限：五个队列各留 1 个 worker（River
+// 不接受 MaxWorkers=0），保证新情报仍能归并成实体、命中仍能被算出来——
+// 慢一点可以，停了不行。
+const intelBudgetFloor = 5
+
+// IntelWorkers 把情报队列的预算摊回五个队列。预算被夹紧时先压投递与审计
+// （结果可延后），再压研判与归并，关注匹配最后降到 1。
+func (b ConcurrencyBudget) IntelWorkers() IntelQueueWorkers {
+	w := DefaultIntelQueueWorkers()
+	for w.Total() > b.Intel {
+		switch {
+		case w.Deliver > 1:
+			w.Deliver--
+		case w.Audit > 1:
+			w.Audit--
+		case w.Report > 1:
+			w.Report--
+		case w.Ingest > 1:
+			w.Ingest--
+		case w.Watch > 1:
+			w.Watch--
+		default:
+			return w
+		}
+	}
+	return w
 }

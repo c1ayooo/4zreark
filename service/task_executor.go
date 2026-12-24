@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -1075,34 +1074,9 @@ func buildCollectionConfig(task *models.Task, engineAPI bool, engineSources []st
 	return config
 }
 
-// resolveJSAuditTemplatesDir 按优先级找 JS 密钥规则目录：
-// 1) 用户自定义 custom-templates/keys；2) nuclei 官方 templates/file/keys；3) templates/keys。
-// 官方模板随 nuclei 更新，优先回退到它，避免把 156 条规则复制进 custom 目录。
-func resolveJSAuditTemplatesDir(rt *NucleiRuntimeService) string {
-	if rt == nil {
-		return ""
-	}
-	candidates := []string{
-		filepath.Join(rt.CustomTemplatesDir(), "keys"),
-		filepath.Join(rt.TemplatesDir(), "file", "keys"),
-		filepath.Join(rt.TemplatesDir(), "keys"),
-	}
-	for _, dir := range candidates {
-		if strings.TrimSpace(dir) == "" {
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() && (strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml")) {
-				return dir
-			}
-		}
-	}
-	return ""
-}
+// resolveJSAuditTemplatesDir 已随 nuclei 运行时删除：JS 审计依赖的 file 协议
+// keys 模板在进程内 neutron 引擎中不受支持，模块停止装配（见 executeStreamingPipeline
+// 的 JsAudit 分支），引擎具备 file 能力后按 keys 目录恢复接线。
 
 // executeStreamingPipeline 使用 StreamingPipeline 执行任务
 // applyScanTypes 用任务配置里的模块列表覆盖流水线模块开关。
@@ -1267,23 +1241,12 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 		e.updateProgressWithDetails(task, report)
 	}
 
-	// JS 产物审计用的密钥规则目录。worker 的工作目录与后端不同，
-	// 相对路径在这里不成立，必须用运行时算出的绝对路径。
+	// JS 产物审计依赖 nuclei file 协议模板（keys 规则目录）；进程内 neutron
+	// 引擎不支持 file 协议，该模块整体停用，不再传递模板目录参数。
 	if config.JsAudit {
-		if rt := GetNucleiRuntimeService(); rt != nil {
-			if keysDir := resolveJSAuditTemplatesDir(rt); keysDir != "" {
-				config.NucleiCustomTemplatesDir = keysDir
-				log.Printf("[TaskExecutor] JS 审计使用 keys 规则目录: %s", keysDir)
-			} else {
-				log.Printf("[TaskExecutor] JS 审计已开启但未找到 keys 规则目录（custom-templates/keys 或 templates/file/keys）")
-				e.logAction(task, "JSAudit", "warn", "JS 审计已开启但未找到 keys 规则目录，已跳过该模块")
-				config.JsAudit = false
-			}
-		} else {
-			log.Printf("[TaskExecutor] JS 审计已开启但 nuclei 运行时不可用")
-			e.logAction(task, "JSAudit", "warn", "JS 审计已开启但 nuclei 运行时不可用，已跳过该模块")
-			config.JsAudit = false
-		}
+		log.Printf("[TaskExecutor] JS 审计已停用：进程内引擎不支持其依赖的 file 协议模板")
+		e.logAction(task, "JSAudit", "warn", "JS 审计已停用：进程内引擎不支持其依赖的 file 协议模板")
+		config.JsAudit = false
 	}
 
 	// 字典自学习热词随任务下发（worker 无库，只能消费 config）。

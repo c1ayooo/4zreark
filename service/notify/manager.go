@@ -209,6 +209,7 @@ func (m *NotifyManager) loadConfigs() {
 		c.Name = rec.Name
 		c.Type = NotifyType(rec.Type)
 		c.Enabled = rec.Enabled
+		c.UserID = rec.UserID // 空 = 系统级；非空 = 个人渠道（契约 §C.10）
 		// 审计 M13：双读——enc:v1: 前缀解密，存量明文原样返回（迁移共存期）。
 		for _, f := range []struct {
 			get func() string
@@ -308,6 +309,7 @@ func (m *NotifyManager) persistConfig(c NotifyConfig) {
 		Name:    c.Name,
 		Type:    string(c.Type),
 		Enabled: c.Enabled,
+		UserID:  c.UserID, // 空 = 系统级（契约 §C.10 user 隔离）
 		Config:  raw,
 	}); err != nil {
 		log.Printf("[Notify] 配置 %s/%s 持久化失败: %v", c.Name, c.Type, err)
@@ -321,7 +323,7 @@ func (m *NotifyManager) deleteConfigRecord(name string, t NotifyType) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := r.Notify().DeleteConfig(ctx, name, string(t)); err != nil {
+	if err := r.Notify().DeleteConfig(ctx, name, string(t), ""); err != nil {
 		log.Printf("[Notify] 配置 %s/%s 删除失败: %v", name, t, err)
 	}
 }
@@ -415,6 +417,100 @@ func (m *NotifyManager) EnableConfig(name string, t NotifyType, enabled bool) {
 		}
 	}
 	m.mu.Unlock()
+}
+
+// --- user 域变体（契约 §C.10）：身份是 (name, type, user_id) 三元组， -------
+// --- 个人渠道与系统级渠道互不可见；系统级路径走上面的既有函数（行为不变）。---
+
+// AddConfigScoped 添加/更新一个指定归属的渠道配置（userID 空 = 系统级）。
+// 同名同类型但归属不同的渠道互不覆盖（migration_notify_user_scope.sql 唯一键语义）。
+func (m *NotifyManager) AddConfigScoped(config NotifyConfig, userID string) {
+	config.UserID = userID
+	m.mu.Lock()
+	for i, c := range m.configs {
+		if c.Name == config.Name && c.Type == config.Type && c.UserID == userID {
+			config = mergeMaskedSecrets(config, c)
+			m.configs[i] = config
+			m.rebuildNotifiers()
+			m.mu.Unlock()
+			m.persistConfig(config)
+			return
+		}
+	}
+	m.configs = append(m.configs, config)
+	m.rebuildNotifiers()
+	m.mu.Unlock()
+	m.persistConfig(config)
+}
+
+// RemoveConfigScoped 删除指定归属的渠道；不存在只记日志。
+func (m *NotifyManager) RemoveConfigScoped(name string, t NotifyType, userID string) {
+	m.mu.Lock()
+	for i, c := range m.configs {
+		if c.Name == name && c.Type == t && c.UserID == userID {
+			m.configs = append(m.configs[:i], m.configs[i+1:]...)
+			m.rebuildNotifiers()
+			m.mu.Unlock()
+			m.deleteConfigScoped(name, t, userID)
+			return
+		}
+	}
+	m.mu.Unlock()
+}
+
+// EnableConfigScoped 启停指定归属的渠道。
+func (m *NotifyManager) EnableConfigScoped(name string, t NotifyType, userID string, enabled bool) {
+	m.mu.Lock()
+	for i, c := range m.configs {
+		if c.Name == name && c.Type == t && c.UserID == userID {
+			m.configs[i].Enabled = enabled
+			updated := m.configs[i]
+			m.rebuildNotifiers()
+			m.mu.Unlock()
+			m.persistConfig(updated)
+			return
+		}
+	}
+	m.mu.Unlock()
+}
+
+// GetConfigsForUser 返回（系统级 + 指定用户）视角的全部配置（未掩码，内部使用；
+// 给前端的出口是 UserConfigs，密钥已掩码）。
+func (m *NotifyManager) GetConfigsForUser(userID string) []NotifyConfig {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]NotifyConfig, 0, len(m.configs))
+	for _, c := range m.configs {
+		if c.UserID == "" || c.UserID == userID {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// MergeConfigSecretsScoped 与 MergeConfigSecrets 同义，但按（name, type, user）三元组匹配。
+func (m *NotifyManager) MergeConfigSecretsScoped(config NotifyConfig, userID string) NotifyConfig {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, c := range m.configs {
+		if c.Name == config.Name && c.Type == config.Type && c.UserID == userID {
+			return mergeMaskedSecrets(config, c)
+		}
+	}
+	return config
+}
+
+// deleteConfigScoped 删除指定归属的持久化渠道记录。
+func (m *NotifyManager) deleteConfigScoped(name string, t NotifyType, userID string) {
+	r := repo.Default()
+	if r == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := r.Notify().DeleteConfig(ctx, name, string(t), userID); err != nil {
+		log.Printf("[Notify] 配置 %s/%s 删除失败: %v", name, t, err)
+	}
 }
 
 // rebuildNotifiers 重建渠道分发表

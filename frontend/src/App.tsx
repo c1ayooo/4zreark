@@ -15,7 +15,9 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 // 路由级分包：每个页面独立 chunk，首屏只加载登录/布局与当前路由。
 const LoginPage = lazy(() => import('@/pages/auth/LoginPage'))
 const SetupPage = lazy(() => import('@/pages/auth/SetupPage'))
-const DashboardPage = lazy(() => import('@/pages/dashboard/DashboardPage'))
+// 统一首页（UI-DESIGN §6.1，2026-12-24 合并）：漏洞/资产/代码审计三视角 ＋ 需要处理条；
+// 旧 /dashboard、/asset-overview、/sentinel 重定向到对应视角（下方路由表）。
+const HomePage = lazy(() => import('@/pages/home/HomePage'))
 const TasksPage = lazy(() => import('@/pages/tasks/TasksPage'))
 const TaskDetailPage = lazy(() => import('@/pages/tasks/TaskDetailPage'))
 const TaskCreatePage = lazy(() => import('@/pages/tasks/TaskCreatePage'))
@@ -30,7 +32,6 @@ const PluginsPage = lazy(() => import('@/pages/plugins/PluginsPage'))
 const UsersPage = lazy(() => import('@/pages/users/UsersPage'))
 const SettingsPage = lazy(() => import('@/pages/settings/SettingsPage'))
 const NotifyPage = lazy(() => import('@/pages/notify/NotifyPage'))
-const SentinelOverviewPage = lazy(() => import('@/pages/sentinel/OverviewPage'))
 const SentinelHighRiskFindingsPage = lazy(() => import('@/pages/sentinel/HighRiskFindingsPage'))
 const SentinelReposPage = lazy(() => import('@/pages/sentinel/ReposPage'))
 const SentinelCommitsPage = lazy(() => import('@/pages/sentinel/CommitsPage'))
@@ -44,11 +45,14 @@ const TopologyPage = lazy(() => import('@/pages/topology/TopologyPage'))
 const ProjectsPage = lazy(() => import('@/pages/projects/ProjectsPage'))
 const ProjectDetailPage = lazy(() => import('@/pages/projects/ProjectDetailPage'))
 const AssetsPage = lazy(() => import('@/pages/assets/AssetsPage'))
-const AssetOverviewPage = lazy(() => import('@/pages/assets/AssetOverviewPage'))
 const FingerprintScorePage = lazy(() => import('@/pages/assets/FingerprintScorePage'))
 const SeedsPage = lazy(() => import('@/pages/seeds/SeedsPage'))
 const AssetDetailPage = lazy(() => import('@/pages/assets/AssetDetailPage'))
 const IntelPage = lazy(() => import('@/pages/intel/IntelPage'))
+// 首页「漏洞」视角由 HomePage 直接懒加载（pages/intel/OverviewPage），不再单独占路由
+const IntelListPage = lazy(() => import('@/pages/intel/IntelListPage'))
+const IntelDetailPage = lazy(() => import('@/pages/intel/IntelDetailPage'))
+const WatchPage = lazy(() => import('@/pages/watch/WatchPage'))
 const EventsPage = lazy(() => import('@/pages/events/EventsPage'))
 const RelationsPage = lazy(() => import('@/pages/relations/RelationsPage'))
 const RunsPage = lazy(() => import('@/pages/runs/RunsPage'))
@@ -148,18 +152,20 @@ function App() {
                 </ProtectedRoute>
               }
             >
-              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              {/* 统一首页（UI-DESIGN §6.1）：漏洞/资产/代码审计三视角 ＋ 需要处理条 */}
+              <Route path="/" element={<HomePage />} />
+              {/* 旧仪表盘地址保留跳转，通知 / MCP / 收藏里的深链不断 */}
+              <Route path="/dashboard" element={<Navigate to="/?view=assets" replace />} />
+              <Route path="/asset-overview" element={<Navigate to="/?view=assets" replace />} />
             {/* CommitSentinel 工作台：数据来自 /api/sentinel/*，必须登录（JWT） */}
             <Route path="/sentinel/chat" element={<SentinelChatPage embedded />} />
             <Route path="/sentinel/skills" element={<SentinelSkillsPage />} />
             <Route path="/sentinel/audit/tasks" element={<SentinelAnalysisTasksPage />} />
             <Route path="/sentinel/audit/results" element={<SentinelAnalysisResultsPage />} />
             <Route path="/sentinel/audit/artifacts" element={<SentinelAnalysisArtifactsPage />} />
-            <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/topology" element={<TopologyPage />} />
             <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/:id" element={<ProjectDetailPage />} />
-            <Route path="/asset-overview" element={<AssetOverviewPage />} />
             <Route path="/assets" element={<AssetsPage />} />
             <Route path="/seeds" element={<SeedsPage />} />
             <Route path="/assets/:id" element={<AssetDetailPage />} />
@@ -182,12 +188,17 @@ function App() {
             <Route path="/cruise" element={<CruisePage />} />
             <Route path="/vulnerabilities" element={<VulnerabilitiesPage />} />
             <Route path="/vuln-intel" element={<IntelPage />} />
+            {/* 洞脉情报（所有角色登录即可用，§10 已定决策 4） */}
+            <Route path="/intel" element={<IntelListPage />} />
+            <Route path="/intel/:vpId" element={<IntelDetailPage />} />
+            <Route path="/watch" element={<WatchPage />} />
             <Route path="/vulnerabilities/:id" element={<VulnerabilityDetailPage />} />
             <Route path="/pocs" element={<POCsPage />} />
             <Route path="/tools" element={<ToolkitPage />} />
             <Route path="/github-leaks" element={<GitHubLeakMonitorPage />} />
             <Route path="/takeover" element={<TakeoverPage />} />
-                        <Route path="/sentinel" element={<SentinelOverviewPage />} />
+                        {/* 哨兵总览并入统一首页「代码审计」视角；/sentinel/* 子路由不受影响 */}
+            <Route path="/sentinel" element={<Navigate to="/?view=sentinel" replace />} />
             <Route path="/sentinel/high-risk" element={<SentinelHighRiskFindingsPage />} />
             <Route path="/sentinel/repos" element={<SentinelReposPage />} />
             <Route path="/sentinel/commits" element={<SentinelCommitsPage />} />

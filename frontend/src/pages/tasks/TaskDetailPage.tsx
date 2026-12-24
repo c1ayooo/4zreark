@@ -226,7 +226,6 @@ export default function TaskDetailPage() {
     retryMutation.isPending || deleteMutation.isPending || rescanMutation.isPending
 
   const task = data?.data
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const results: any[] = currentTab === 'port' 
     ? (portResultsData?.data?.list || [])
     : (resultsData?.data?.list || [])

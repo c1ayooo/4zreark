@@ -47,6 +47,13 @@ var requiredTables = []string{
 	// 信息收集计划与 AI 数据面（migration_collection_*.sql）
 	"collection_plans", "collection_stages",
 	"raw_snapshots", "ai_gate_verdicts", "ai_items", "diff_jobs",
+	// 漏洞情报统一实体域（migration_intel_*.sql）
+	"vuln_intel_aliases", "vuln_intel_pocs", "vuln_intel_poc_snapshots",
+	"vuln_intel_http_pairs", "vuln_intel_poc_audits", "vuln_intel_exposure_queries",
+	// 关注 / 订阅 / 投递域（migration_watch_*.sql / migration_user_watch.sql /
+	// migration_sub_rules.sql / migration_notify_deliveries.sql）
+	"watch_product_groups", "watch_product_words", "user_watch_settings",
+	"user_watch_groups", "watch_hits", "sub_rules", "notify_deliveries",
 }
 
 var defaultRepo *Repo
@@ -104,6 +111,10 @@ func Open(ctx context.Context, cfg *config.PostgresConfig) (*Repo, error) {
 	defaultRepo = r
 	return r, nil
 }
+
+// SetDefaultForTest 仅供测试置换默认仓储（如验证「数据层未就绪」分支），
+// 测试结束必须还原。生产代码禁止调用——依赖注入仍是首选。
+func SetDefaultForTest(r *Repo) { defaultRepo = r }
 
 // Default 返回进程内默认仓储，供未做依赖注入的调用方使用。
 func Default() *Repo { return defaultRepo }

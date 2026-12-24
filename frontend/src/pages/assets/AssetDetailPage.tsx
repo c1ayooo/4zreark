@@ -594,7 +594,7 @@ export default function AssetDetailPage() {
               alt=""
               className="size-11 shrink-0 rounded-xl border bg-white object-contain p-1"
               onError={(e) => {
-                ;(e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
+                (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'
               }}
             />
           ) : (

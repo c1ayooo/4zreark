@@ -37,6 +37,10 @@ const (
 // JSAuditModule 把爬虫发现的 JS 产物落盘，再用 nuclei 的 file 模板
 // （keys 目录：AK/SK、token 泄露规则）做内容审计。
 // 这一层补的是纯 URL 扫描的盲区：密钥写在 JS 里，不需要发请求就能看。
+//
+// 注意：进程内 neutron 引擎（pocengine）不支持 file 协议模板，任务执行器已
+// 停止装配本模块（streaming_pipeline 只在注入 keys 目录时创建它，而 keys
+// 目录不再注入）。模块本体保留，等引擎具备 file 能力后恢复接线。
 type JSAuditModule struct {
 	BaseModule
 	scanner      *vulnscan.NucleiCLIScanner
@@ -88,13 +92,6 @@ func (m *JSAuditModule) SetScope(s *scope.Scope) { m.scope = s }
 
 // SetTemplatesDir 覆盖模板目录（默认由流水线在装配时注入）。
 func (m *JSAuditModule) SetTemplatesDir(dir string) { m.templatesDir = dir }
-
-// SetNucleiBinary 覆盖 nuclei 二进制路径。
-func (m *JSAuditModule) SetNucleiBinary(path string) {
-	if m.scanner != nil {
-		m.scanner.SetNucleiBinary(path)
-	}
-}
 
 func (m *JSAuditModule) allowsURL(raw string) bool {
 	return m.scope == nil || m.scope.AllowsURL(raw)

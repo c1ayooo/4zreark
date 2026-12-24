@@ -140,7 +140,9 @@ func TestIntelUpsertIdempotent(t *testing.T) {
 	}
 }
 
-// TestIntelSeverityMatchesSchema 校验写入的 severity 全部落在 CHECK 约束允许的集合内。
+// TestIntelSeverityMatchesSchema 校验库里的 severity 全部落在既定口径内
+// （AGENTS §4.6：critical / high / medium / low / unknown；基座时代的 'info' 由
+// migration_intel_entity.sql 回填成 'unknown'，之后再出现就是回归）。
 func TestIntelSeverityMatchesSchema(t *testing.T) {
 	r := openTestRepo(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -148,7 +150,7 @@ func TestIntelSeverityMatchesSchema(t *testing.T) {
 
 	rows, err := r.Pool().Query(ctx, `
 		SELECT DISTINCT severity FROM vuln_intel
-		WHERE severity NOT IN ('critical','high','medium','low','info')`)
+		WHERE severity NOT IN ('critical','high','medium','low','unknown')`)
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
@@ -163,7 +165,7 @@ func TestIntelSeverityMatchesSchema(t *testing.T) {
 		bad = append(bad, s)
 	}
 	if len(bad) > 0 {
-		t.Errorf("vuln_intel 里存在非法 severity: %v（必须是 critical/high/medium/low/info）", bad)
+		t.Errorf("vuln_intel 里存在非法 severity: %v（必须是 critical/high/medium/low/unknown）", bad)
 	}
 }
 

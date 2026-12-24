@@ -21,6 +21,7 @@ import (
 
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/llm"
+	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
 )
 
@@ -185,7 +186,48 @@ func PublishArtifact(ctx context.Context, id int64) (string, error) {
 		}
 		return "", err
 	}
+	// 接入情报载体管道（AGENTS §3.3「采集来的 PoC 进情报」）：产物挂到情报实体的
+	// 载体索引上，带 verified 机器证据晋级成熟度，并排进模板仓发布队列（是否真的
+	// 推送由 poc_publish.enabled 决定，硬规则 4）。接入失败不影响 PoC 库发布结果，
+	// 异步跑：不占这个请求的预算，也不用请求的 ctx（响应回去就取消了）。
+	adoptSentinelArtifactAsync(id, a, p)
 	return p.TemplateID, nil
+}
+
+// adoptSentinelArtifactAsync 在后台把已发布进 PoC 库的哨兵产物接入情报载体管道。
+func adoptSentinelArtifactAsync(artifactID int64, a *repo.CommitArtifact, p *models.POC) {
+	if a == nil || p == nil {
+		return
+	}
+	title, severity, repoName := a.Title, string(p.Severity), ""
+	GoSafe("sentinel-artifact-adopt", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		store := repo.Default().Sentinel()
+		if f, err := store.GetFinding(ctx, a.FindingID); err == nil && f != nil {
+			if f.Title != "" {
+				title = f.Title
+			}
+			if f.Severity != "" {
+				severity = f.Severity
+			}
+			if c, err := store.GetCommit(ctx, f.CommitID); err == nil && c != nil {
+				repoName = c.RepoFullName
+			}
+		}
+		res, err := AdoptSentinelArtifact(ctx, SentinelArtifactInput{
+			ArtifactID: artifactID, FindingID: a.FindingID,
+			TemplateID: p.TemplateID, Content: p.Content,
+			Title: title, Severity: severity, CVEs: p.CVEID, Repo: repoName,
+			VerifiedAt: time.Now(),
+		})
+		if err != nil {
+			log.Printf("[Sentinel] 产物接入情报载体管道失败 artifact=%d: %v", artifactID, err)
+			return
+		}
+		log.Printf("[Sentinel] 产物已接入情报载体: artifact=%d poc=%d vp=%s maturity=%s audit=%s publish_queued=%v",
+			artifactID, res.PocID, res.VPID, res.Maturity, res.AuditState, res.PublishQueued)
+	})
 }
 
 const nucleiGenSystemPrompt = `你是漏洞复现工程师，任务是把「安全修复 diff」转化为一个可用于验证的 nuclei POC 模板。

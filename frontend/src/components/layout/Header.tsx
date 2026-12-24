@@ -1,48 +1,63 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Badge, Button, Dropdown, Input, Popover } from 'antd'
+import { Badge, Button, Dropdown, Popover } from 'antd'
 import type { MenuProps } from 'antd'
 import { useAuthStore } from '@/store/auth'
-import { useAppStore } from '@/store/app'
 import { notifyApi, type InAppNotification } from '@/api/notify'
 import { cn, formatDate } from '@/lib/utils'
-import { Bell, CheckCheck, Sun, Moon, User, LogOut, Settings, Search, Menu, ChevronRight } from 'lucide-react'
+import { Bell, CheckCheck, User, LogOut, Settings, Search, Menu, ChevronRight } from 'lucide-react'
 import { SystemUpdateButton } from '@/components/system/SystemUpdateDialog'
-import { navCurrentLabel } from '@/components/layout/Sidebar'
 import { notificationLink } from '@/lib/notifyLink'
+import { NAV_DOMAINS, domainForPath, domainHasContent } from './nav'
+
+// 页头域 Tab（docs/UI-DESIGN.md §3，2026-12-24 修订）：四个域级入口，点击跳域
+// 落地页，侧栏分组随之切换；当前角色下无可见内容的域自动隐藏（如非管理员的「系统」）。
+// 「总览」只在根路径时激活。
 
 const levelDot: Record<string, string> = {
   critical: 'bg-destructive',
-  warning: 'bg-amber-500',
+  warning: 'bg-warn-icon',
   info: 'bg-primary',
 }
 
 export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const { user, logout } = useAuthStore()
-  const { theme, setTheme } = useAppStore()
+  const role = user?.role ?? 'viewer'
   const queryClient = useQueryClient()
   const [notifyOpen, setNotifyOpen] = useState(false)
-  const location = useLocation()
-  const breadcrumb = navCurrentLabel(location.pathname)
   const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
 
+  // 全局搜索（§3 顶栏 / §4）：v1 命令面板未建，回车跳漏洞情报列表带 q。
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault()
-    const q = query.trim().replace(/"/g, '')
+    const q = query.trim()
     if (!q) return
-    // 资产页的 q 是 DSL（字段值必须带引号），全局搜索按全文检索 text="..." 拼。
-    navigate(`/assets?q=${encodeURIComponent(`text="${q}"`)}`)
+    navigate(`/intel?q=${encodeURIComponent(q)}`)
   }
+
+  // ⌘K / Ctrl+K 聚焦搜索（§10）；Esc 失焦。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        searchRef.current?.focus()
+        searchRef.current?.select()
+      }
+      if (e.key === 'Escape' && document.activeElement === searchRef.current) {
+        searchRef.current?.blur()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const handleLogout = () => {
     logout()
     navigate('/login')
-  }
-
-  const toggleTheme = () => {
-    setTheme(theme === 'light' ? 'dark' : 'light')
   }
 
   const unread = useQuery({
@@ -94,8 +109,9 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
   ]
 
   return (
-    <header className="flex h-16 items-center justify-between border-b bg-card px-4 md:px-6">
-      <div className="flex min-w-0 flex-1 items-center gap-3 md:gap-6">
+    <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-line bg-background px-4 md:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-3 md:gap-5">
+        {/* 移动端汉堡：<1024px 侧栏收为抽屉（§3） */}
         <Button
           type="text"
           className="shrink-0 lg:hidden"
@@ -103,24 +119,45 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
           aria-label="打开导航"
           icon={<Menu className="h-5 w-5" />}
         />
-        <span className="shrink-0 text-sm font-semibold lg:hidden">4zreark</span>
 
-        {/* 面包屑：分组 / 当前页，口径与侧栏一致 */}
-        <nav className="hidden shrink-0 items-center gap-1.5 text-sm md:flex">
-          <span className="text-muted-foreground">{breadcrumb.group}</span>
-          <span className="text-muted-foreground/50">/</span>
-          <span className="font-medium">{breadcrumb.label || '工作空间'}</span>
+        {/* 页头域 Tab：<1024px 隐藏（侧栏收为抽屉，§3），抽屉导航兜底 */}
+        <nav className="hidden items-center gap-1 lg:flex" aria-label="域导航">
+          {NAV_DOMAINS.map((domain) => {
+            if (!domainHasContent(domain.id, role)) return null
+            const active = domainForPath(location.pathname) === domain.id
+            return (
+              <button
+                key={domain.id}
+                type="button"
+                onClick={() => navigate(domain.path)}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'h-7 shrink-0 whitespace-nowrap rounded-ctl px-3 text-[13px] leading-none transition-colors',
+                  active ? 'bg-s4 text-ink-1' : 'text-ink-4 hover:bg-s4/60 hover:text-ink-2'
+                )}
+              >
+                {domain.label}
+              </button>
+            )
+          })}
         </nav>
 
-        {/* 全局搜索：回车跳到资产探索，命中域名/IP/站点价值最高 */}
-        <form onSubmit={submitSearch} className="hidden w-full max-w-[380px] sm:block">
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索域名、IP 或站点…"
-            variant="filled"
-            prefix={<Search className="h-4 w-4 text-muted-foreground" />}
-          />
+        {/* 全局搜索：无外框输入 + ⌘K 键帽；回车跳 /intel?q=<关键词>（§4 v1 占位） */}
+        <form onSubmit={submitSearch} className="hidden w-full min-w-0 max-w-[420px] sm:block">
+          <div className="group flex h-8 items-center gap-2 rounded-ctl px-2 transition-colors focus-within:bg-s3 hover:bg-s3">
+            <Search className="h-4 w-4 shrink-0 text-ink-4" />
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索 CVE、组件、接口路径或漏洞标题…"
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-ink-2 outline-none placeholder:text-[#787878]"
+              aria-label="全局搜索"
+            />
+            <kbd className="hidden shrink-0 rounded-chip border border-line bg-s2 px-1.5 text-[11px] leading-4 text-ink-5 sm:block">
+              ⌘K
+            </kbd>
+          </div>
         </form>
       </div>
 
@@ -128,15 +165,7 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
         {/* 版本 / 系统更新 */}
         <SystemUpdateButton />
 
-        {/* Theme Toggle */}
-        <Button
-          type="text"
-          onClick={toggleTheme}
-          aria-label="切换主题"
-          icon={theme === 'light' ? <Moon className="h-5 w-5" /> : <Sun className="h-5 w-5" />}
-        />
-
-        {/* Notifications */}
+        {/* Notifications（通知中心弹层，未读红点） */}
         <Popover
           open={notifyOpen}
           onOpenChange={setNotifyOpen}
@@ -161,12 +190,12 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
                   </Button>
                 )}
               </div>
-              <div className="border-t" />
+              <div className="border-t border-line-soft" />
               <div className="max-h-[360px] overflow-y-auto">
                 {latest.isLoading ? (
-                  <div className="px-3 py-8 text-center text-sm text-muted-foreground">加载中…</div>
+                  <div className="px-3 py-8 text-center text-sm text-ink-4">加载中…</div>
                 ) : items.length === 0 ? (
-                  <div className="px-3 py-8 text-center text-sm text-muted-foreground">暂无通知</div>
+                  <div className="px-3 py-8 text-center text-sm text-ink-4">暂无通知</div>
                 ) : (
                   items.map((n) => {
                     const target = notificationLink(n)
@@ -174,7 +203,7 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
                       <button
                         key={n.id}
                         type="button"
-                        className="flex w-full cursor-pointer flex-col items-start gap-1 border-b px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-muted/60"
+                        className="flex w-full cursor-pointer flex-col items-start gap-1 border-b border-line-soft px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-s2"
                         onClick={() => {
                           if (!n.read) markOne.mutate(n.id)
                           setNotifyOpen(false)
@@ -191,13 +220,13 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
                           <span className={cn('min-w-0 truncate text-sm', !n.read && 'font-medium')}>
                             {n.title}
                           </span>
-                          <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                          <span className="ml-auto shrink-0 text-xs text-ink-5">
                             {formatDate(n.created_at)}
                           </span>
-                          {target && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />}
+                          {target && <ChevronRight className="size-3.5 shrink-0 text-ink-4" />}
                         </div>
                         {n.content && (
-                          <p className="line-clamp-2 w-full whitespace-pre-wrap text-xs text-muted-foreground">
+                          <p className="line-clamp-2 w-full whitespace-pre-wrap text-xs text-ink-4">
                             {n.content}
                           </p>
                         )}
@@ -206,10 +235,10 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
                   })
                 )}
               </div>
-              <div className="border-t" />
+              <div className="border-t border-line-soft" />
               <button
                 type="button"
-                className="w-full cursor-pointer py-2.5 text-center text-sm text-primary transition-colors hover:bg-muted/60"
+                className="w-full cursor-pointer py-2.5 text-center text-sm text-primary transition-colors hover:bg-s2"
                 onClick={() => {
                   setNotifyOpen(false)
                   navigate('/notify?tab=inbox')
@@ -228,8 +257,8 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
         {/* User Menu */}
         <Dropdown menu={{ items: userMenu }} trigger={['click']} placement="bottomRight">
           <Button type="text" aria-label="账户菜单" className="flex h-9 items-center gap-2 px-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-primary">
-              <User className="h-4 w-4 text-primary-foreground" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-s4">
+              <User className="h-4 w-4 text-ink-3" />
             </div>
             <span className="hidden md:inline">{user?.nickname || user?.username}</span>
           </Button>

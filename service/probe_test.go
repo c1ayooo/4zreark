@@ -143,11 +143,13 @@ func TestProbeTimeoutBounded(t *testing.T) {
 	}
 }
 
-// 桌面 UA 被 WAF 403 时，用手机 UA 回退；拿到 200 就采用手机端结果。
-func TestProbeFallsBackToMobileUA(t *testing.T) {
+// WAF 403 也是「有响应即 reachable」：任何状态码都算连通，不再换手机 UA 重试
+// （probe.go 同站一致性口径——换 UA 会破坏会话一致性，把同一站点拆成两套指纹）。
+func TestProbeWafBlockedStillReachable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ua := r.Header.Get("User-Agent")
 		if strings.Contains(ua, "iPhone") || strings.Contains(ua, "iPad") || strings.Contains(ua, "Android") {
+			t.Errorf("不应发起手机 UA 回退请求，实际收到 %q", ua)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("<html><title>mobile</title></html>"))
 			return
@@ -159,10 +161,13 @@ func TestProbeFallsBackToMobileUA(t *testing.T) {
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
 
 	res := ProbeEndpoint(context.Background(), "127.0.0.1", port, "http")
-	if !res.Reachable() || res.StatusCode != http.StatusOK {
-		t.Fatalf("手机 UA 回退未生效: %+v", res)
+	if !res.Reachable() {
+		t.Fatalf("403 有响应也应判 reachable: %+v", res)
 	}
-	if res.Detail != "mobile_ua" || !strings.Contains(res.Body, "mobile") {
-		t.Fatalf("应使用手机端响应: %+v", res)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("应保留首次（桌面 UA）响应状态，不换手机 UA: %+v", res)
+	}
+	if !strings.Contains(res.Body, "desktop blocked") {
+		t.Fatalf("应采用桌面端响应体: %+v", res)
 	}
 }

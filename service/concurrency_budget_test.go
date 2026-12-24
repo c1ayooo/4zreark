@@ -46,3 +46,46 @@ func TestConcurrencyBudgetClampsAuxQueues(t *testing.T) {
 		t.Fatal("夹紧时必须给出告警")
 	}
 }
+
+func TestConcurrencyBudgetCountsIntelQueues(t *testing.T) {
+	// 情报五队列与发布队列都在预算内：不进预算的队列等于绕过 pgxpool 上限。
+	cfg := &config.Config{}
+	cfg.Node.MaxTasks = 5
+	cfg.Postgres.MaxConns = 50
+	b := ComputeConcurrencyBudget(cfg)
+	if b.Intel != DefaultIntelQueueWorkers().Total() || b.Publish != 1 {
+		t.Fatalf("情报队列 / 发布队列应计入预算: intel=%d publish=%d", b.Intel, b.Publish)
+	}
+	sum := b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe + b.Intel + b.Publish
+	if b.Total != sum {
+		t.Fatalf("Total 应包含情报队列: total=%d sum=%d", b.Total, sum)
+	}
+}
+
+func TestConcurrencyBudgetClampsIntelAfterGate(t *testing.T) {
+	// 压减顺序：Gate → 情报队列 → 通用队列 → 探测，scan 不动（契约 §C.11）。
+	cfg := &config.Config{}
+	cfg.Node.MaxTasks = 5
+	cfg.Collection.GateWorkers = 4
+	cfg.Scanner.WorkerCount = 10
+	cfg.Postgres.MaxConns = 40
+	b := ComputeConcurrencyBudget(cfg)
+	if b.Total > b.MaxConns {
+		t.Fatalf("夹紧后仍超预算: total=%d max=%d", b.Total, b.MaxConns)
+	}
+	if b.Gate != 1 {
+		t.Fatalf("应先把 Gate 压到 1: gate=%d", b.Gate)
+	}
+	if b.Intel >= DefaultIntelQueueWorkers().Total() {
+		t.Fatalf("Gate 压完应轮到情报队列: intel=%d", b.Intel)
+	}
+	if b.TaskQueue != 10 || b.Probe != 2 {
+		t.Fatalf("情报队列压完之前不应动通用队列与探测: task=%d probe=%d", b.TaskQueue, b.Probe)
+	}
+	if b.Scan != 5 {
+		t.Fatalf("扫描队列不应被夹紧: scan=%d", b.Scan)
+	}
+	if w := b.IntelWorkers(); w.Total() > b.Intel {
+		t.Fatalf("摊回后的并发不应超过预算: %d > %d", w.Total(), b.Intel)
+	}
+}

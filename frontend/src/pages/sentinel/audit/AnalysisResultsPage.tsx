@@ -37,6 +37,9 @@ import {
   FindingGradeTag,
 } from './shared'
 
+// 引用稳定的空列表：`?? []` 每次渲染都是新数组，会让 pageFixCount 的 useMemo 依赖每次都变。
+const EMPTY_COMMITS: SentinelCommit[] = []
+
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
   { value: 'pending', label: '待判定' },
@@ -103,7 +106,7 @@ export default function AnalysisResultsPage() {
     refetchInterval: 30000,
   })
 
-  const items = commitsQuery.data?.list ?? []
+  const items = commitsQuery.data?.list ?? EMPTY_COMMITS
   const total = commitsQuery.data?.total ?? 0
 
   const detailQuery = useQuery({

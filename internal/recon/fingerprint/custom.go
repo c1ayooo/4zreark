@@ -8,8 +8,8 @@ import (
 
 // SaveCustomRule 校验并写入一条来源为 custom 的指纹规则,返回规则 id。
 //
-// 「人工确认的漏洞情报指纹」走这条路径:source='custom' 的规则不会被上游 24h
-// 同步的清理语句删除(同步只清理自己那三个来源的旧规则),但同 name+expression
+// 「人工确认的漏洞情报指纹」走这条路径:source='custom' 的规则不会被同步的
+// 清理语句删除(同步只清理自己来源的旧规则),但同 name+expression
 // 重复写入会命中同一条(按 rule_hash 去重),不会产生重复规则。
 //
 // 写入后调用方需 CacheInvalidate() 让匹配缓存失效,新规则下一轮即生效。
@@ -47,7 +47,7 @@ RETURNING id`, name, category, expression, h).Scan(&id)
 	return id, nil
 }
 
-// DeleteCustomRule 删除一条 custom 规则(只允许删自定义来源 —— 上游来源的规则
+// DeleteCustomRule 删除一条 custom 规则(只允许删自定义来源 —— 同步来源的规则
 // 由同步任务维护,手工删了下一轮同步还会回来)。
 func (s *Store) DeleteCustomRule(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM fingerprint_rules WHERE id=$1 AND source='custom'`, id)

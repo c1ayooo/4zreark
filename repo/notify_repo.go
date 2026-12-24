@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // NotifyConfigRecord 是持久化的通知渠道配置。
 // Config 保持 notify.NotifyConfig 的 JSON 形态，repo 不反向依赖 service 层。
+// UserID 为空＝系统级渠道（管理员维护）；非空＝个人渠道（按用户隔离，
+// migration_notify_user_scope.sql 的唯一键 NULLS NOT DISTINCT (name, type, user_id)）。
 type NotifyConfigRecord struct {
 	Name      string    `json:"name"`
 	Type      string    `json:"type"`
 	Enabled   bool      `json:"enabled"`
 	Config    []byte    `json:"config"`
+	UserID    string    `json:"user_id,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -29,11 +34,15 @@ type NotificationRow struct {
 }
 
 // NotifyRepo 是通知域的唯一数据入口：渠道配置 + 站内通知 + 已读状态。
+// 渠道配置的 user 域方法（契约 §B.10）：全量读取仍给投递器与系统通知用，
+// 个人视角走 ListConfigsForUser；删除/启停带 userID（空=系统级），
+// 跨用户或不存在一律 ErrNotFound → 404。
 type NotifyRepo interface {
 	ListConfigs(ctx context.Context) ([]*NotifyConfigRecord, error)
+	ListConfigsForUser(ctx context.Context, userID string) ([]*NotifyConfigRecord, error)
 	UpsertConfig(ctx context.Context, rec *NotifyConfigRecord) error
-	DeleteConfig(ctx context.Context, name, typ string) error
-	SetConfigEnabled(ctx context.Context, name, typ string, enabled bool) error
+	DeleteConfig(ctx context.Context, name, typ, userID string) error
+	SetConfigEnabled(ctx context.Context, name, typ, userID string, enabled bool) error
 
 	AddNotification(ctx context.Context, level, title, content, source string, extra map[string]interface{}) (int64, error)
 	ListNotifications(ctx context.Context, userID string, unreadOnly bool, limit, offset int) ([]*NotificationRow, int64, error)
@@ -49,7 +58,7 @@ func (r *Repo) Notify() NotifyRepo { return &notifyRepo{r: r} }
 
 func (n *notifyRepo) ListConfigs(ctx context.Context) ([]*NotifyConfigRecord, error) {
 	rows, err := n.r.pool.Query(ctx,
-		`select name, type, enabled, config, updated_at from notify_configs order by id`)
+		notifyConfigColumns+` from notify_configs order by id`)
 	if err != nil {
 		return nil, err
 	}
@@ -57,11 +66,33 @@ func (n *notifyRepo) ListConfigs(ctx context.Context) ([]*NotifyConfigRecord, er
 
 	out := make([]*NotifyConfigRecord, 0)
 	for rows.Next() {
-		var rec NotifyConfigRecord
-		if err := rows.Scan(&rec.Name, &rec.Type, &rec.Enabled, &rec.Config, &rec.UpdatedAt); err != nil {
+		rec, err := scanNotifyConfigRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, &rec)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// ListConfigsForUser 返回「系统级 + 该用户个人」视角的渠道（契约 §B.10）。
+func (n *notifyRepo) ListConfigsForUser(ctx context.Context, userID string) ([]*NotifyConfigRecord, error) {
+	rows, err := n.r.pool.Query(ctx,
+		notifyConfigColumns+` from notify_configs
+		 where user_id is null or user_id = $1
+		 order by id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*NotifyConfigRecord, 0)
+	for rows.Next() {
+		rec, err := scanNotifyConfigRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
 	}
 	return out, rows.Err()
 }
@@ -73,30 +104,56 @@ func (n *notifyRepo) UpsertConfig(ctx context.Context, rec *NotifyConfigRecord) 
 	if len(rec.Config) == 0 {
 		rec.Config = []byte("{}")
 	}
+	// 唯一键随 user 域换成 (name, type, user_id) NULLS NOT DISTINCT
+	//（migration_notify_user_scope.sql），rec.UserID 为空落 NULL＝系统级；
+	// 空串先转 NULL，避免同一系统级渠道被存出两行。
 	_, err := n.r.pool.Exec(ctx, `
-insert into notify_configs (name, type, enabled, config, updated_at)
-values ($1,$2,$3,$4::jsonb, now())
-on conflict (name, type) do update set
+insert into notify_configs (name, type, enabled, config, user_id, updated_at)
+values ($1,$2,$3,$4::jsonb, nullif($5,''), now())
+on conflict (name, type, user_id) do update set
     enabled    = excluded.enabled,
     config     = excluded.config,
     updated_at = now()`,
-		rec.Name, rec.Type, rec.Enabled, string(rec.Config))
+		rec.Name, rec.Type, rec.Enabled, string(rec.Config), rec.UserID)
 	return err
 }
 
-func (n *notifyRepo) DeleteConfig(ctx context.Context, name, typ string) error {
-	_, err := n.r.pool.Exec(ctx, `delete from notify_configs where name=$1 and type=$2`, name, typ)
-	return err
-}
-
-func (n *notifyRepo) SetConfigEnabled(ctx context.Context, name, typ string, enabled bool) error {
+func (n *notifyRepo) DeleteConfig(ctx context.Context, name, typ, userID string) error {
 	tag, err := n.r.pool.Exec(ctx,
-		`update notify_configs set enabled=$3, updated_at=now() where name=$1 and type=$2`,
-		name, typ, enabled)
-	if err == nil && tag.RowsAffected() == 0 {
+		`delete from notify_configs where name=$1 and type=$2 and user_id is not distinct from nullif($3,'')`,
+		name, typ, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (n *notifyRepo) SetConfigEnabled(ctx context.Context, name, typ, userID string, enabled bool) error {
+	tag, err := n.r.pool.Exec(ctx,
+		`update notify_configs set enabled=$4, updated_at=now()
+		  where name=$1 and type=$2 and user_id is not distinct from nullif($3,'')`,
+		name, typ, userID, enabled)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
 	return err
+}
+
+// notifyConfigColumns 与 scanNotifyConfigRow 的扫描顺序必须一致。
+const notifyConfigColumns = `select name, type, enabled, config, updated_at, coalesce(user_id, '')`
+
+func scanNotifyConfigRow(rows pgx.Rows) (*NotifyConfigRecord, error) {
+	var rec NotifyConfigRecord
+	if err := rows.Scan(&rec.Name, &rec.Type, &rec.Enabled, &rec.Config, &rec.UpdatedAt, &rec.UserID); err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
 func (n *notifyRepo) AddNotification(ctx context.Context, level, title, content, source string, extra map[string]interface{}) (int64, error) {

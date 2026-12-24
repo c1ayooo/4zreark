@@ -9,7 +9,7 @@ import (
 	"github.com/spaolacci/murmur3"
 )
 
-// T9 黄金值测试：favicon 的 mmh3 必须落在 dddd/FOFA/EHole 同一个哈希空间，
+// T9 黄金值测试：favicon 的 mmh3 必须落在 FOFA/EHole 同一个哈希空间，
 // 即 mmh3(Python base64.encodebytes(icon))。
 //
 // 这里的 fixture 是确定性字节串，覆盖 76 列折行的三个边界：

@@ -62,7 +62,6 @@ func TestAqcInvestProbe(t *testing.T) {
 		t.Logf("raw %s: HTTP %d len=%d body=%s", path, resp.StatusCode, len(body), string(body[:min(len(body), 300)]))
 	}
 
-
 	inv, more, err := prov.Investments(ctx, pid, 1, 10)
 	t.Logf("Investments: n=%d more=%v err=%v", len(inv), more, err)
 	for i, c := range inv {
@@ -81,7 +80,6 @@ func TestAqcInvestProbe(t *testing.T) {
 		t.Logf("  域名 %s | %s | %s", d.Domain, d.Site, d.ICP)
 	}
 }
-
 
 // TestTycInvestProbe 对照源：天眼查 Investments 是否能采到对外投资子公司。
 func TestTycInvestProbe(t *testing.T) {

@@ -4,7 +4,8 @@
 // 设计约束：
 //   - 更新永不阻断扫描：解析不到托管二进制时回退 vendored tools/<os>/ 与 PATH；
 //   - 换版前先过探针（版本可执行 + 我们使用的 flag 仍存在），失败保持旧版；
-//   - nuclei 有独立的 nucleiruntime（模板/沙箱体系），本包不接管，仅在 API 聚合展示。
+//   - nuclei 不在本包管理范围：PoC 执行已切换为进程内 neutron 引擎
+//     （internal/pocengine），无二进制，也就没有下载/更新/回滚。
 package toolruntime
 
 import (

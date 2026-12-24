@@ -17,9 +17,10 @@ import (
 
 // 指纹规则导入：预览（可导入 / 冲突 / 无效）→ 一次性 token 确认导入。
 //
-// 来源隔离沿用同步任务的口径：dddd / seed 是同步保留来源，手工导入只能写
-// custom / legacy / import 这类来源。同名规则默认只更新同来源；跨来源必须
-// 显式 force，避免手工导入把同步规则整批改名。
+// 来源隔离沿用同步任务的口径：seed / fingers / fingers-template 是同步保留
+// 来源（启动补种与模板同步会持续重写它们），手工导入只能写 custom / legacy /
+// import 这类来源。同名规则默认只更新同来源；跨来源必须显式 force，避免手工
+// 导入把同步规则整批改名。
 
 const (
 	FpImportTTL      = 15 * time.Minute
@@ -108,7 +109,10 @@ func normalizeFpImportSource(source string) (string, error) {
 		source = "custom"
 	}
 	switch source {
-	case "dddd", "seed", "ehole", "goby", "fingers", "wappalyzergo", "webanalyze":
+	// 同步保留来源 = 启动补种（seed）、fingers_http 出厂快照（fingers）与
+	// 模板仓同步（fingers-template）写入的 source；手工导入用它们会与同步
+	// 写入互相覆盖，尤其 fingers-template 会被模板仓下一轮同步整批冲掉。
+	case "seed", "fingers", "fingers-template":
 		return "", fmt.Errorf("%w: %s 是同步保留来源，手工导入请使用 custom / legacy / import", ErrFpImportInput, source)
 	}
 	return source, nil

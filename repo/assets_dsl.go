@@ -31,7 +31,7 @@ type dslParser struct {
 	src  []rune
 	pos  int
 	args *[]any
-	base int  // 起始占位符编号，调用方已占用 $1..$base-1
+	base int // 起始占位符编号，调用方已占用 $1..$base-1
 	// recordDirect=true 时记录级字段直接落在 r.*（记录粒度），
 	// 否则包成 EXISTS (raw_records rr ...)（站点/域名/IP 粒度）。
 	recordDirect bool

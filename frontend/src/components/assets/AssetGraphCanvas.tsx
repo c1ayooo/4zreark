@@ -240,7 +240,7 @@ function buildFullView(nodes: AssetGraphNode[], edges: AssetGraphEdge[]) {
     nodes,
     edges,
     counts: new Map<string, Record<string, number>>(),
-    directChildCount: (_key: string) => 0,
+    directChildCount: () => 0,
   }
 }
 
@@ -436,7 +436,9 @@ export function AssetGraphCanvas({
     }
     const view = buildExpandableView(allNodes, structuredEdges, { expanded, batches })
     return view
-  }, [data, allNodes, allEdges, structuredEdges, showAll, expanded, batches])
+    // data / allEdges 不进依赖：allNodes 随 data 变、structuredEdges 随
+    // data/allNodes/allEdges 变，两者已传递覆盖，重算时机不变。
+  }, [allNodes, structuredEdges, showAll, expanded, batches])
   const nodes = graphView.nodes
   const edges = graphView.edges
 

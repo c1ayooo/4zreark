@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,7 +16,7 @@ import (
 )
 
 // ToolRuntimeService 是 toolruntime 的服务层包装：注入 PG 仓储、
-// 跑定时检查循环，并把 nuclei 运行时状态并进统一面板。
+// 跑定时检查循环，并把 PoC 引擎摘要并进统一面板。
 type ToolRuntimeService struct {
 	mgr   *toolruntime.Manager
 	repos func() (*repo.Repo, error)
@@ -103,13 +102,13 @@ func (s *ToolRuntimeService) Stop() {
 	s.stopOnce.Do(func() { close(s.stopCh) })
 }
 
-// Status 全部受管工具状态 + nuclei 运行时摘要 + 自带浏览器状态。
+// Status 全部受管工具状态 + PoC 引擎摘要 + 自带浏览器状态。
+// nuclei 二进制运行时已删除，nuclei 键改为进程内 neutron 引擎摘要
+// （沿用旧字段名 snake_case，设置页 nuclei 面板无需改版即可渲染）。
 func (s *ToolRuntimeService) Status(ctx context.Context) map[string]any {
 	tools := s.mgr.Status(ctx)
 	out := map[string]any{"tools": tools}
-	if st, err := GetNucleiRuntimeService().Status(ctx); err == nil {
-		out["nuclei"] = st
-	}
+	out["nuclei"] = PoCEngineStatus(ctx)
 	out["browser"] = browser.Status()
 	return out
 }
@@ -124,32 +123,12 @@ type InstalledToolsResult struct {
 	ExternalCount int                         `json:"external_count"`
 }
 
-// InstalledTools 检索平台自身（项目内部）已安装的工具，覆盖受管工具、
-// nuclei 独立运行时与自带浏览器；系统 PATH 上的工具只作为外部候选单列。
+// InstalledTools 检索平台自身（项目内部）已安装的工具，覆盖受管工具与
+// 自带浏览器；系统 PATH 上的工具只作为外部候选单列。nuclei 独立运行时已
+// 删除（进程内引擎无二进制），不再参与工具清单。
 func (s *ToolRuntimeService) InstalledTools(ctx context.Context, f toolruntime.InstalledFilter, includeExternal bool) *InstalledToolsResult {
 	opts := toolruntime.DefaultDiscoverOptions()
 	external := make([]toolruntime.InstalledTool, 0)
-
-	var nucleiVersion string
-	if nst, err := GetNucleiRuntimeService().Status(ctx); err == nil && nst != nil {
-		nucleiVersion = nst.BinaryVersion
-		if nst.BinaryExists && nst.BinaryPath != "" {
-			switch {
-			case s.mgr.ProjectToolPath("nuclei") != "":
-				// 已统一到平台工具目录，DiscoverInstalled 会把它和其他工具一起扫出，
-				// 这里不再单独登记，避免清单里出现两条 nuclei。
-			case pathWithin(nst.BinaryPath, nst.Root):
-				// 旧布局：二进制仍在独立运行时目录内，也算项目内安装。
-				opts.NucleiBin = nst.BinaryPath
-			default:
-				external = append(external, externalTool("nuclei", nst.BinaryPath,
-					toolruntime.SourceOverride, "nuclei.binary_path 指向项目外部，不算平台安装"))
-			}
-		} else if p, lookErr := exec.LookPath("nuclei"); lookErr == nil && !pathWithin(p, nst.Root) {
-			external = append(external, externalTool("nuclei", p,
-				toolruntime.SourceSystem, "系统 PATH 上的 nuclei 不算平台安装；独立运行时会自动下载到项目内统一工具目录"))
-		}
-	}
 
 	var browserVersion string
 	if bs := browser.Status(); bs != nil {
@@ -192,9 +171,6 @@ func (s *ToolRuntimeService) InstalledTools(ctx context.Context, f toolruntime.I
 	}
 	fillVersion := func(it *toolruntime.InstalledTool) {
 		switch it.Name {
-		case "nuclei":
-			it.Version = nucleiVersion
-			it.Description = "漏洞模板执行 / 自动验证（独立运行时）"
 		case "browser":
 			it.Version = browserVersion
 			it.Description = "Chromium（报告渲染 / SPA 爬虫）"

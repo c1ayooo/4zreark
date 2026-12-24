@@ -135,7 +135,7 @@ function buildTaskGraph(
         current === 0 ||
         (Array.isArray(current) && current.length === 0)
       if (currentEmpty) {
-        ;(existing as unknown as Record<string, unknown>)[field] = value
+        (existing as unknown as Record<string, unknown>)[field] = value
       }
     }
     return existing

@@ -41,6 +41,9 @@ const confidenceVariant = (confidence: number) => {
 
 const { CheckableTag } = Tag
 
+// 引用稳定的空列表：`?? []` 每次渲染都是新数组，会让下游 useMemo 依赖每次都变。
+const EMPTY_CANDIDATES: DiscoveryCandidate[] = []
+
 export function DiscoveryCandidatesPanel({ projectId }: { projectId: number }) {
   const { toast } = useToast()
   const confirm = useConfirm()
@@ -59,7 +62,7 @@ export function DiscoveryCandidatesPanel({ projectId }: { projectId: number }) {
     // 后端 limit 上限 500，拉满才能保证全选覆盖全部待处理候选
     queryFn: () => discoveryApi.candidates(projectId, status, 500),
   })
-  const items = candidatesQuery.data?.data?.items ?? []
+  const items = candidatesQuery.data?.data?.items ?? EMPTY_CANDIDATES
   // pending 数与 status 过滤无关，接口始终返回，拿来做标题角标
   const pendingCount = candidatesQuery.data?.data?.pending ?? 0
 

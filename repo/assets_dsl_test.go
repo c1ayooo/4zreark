@@ -77,13 +77,13 @@ func TestLooksLikeAssetDSL(t *testing.T) {
 
 func TestExtractSearchTerm(t *testing.T) {
 	cases := map[string]string{
-		"":                          "",
-		"meituan":                   "meituan",
-		`text="meituan"`:            "meituan",
-		`host="a.com"`:              "a.com",
-		`text="美团" && port="443"`:   "美团",
-		`status_code="200"`:         "",
-		`port="443" && state="x"`:   "",
+		"":                        "",
+		"meituan":                 "meituan",
+		`text="meituan"`:          "meituan",
+		`host="a.com"`:            "a.com",
+		`text="美团" && port="443"`: "美团",
+		`status_code="200"`:       "",
+		`port="443" && state="x"`: "",
 	}
 	for q, want := range cases {
 		if got := ExtractSearchTerm(q); got != want {
@@ -94,13 +94,13 @@ func TestExtractSearchTerm(t *testing.T) {
 
 func TestExtractAppTerm(t *testing.T) {
 	cases := map[string]string{
-		`app="nginx"`:                      "nginx",
-		`app == "Next.js"`:                  "Next.js",
-		`title="x" && app="美团"`:             "美团",
-		`text="app"`:                       "",
-		`status_code="200"`:                "",
-		"meituan":                          "",
-		"":                                 "",
+		`app="nginx"`:           "nginx",
+		`app == "Next.js"`:      "Next.js",
+		`title="x" && app="美团"`: "美团",
+		`text="app"`:            "",
+		`status_code="200"`:     "",
+		"meituan":               "",
+		"":                      "",
 	}
 	for q, want := range cases {
 		if got := ExtractAppTerm(q); got != want {
@@ -283,7 +283,6 @@ func TestBuildAssetWhereRecordFields(t *testing.T) {
 		t.Fatalf("content_type= 应包含匹配：%s", expr)
 	}
 }
-
 
 func TestNormalizeTags(t *testing.T) {
 	got := normalizeTags([]string{" 重点 ", "重点", "", "云", strings.Repeat("x", 100)})

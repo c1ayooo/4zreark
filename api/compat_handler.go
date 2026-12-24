@@ -31,4 +31,3 @@ func (h *CompatHandler) Changes(c *gin.Context) {
 	}
 	utils.Success(c, gin.H{"items": items, "total": len(items), "limit": limit})
 }
-

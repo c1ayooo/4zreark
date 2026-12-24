@@ -383,8 +383,8 @@ func NewSentinelReproClient(ctx context.Context, pool *pgxpool.Pool, repro *Repr
 	river.AddWorker(workers, &sentinelReproWorker{repro: repro})
 	river.AddWorker(workers, &sentinelPocVerifyWorker{verify: verify})
 	client, err := river.NewClient(driver, &river.Config{
-		MaxAttempts:          2,
-		JobTimeout:           40 * time.Minute,
+		MaxAttempts: 2,
+		JobTimeout:  40 * time.Minute,
 		// River 要求 Rescue > JobTimeout，否则整个客户端拒绝启动。
 		RescueStuckJobsAfter: 50 * time.Minute,
 		Workers:              workers,

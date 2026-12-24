@@ -66,7 +66,8 @@ type Result struct {
 }
 
 // categoryWeights 是指纹分类的基准分。分类来自 fingerprint_rules.category
-// 与 wappalyzer 类技术分类；未列出的分类按 defaultCategoryPoints 计。
+// 与站点技术栈反推出的分类（techCategoryWeights）；未列出的分类按
+// defaultCategoryPoints 计。
 var categoryWeights = map[string]int{
 	"security-device":       55, // 防火墙 / 上网行为管理 / 堡垒机
 	"endpoint-security":     55,
@@ -366,11 +367,12 @@ func scoreHit(name, category string) (int, string) {
 	return points, reason
 }
 
-// genericCategoryTokens 是上游同步时把来源字段写进分类的占位值，
-// 它们不是产品分类，不能拿来给资产分档。
+// genericCategoryTokens 是规则落库时写进 category 列的来源占位值，
+// 不是产品分类，不能拿来给资产分档。现役同步来源里只有种子会这么写：
+// 种子规则没带 category 时落库为 'seed'（seed_loader 的兜底）；模板仓规则的
+// 分类取自模板树路径（如 http/component），fingers_http 快照的分类为空。
 var genericCategoryTokens = map[string]bool{
-	"dddd": true, "wappalyzergo": true, "webanalyze": true,
-	"seed": true, "custom": true, "upstream": true,
+	"seed": true,
 }
 
 // effectiveCategory 优先用规则给的分类；来源占位值或空值时按产品名反推。

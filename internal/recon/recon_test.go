@@ -7,7 +7,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/recon/saasdetect"
 )
 
-// TestEmbeddedResources guards the self-contained assets: the dddd snapshot and
+// TestEmbeddedResources guards the self-contained assets: the fingers-ecosystem snapshots and
 // seed rules are embedded in fingerprint, and the SaaS table is embedded in
 // saasdetect. Neither may depend on the process working directory.
 func TestEmbeddedResources(t *testing.T) {

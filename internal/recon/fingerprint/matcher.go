@@ -50,8 +50,8 @@ func CacheInvalidate() {
 	cacheData = nil
 }
 
-// MatchObservation 用规则集匹配一次探测。同一产品名多条规则命中（多来源
-// wappalyzergo/webanalyze/dddd 各翻译一条变体）只保留首条，避免结果重复。
+// MatchObservation 用规则集匹配一次探测。同一产品名在模板仓、出厂快照、
+// 种子里可能各有一条规则，命中多条时只保留首条，避免结果重复。
 func MatchObservation(rules []CompiledRule, o Observation) []Match {
 	matches := make([]Match, 0, 4)
 	seen := make(map[string]bool, 8)

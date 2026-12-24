@@ -80,7 +80,8 @@ export default function AnalysisTasksPage() {
   })
 
   const overview = overviewQuery.data
-  const repos = reposQuery.data?.items ?? []
+  // data 引用由 TanStack Query 保持稳定，包一层 useMemo 让 repos 不随渲染产生新引用
+  const repos = useMemo(() => reposQuery.data?.items ?? [], [reposQuery.data])
   const cloneHosts = reposQuery.data?.clone_hosts ?? []
 
   const rows = useMemo(

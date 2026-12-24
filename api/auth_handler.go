@@ -65,7 +65,7 @@ func (h *AuthHandler) Bootstrap(c *gin.Context) {
 		return
 	}
 	utils.SuccessWithMessage(c, "初始化完成", gin.H{
-		"token": token,
+		"token":                token,
 		"must_change_password": false,
 		"user": gin.H{
 			"id":       logged.ID.Hex(),

@@ -580,7 +580,7 @@ type Stats struct {
 
 // TrendPoint 一天的命中新增量。
 type TrendPoint struct {
-	Day   string `json:"day"`   // YYYY-MM-DD
+	Day   string `json:"day"` // YYYY-MM-DD
 	Count int    `json:"count"`
 }
 

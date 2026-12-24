@@ -7,18 +7,18 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/c1ayooo/4zreark/internal/kernel"
 	reconfp "github.com/c1ayooo/4zreark/internal/recon/fingerprint"
 	"github.com/c1ayooo/4zreark/repo"
 )
 
-// T10：指纹规则同步。
-//
-// 当前内置规则集（dddd 快照 + 种子）已经随二进制发布，这里把它落进
-// fingerprint_rules.expression / rule_hash，供治理域与后续上游同步共用。
-// 网络拉取（wappalyzergo / webanalyze）留出同一入口，不在本轮开启。
+// T10：指纹规则同步。随二进制发布的内置规则集（fingers_http 出厂快照 + 种子）
+// 与模板仓 fingers/ 规则都从这里落进 fingerprint_rules.expression / rule_hash，
+// 供治理域与匹配缓存共用。
 //
 // 来源隔离：
-//   - dddd 快照 -> source='dddd'
+//   - fingers_http 快照 -> source='fingers'（SyncEmbedded）
+//   - 模板仓规则 -> source='fingers-template'（SyncTemplateFingers）
 //   - 内置种子 -> source='seed'
 //   - 用户 custom / 旧版导入的规则永远不会被覆盖或删除（repo 的 upsert
 //     只更新同 source 的行，清理也只删当前 source）。
@@ -72,17 +72,16 @@ func (s *FingerprintSyncService) SyncEmbedded(ctx context.Context) ([]FpSyncStat
 	return out, nil
 }
 
-// SyncSeedRules 只把内置种子（source='seed'）落库，不碰 dddd 与上游来源。
+// SyncSeedRules 只把内置种子（source='seed'）落库，不碰 fingers 快照与模板仓来源。
 //
-// 为什么单独开一个入口：启动流程刻意不调用 SyncEmbedded，因为那会用二进制内的
-// dddd 快照覆盖已从上游更新过的同源规则（见 FingerprintUpstreamService.Start
-// 的注释）。代价是种子组一起被跳过——fingerprint_rules 里只有 dddd 与
-// wappalyzergo，种子 279 条一条都没进库。规则在内存里照样参与匹配，但命中结果
-// 写 fingerprint_hits 时按 name 映射不到 rule_id，只能被丢弃；治理页也看不到、
-// 改不了这些规则。
+// 为什么单独开一个入口：种子是内置规则集里唯一没有其他入库路径的组——模板仓
+// 规则由 kernel 模板同步循环经 SyncTemplateFingers 入库，fingers 快照钉在二进制
+// 里、内容不变，由治理页的 SyncEmbedded 按需全量同步。种子若不落库，规则在内存
+// 里照样参与匹配，但扫描器按规则名写命中、映射不到 rule_id，命中只能被丢弃；
+// 治理页也看不到、改不了这些规则。
 //
 // repo.ImportUpstream 的 upsert 带 `WHERE source = EXCLUDED.source` 守卫，
-// 同名规则若已被上游占用不会被覆盖，因此这里按 name 冲突自然退让是安全的。
+// 同名规则若已被其他来源占用不会被覆盖，因此这里按 name 冲突自然退让是安全的。
 func (s *FingerprintSyncService) SyncSeedRules(ctx context.Context) (FpSyncStats, error) {
 	r := repo.Default()
 	if r == nil {
@@ -106,34 +105,92 @@ func (s *FingerprintSyncService) SyncSeedRules(ctx context.Context) (FpSyncStats
 	return FpSyncStats{Source: "seed"}, nil
 }
 
+// SyncTemplateFingers 把模板仓（4zrecon-template）tree/fingers 的 regexps 指纹
+// 翻译入库（source='fingers-template'）。treeDir 是 kernel source.Manager 的
+// tree/ 目录；翻译与 DSL 校验在 kernel.FingerRulesFromTree，同名合并复用
+// groupEmbeddedRules。幂等：模板 commit（聚合哈希）没变就零写入。
+func (s *FingerprintSyncService) SyncTemplateFingers(ctx context.Context, treeDir string) (FpSyncStats, error) {
+	r := repo.Default()
+	if r == nil {
+		return FpSyncStats{}, errors.New("数据层未初始化")
+	}
+	rules, convSkipped, err := kernel.FingerRulesFromTree(treeDir)
+	if err != nil {
+		return FpSyncStats{}, err
+	}
+	if len(rules) == 0 {
+		return FpSyncStats{Source: reconfp.SourceTemplate}, nil
+	}
+	groups := groupEmbeddedRules(rules)
+	var g *fpSyncGroup
+	for i := range groups {
+		if groups[i].source == reconfp.SourceTemplate {
+			g = &groups[i]
+			break
+		}
+	}
+	if g == nil || len(g.rules) == 0 {
+		return FpSyncStats{Source: reconfp.SourceTemplate}, nil
+	}
+	// 哈希守卫：同一棵树重复导入零写入（source.Manager 的 tick 会频繁触发）。
+	metas, err := r.FingerprintSync().ListSources(ctx)
+	if err != nil {
+		return FpSyncStats{}, err
+	}
+	for _, m := range metas {
+		if m.Name == reconfp.SourceTemplate && m.ContentHash == g.contentHash {
+			return FpSyncStats{Source: g.source, Rules: len(g.rules)}, nil
+		}
+	}
+	imported, ierr := r.FingerprintSync().ImportUpstream(
+		ctx, g.source, g.upstreamURL, g.contentHash, g.rules, g.skipped)
+	if ierr != nil {
+		return FpSyncStats{Source: g.source}, ierr
+	}
+	NewFingerprintService().Invalidate()
+	return FpSyncStats{
+		Source: g.source, Rules: len(g.rules), Imported: imported,
+		Skipped: convSkipped + g.skipped, Merged: g.merged,
+	}, nil
+}
+
 // groupEmbeddedRules 按来源分组并按 name 合并表达式。
 // 同名的多条规则合并成一条 OR 表达式，避免 fingerprint_rules.name 唯一约束
-// 让后面的规则被静默丢弃。
+// 让后面的规则被静默丢弃。来源集合随内置规则集动态生成（fingers 生态各源 + 种子）。
 func groupEmbeddedRules(raw []reconfp.Rule) []fpSyncGroup {
-	const (
-		sourceDddd = "dddd"
-		sourceSeed = "seed"
-	)
+	const sourceSeed = "seed"
 
-	order := []string{sourceDddd, sourceSeed}
-	index := map[string]*fpSyncGroup{
-		sourceDddd: {source: sourceDddd, upstreamURL: "embedded://dddd-snapshot"},
-		sourceSeed: {source: sourceSeed, upstreamURL: "embedded://fingerprint-seeds"},
-	}
-	seen := map[string]map[string]bool{
-		sourceDddd: {},
-		sourceSeed: {},
+	var order []string
+	index := map[string]*fpSyncGroup{}
+	seen := map[string]map[string]bool{}
+	groupFor := func(source string) *fpSyncGroup {
+		if g, ok := index[source]; ok {
+			return g
+		}
+		upstream := "embedded://" + source + "-snapshot"
+		if source == sourceSeed {
+			upstream = "embedded://fingerprint-seeds"
+		}
+		g := &fpSyncGroup{source: source, upstreamURL: upstream}
+		index[source] = g
+		seen[source] = map[string]bool{}
+		order = append(order, source)
+		return g
 	}
 
 	for _, r := range raw {
 		if !r.Enabled {
 			continue
 		}
-		src := sourceSeed
-		if r.Source == reconfp.SourceDddd {
-			src = sourceDddd
+		// 快照源（fingers_http / 模板仓）按来源名成组；
+		// 种子与未知来源统归种子组，保证 SyncSeedRules 继续拿到种子组。
+		src := r.Source
+		switch src {
+		case reconfp.SourceFingers, reconfp.SourceTemplate:
+		default:
+			src = sourceSeed
 		}
-		g := index[src]
+		g := groupFor(src)
 
 		name := strings.TrimSpace(r.Name)
 		expr := strings.TrimSpace(r.Expression)
@@ -145,7 +202,7 @@ func groupEmbeddedRules(raw []reconfp.Rule) []fpSyncGroup {
 		// 否则 "FastSpring" 与 "fastspring" 会撞 fingerprint_rule_hash_uq。
 		nameKey := strings.ToLower(name)
 
-		if seen[src][nameKey] {
+		if seen[g.source][nameKey] {
 			// 同名：把新表达式 OR 进已有规则
 			for i := range g.rules {
 				if strings.EqualFold(g.rules[i].Name, name) {
@@ -157,7 +214,7 @@ func groupEmbeddedRules(raw []reconfp.Rule) []fpSyncGroup {
 			g.merged++
 			continue
 		}
-		seen[src][nameKey] = true
+		seen[g.source][nameKey] = true
 		g.rules = append(g.rules, repo.FpSyncRule{
 			Name:       name,
 			Category:   r.Category,

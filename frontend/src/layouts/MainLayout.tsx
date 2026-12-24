@@ -4,11 +4,11 @@ import { Skeleton } from 'antd'
 import Sidebar from '@/components/layout/Sidebar'
 import Header from '@/components/layout/Header'
 import { PageTransition } from '@/components/common/PageTransition'
-import { useAppStore } from '@/store/app'
-import { cn } from '@/lib/utils'
 
+// 全局框架（docs/UI-DESIGN.md §3，2026-12-24 修订）：左侧栏 240px 浮动面板
+// （四周留 8px、圆角，不与屏幕边贴合），内容区左移 256px（240 + 左右各 8px）；
+// 顶栏 52px；内容区上 24px、左右 40px（≥1920px 放宽到 48px）。
 export default function MainLayout() {
-  const { sidebarCollapsed } = useAppStore()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const location = useLocation()
 
@@ -27,15 +27,10 @@ export default function MainLayout() {
           onClick={() => setMobileNavOpen(false)}
         />
       )}
-      <div
-        className={cn(
-          'flex min-w-0 flex-1 flex-col transition-[margin] duration-300',
-          sidebarCollapsed ? 'lg:ml-16' : 'lg:ml-44'
-        )}
-      >
+      <div className="flex min-w-0 flex-1 flex-col lg:ml-64">
         <Header onMenuClick={() => setMobileNavOpen(true)} />
-        {/* 纵向留白收窄一档（1366×768 首屏要放下筛选区+表格）：水平保持 p-4/px-6 惯例 */}
-        <main className="flex-1 p-4 md:px-6 md:py-4">
+        {/* §3 内容区：上 24px、左右 40px；<1280px 收窄到 16/24px，避免表格溢出 */}
+        <main className="flex-1 px-4 pb-8 pt-5 md:px-10 md:pt-6 min-[1920px]:px-12">
           {/* Suspense 只包内容区：路由切换时侧栏与顶栏不重新挂载，避免整页闪烁。
               PageTransition 按 pathname 做入场动效（fade + 上移）。 */}
           <PageTransition routeKey={location.pathname}>
@@ -50,8 +45,8 @@ export default function MainLayout() {
             </Suspense>
           </PageTransition>
         </main>
-        <footer className="border-t px-4 py-3 md:px-6">
-          <p className="text-center text-xs text-muted-foreground">4zreark · c1ayoo</p>
+        <footer className="border-t border-line-soft px-4 py-3 md:px-10">
+          <p className="text-center text-xs text-ink-5">4zreark · c1ayoo</p>
         </footer>
       </div>
     </div>

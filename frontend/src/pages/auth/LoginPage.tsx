@@ -34,7 +34,7 @@ export default function LoginPage() {
           navigate('/settings?must_change_password=1')
           return
         }
-        navigate('/dashboard')
+        navigate('/')
       } else {
         toast({
           title: '登录失败',
