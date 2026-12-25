@@ -53,9 +53,20 @@ export interface WatchOverview {
   custom_groups: UserWatchGroup[]
   categories: WatchCategoryCount[]
   stats: {
+    /** 内置分组总数（不变） */
     group_total: number
+    /** 内置词条总数（平台库规模，不随模式变） */
     word_total: number
+    /** 保留字段：内置启用数＋自定义启用数，不随模式变；页面分段计数请用下面两个分项 */
     enabled_groups: number
+    /** 内置已启用分组数 */
+    builtin_enabled_groups: number
+    /** 自定义已启用分组数 */
+    custom_enabled_groups: number
+    /** 当前生效模式下真正参与匹配的分组数 */
+    effective_groups: number
+    /** 当前生效模式下真正参与匹配的词条数 */
+    effective_words: number
   }
 }
 
@@ -67,19 +78,50 @@ export interface WatchCustomGroupInput {
   enabled?: boolean
 }
 
-/** 命中记录：词库命中（word）与真实资产命中（asset）统一。
- *  title/vp_id/host 后端尚未反查回填（watch_handler.ListHits），按可选渲染。 */
+/** 匹配现状一次取全（GET /watch/match/status）：供「命中我方」空态与命中页签说明两个来源的规模 */
+export interface WatchMatchStatus {
+  mode: WatchMode
+  /** 当前生效词库分组数 */
+  effective_groups: number
+  /** 当前生效词条数 */
+  effective_words: number
+  /** 我的词库级命中条数 */
+  word_hits: number
+  /** 系统级资产级命中条数 */
+  asset_hits: number
+  /** 全部项目里带指纹命中的站点数 */
+  sites_with_fingerprint: number
+  /** 这些站点上识别出的产品（去重指纹规则）数 */
+  fingerprint_products: number
+  /** 参与资产级关联的情报数（KEV 或成熟度 ≥ T1） */
+  notable_intels: number
+  /** 当前用户最近一次重算时间 */
+  last_run_at: string | null
+}
+
+/** 命中记录：词库命中（word）与真实资产命中（asset）统一，行内带情报实体反查字段。
+ *  vp_id 为空串＝旧行未归并到统一实体，此时只能显示「情报 #id」占位、不给详情链接。 */
 export interface WatchHit {
   id: number
   intel_id: number
-  vp_id?: string
-  title?: string
-  severity?: string
+  /** 情报实体编号（VP-YYYY-NNNNNN）；可能为空串（旧行未归并） */
+  vp_id: string
+  title: string
+  cve: string
+  /** critical/high/medium/low/unknown/''，展示用中文：严重/高危/中危/低危/待评 */
+  severity: string
+  /** T0..T4，可能为空 */
+  maturity: string
+  urgency: number
   match_type: 'word' | 'asset'
   slug: string
   word: string
   site_id?: number
+  /** 资产命中才有：站点 host */
   host?: string
+  project_id?: number
+  /** 资产命中才有 */
+  project_name?: string
   evidence: string
   matched_at: string
 }
@@ -95,13 +137,13 @@ export interface WatchChannelRow {
   has_config?: boolean
 }
 
-/** 命中重算结果（服务层 60s 节流） */
+/** 命中重算结果（POST /watch/match/run）：立即排队、异步重算，服务层 60s 节流。
+ *  queued=true＝已排队；节流窗口内返回 queued=false、throttled=true（不是错误）。 */
 export interface WatchMatchRunResult {
-  word?: number
-  asset?: number
-  total?: number
-  throttled?: boolean
-  [key: string]: unknown
+  queued: boolean
+  throttled: boolean
+  /** 节流剩余秒数（throttled=true 时有值） */
+  retry_after: number
 }
 
 interface ListPage<T> {
@@ -151,7 +193,10 @@ export const watchApi = {
   updateSettings: (mode: WatchMode): Promise<ApiResponse<{ mode: WatchMode }>> =>
     api.put('/watch/settings', { mode }),
 
-  /** 手动重算命中（服务端 60s 节流） */
+  /** 匹配现状（生效词库规模 / 两类命中计数 / 带指纹站点与产品数） */
+  matchStatus: (): Promise<ApiResponse<WatchMatchStatus>> => api.get('/watch/match/status'),
+
+  /** 手动重算命中：立即排队、异步重算（服务端 60s 节流，节流内返回 throttled 而非报错） */
   runMatch: (): Promise<ApiResponse<WatchMatchRunResult>> => api.post('/watch/match/run'),
 
   /** 命中列表（?match_type=word|asset&page=） */

@@ -114,7 +114,9 @@ func ComputeUrgency(in UrgencyInput) int {
 	return int(math.Min(100, score) + 0.5)
 }
 
-// urgencyOf 按实体行现值算紧迫度；命中我方资产由关注匹配回写，这里按「未命中」。
+// urgencyOf 按实体行现值算紧迫度的内存近似值：公式与库里的 repo.urgencyExpr 一致，
+// 但「命中我方资产」只有库知道（watch_hits），这里按未命中算。库里的 urgency 一律
+// 由 SQL 公式现算（归并收尾的 RecomputeUrgency），不要把这个值写回去。
 func urgencyOf(row *repo.IntelRow) int {
 	return ComputeUrgency(UrgencyInput{
 		Kev:            row.Kev,
@@ -211,13 +213,10 @@ func (s *IntelMergeService) MergeAll(ctx context.Context, limit int) (*IntelMerg
 		limit = intelMergeKernelBatch
 	}
 
-	// ⓪ 内核信号回填：KEV 标记与 EPSS 评分是内核在已同步的行上原地更新的，
-	// 不动 synced_at，增量扫描看不到它们——这里直接按 CVE 对齐一次（只升不降）。
-	if n, err := r.IntelMerge().SyncKernelSignals(ctx); err != nil {
-		log.Printf("[IntelMerge] 内核信号（KEV / EPSS）回填失败（不影响归并）: %v", err)
-	} else if n > 0 {
-		log.Printf("[IntelMerge] 内核信号回填: %d 个实体的 KEV / EPSS 有更新", n)
-	}
+	// 内核信号（KEV / EPSS / 裸标题回填）不在这里做：内核在已同步的行上原地更新
+	// 这些列、不动 synced_at，增量扫描看不到它们，但整表对齐是写重的批量 UPDATE
+	//（EPSS 首次到位 43 万行，一条语句必撞 statement_timeout）。归并作业收尾时排
+	// intel_signal 队列按批做（intel_queue.go 的 intelSignalWorker）。
 
 	// ① 内核 CVE 增量。
 	cur := repo.ParseMergeCursor(kv[intelMergeCursorKey])
@@ -493,6 +492,15 @@ func (s *IntelMergeService) mergeKernelCVE(ctx context.Context, r *repo.Repo, kv
 		return created, relinked, err
 	}
 
+	// 受影响组件（对齐 4zreco 的 CPE 倒排做法）：内核 vuln_cpe_products 是
+	// affected 的唯一数据主，有组件对就整列刷新；内核没有该 CVE 的 CPE 行时
+	// 保持原值不动（不把已有组件清空）。
+	if pairs, perr := r.IntelMerge().CPEProducts(ctx, cve, 12); perr == nil && len(pairs) > 0 {
+		if err := r.Intels().SetAffected(ctx, existing.ID, pairs); err != nil {
+			return created, relinked, err
+		}
+	}
+
 	core := repo.IntelEntityCore{ID: existing.ID}
 	if existing.VPID == "" {
 		vp, err := r.Intels().NextVPID(ctx, time.Now().Year())
@@ -707,8 +715,11 @@ func (s *IntelMergeService) applyCore(ctx context.Context, r *repo.Repo, kv map[
 			return nil, err
 		}
 	}
+	// 紧迫度在库里按统一公式重算（repo.urgencyExpr）：「命中我方」的 +10 只有库
+	// 知道（watch_hits）。此前把 Go 侧按「未命中」算的值写回，有命中的实体每被
+	// 归并碰一次加分就被抹掉。内存里的值仍是未命中口径，只随返回值带出。
 	fresh.Urgency = urgencyOf(fresh)
-	if err := r.Intels().SetEntityCore(ctx, fresh.ID, repo.IntelEntityCore{ID: fresh.ID, Urgency: fresh.Urgency}); err != nil {
+	if err := r.IntelMatch().RecomputeUrgency(ctx, []int64{fresh.ID}); err != nil {
 		return nil, err
 	}
 	return fresh, nil

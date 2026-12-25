@@ -1146,7 +1146,7 @@ ScanQueue 共用 pgxpool）。新队列名与 job kind 固定：
 | `intel.publish.enabled` | `false` | 模板仓自动发布（对外推送，硬规则 4） |
 | `intel.publish.repo` | `c1ayooo/4zrecon-template` | 目标仓 |
 | `intel.publish.ref` | `main` | 目标分支 |
-| `intel.match.throttle_seconds` | `60` | 手动 watch match 节流 |
+| `intel.match.throttle_seconds` | `60` | 手动 watch match 节流（距最近一次匹配跑完不足该秒数时返回 `throttled`） |
 
 ---
 
@@ -1218,8 +1218,9 @@ ScanQueue 共用 pgxpool）。新队列名与 job kind 固定：
 | POST | `/api/watch/custom/:slug/copy` | `.CopyBuiltinGroup` | 复制为自定义 |
 | GET | `/api/watch/settings` | `.GetSettings` | 生效模式 |
 | PUT | `/api/watch/settings` | `.UpdateSettings` | body `{mode}` |
-| POST | `/api/watch/match/run` | `.RunMatch` | 手动重算（服务端 60s 节流） |
-| GET | `/api/watch/hits` | `.ListHits` | `?match_type=word|asset&page=` |
+| POST | `/api/watch/match/run` | `.RunMatch` | 手动全量重算，排队即返回 `{queued, throttled, retry_after}`（服务端 60s 节流，以最近一次跑完的时刻为准） |
+| GET | `/api/watch/match/status` | `.MatchStatus` | 「命中我方」状态卡：`{mode, effective_groups, effective_words, word_hits, asset_hits, sites_with_fingerprint, fingerprint_products, notable_intels, last_run_at, throttle_seconds}` |
+| GET | `/api/watch/hits` | `.ListHits` | `?match_type=word|asset&page=`；行内带反查字段 `vp_id / title / cve / severity / maturity / urgency`，资产级另有 `site_id / project_id / host / project_name` |
 
 ### D.5 订阅与投递（`/api/sub`，全部登录）
 

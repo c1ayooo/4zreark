@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Checkbox } from 'antd'
-import { Copy, Crosshair, Trash2 } from 'lucide-react'
+import { Copy, Crosshair, Pencil, Trash2 } from 'lucide-react'
 import { Tag } from '@/components/intel'
 import { cn } from '@/lib/utils'
 
 // 关注产品分组卡（docs/UI-DESIGN.md §5.15，原型 P07）：两列等宽网格的单元。
-// 首行＝名称 + 路径标签 + 内置/核心；右侧＝启用复选框 + 复制为自定义；
+// 首行＝名称 + 路径标签 + 内置/核心；右侧＝启用复选框 + 编辑（仅自定义组）+ 复制为自定义；
 // 元信息行＝「N 个内置词 ·」+「已命中库内 N 条漏洞」（warn 粗体，带准星）；
 // 词条芯片默认显示 10 个，其余进「展开全部」。
 
@@ -25,6 +25,8 @@ interface ProductGroupCardProps {
   hitCount?: number
   busy?: boolean
   onToggle: (enabled: boolean) => void
+  /** 编辑词条（仅自定义组显示）；不传则不显示按钮 */
+  onEdit?: () => void
   /** 复制为自定义（内置组）；不传则不显示按钮 */
   onCopy?: () => void
   /** 删除（自定义组）；不传则不显示按钮 */
@@ -82,6 +84,7 @@ export default function ProductGroupCard({
   hitCount = 0,
   busy,
   onToggle,
+  onEdit,
   onCopy,
   onDelete,
   className,
@@ -117,6 +120,17 @@ export default function ProductGroupCard({
           >
             <span className="text-xs text-ink-3">启用</span>
           </Checkbox>
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              disabled={busy}
+              className="inline-flex h-7 items-center gap-1 rounded-ctl border border-line bg-s1 px-2 text-xs text-ink-3 transition-colors hover:bg-s2 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              编辑
+            </button>
+          )}
           {onCopy && (
             <button
               type="button"

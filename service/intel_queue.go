@@ -1,10 +1,11 @@
 package service
 
-// 情报模块的 River 队列（intel-module 契约 §C.11）：五个队列共用一个 River 客户端
+// 情报模块的 River 队列（intel-module 契约 §C.11）：六个队列共用一个 River 客户端
 //（与 ScanQueue 共用 pgxpool 与 river_job 表，各自只轮询自己的队列名），优先级
 // 低于 scan——它们的作业都是「等数据库 / 等模型」的轻活，单作业有内部时间预算。
 //
 //	 intel_ingest   intel_ingest_merge    内核同步 / vulnmonitor 轮询落库后 → 归并成统一实体
+//	 intel_signal   intel_signal_sync     归并一轮后 → 把内核原地更新的 KEV / EPSS / 标题对齐到实体
 //	 intel_report   intel_report_analyze  归并产出实体后 → 按触发范围（默认 manual）AI 研判
 //	 poc_audit      poc_audit_artifact    归档完成后 → L1（＋L2）防投毒审计
 //	 watch_match    watch_match_run       新情报落库后 → 关注清单命中（全量用户或指定用户）
@@ -37,6 +38,8 @@ import (
 const (
 	IntelIngestQueueName   = "intel_ingest"
 	IntelIngestJobKind     = "intel_ingest_merge"
+	IntelSignalQueueName   = "intel_signal"
+	IntelSignalJobKind     = "intel_signal_sync"
 	IntelReportQueueName   = "intel_report"
 	IntelReportJobKind     = "intel_report_analyze"
 	PocAuditQueueName      = "poc_audit"
@@ -54,6 +57,10 @@ const (
 	ingestBudget = 4 * time.Minute
 	// intelReportBatch 一个研判作业最多研判的实体数（每条一次模型调用）。
 	intelReportBatch = 5
+	// intelSignalRunBudget 一次信号同步的时间片：KEV 与标题回填行数少、先做；
+	// EPSS 首次到位可能带着几十万行积压，时间片用完还有剩就 JobSnooze(0) 立刻
+	// 续排（不计尝试次数），所以「追平」只是多续几轮的事，不占归并作业的时间。
+	intelSignalRunBudget = 2 * time.Minute
 )
 
 // ---------------------------------------------------------------- 作业参数
@@ -67,6 +74,11 @@ func (IntelIngestArgs) Kind() string { return IntelIngestJobKind }
 type IntelReportArgs struct{}
 
 func (IntelReportArgs) Kind() string { return IntelReportJobKind }
+
+// IntelSignalArgs 内核信号对齐一轮（无参数：同一时刻只有一个在跑）。
+type IntelSignalArgs struct{}
+
+func (IntelSignalArgs) Kind() string { return IntelSignalJobKind }
 
 // PocAuditArgs 审计一个载体；WithL2 为真且总闸开启时追加 L2（计 AI 用量）。
 type PocAuditArgs struct {
@@ -117,6 +129,12 @@ func (w *intelIngestWorker) Work(ctx context.Context, _ *river.Job[IntelIngestAr
 			break
 		}
 	}
+	// 信号对齐（KEV / EPSS / 裸标题）每轮归并后排一次：内核在已同步的行上原地
+	// 更新这些列、不动 synced_at，归并的增量扫描看不到它们。不管这轮有没有新实体
+	// 都要排——EPSS 每天都在变。入队失败不影响归并结果，定时器还会兜底。
+	if err := EnqueueIntelSignal(ctx); err != nil {
+		log.Printf("[IntelQueue] 信号对齐入队失败: %v", err)
+	}
 	if sum.Created+sum.Merged > 0 {
 		// 新实体 → 关注匹配与（按触发范围的）研判。入队失败不影响归并结果。
 		if err := EnqueueWatchMatch(ctx, ""); err != nil {
@@ -143,6 +161,42 @@ func (w *intelIngestWorker) Work(ctx context.Context, _ *river.Job[IntelIngestAr
 		return river.JobSnooze(0)
 	}
 	return nil
+}
+
+// intelSignalWorker 把内核在已同步行上原地更新的信号（KEV 标记、KEV 裸标题
+// 回填、EPSS 评分）对齐到统一实体。此前它内联在每次归并批的开头——EPSS 首次
+// 到位时一条整表 UPDATE 直接撞 statement_timeout，每轮归并都报错；改走队列后
+// 按批做、带时间片，追不平就续排，归并作业不再被它拖住。
+type intelSignalWorker struct {
+	river.WorkerDefaults[IntelSignalArgs]
+}
+
+func (w *intelSignalWorker) Work(ctx context.Context, _ *river.Job[IntelSignalArgs]) error {
+	n, more, err := SyncKernelSignals(ctx, intelSignalRunBudget)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		log.Printf("[IntelQueue] 内核信号对齐: %d 个实体的 KEV / EPSS / 标题有更新（仍有积压=%v）", n, more)
+	}
+	if more {
+		return river.JobSnooze(0)
+	}
+	return nil
+}
+
+// SyncKernelSignals 是信号同步的服务入口（repo.IntelMergeRepo.SyncKernelSignals
+// 的薄封装）：按预算分批对齐，返回更新行数与是否还有积压。
+func SyncKernelSignals(ctx context.Context, budget time.Duration) (n int64, more bool, err error) {
+	r := repo.Default()
+	if r == nil {
+		return 0, false, errRepoUnavailable
+	}
+	n, more, err = r.IntelMerge().SyncKernelSignals(ctx, budget)
+	if err != nil {
+		log.Printf("[IntelQueue] 内核信号对齐失败（已更新 %d 行，下一轮接着追）: %v", n, err)
+	}
+	return n, more, err
 }
 
 type intelReportWorker struct {
@@ -204,12 +258,26 @@ type watchMatchWorker struct {
 
 func (w *watchMatchWorker) Work(ctx context.Context, job *river.Job[WatchMatchArgs]) error {
 	svc := NewWatchMatchService()
+	var again bool
 	if job.Args.UserID != "" {
-		_, err := svc.RunForUser(ctx, job.Args.UserID)
-		return err
+		res, err := svc.RunForUser(ctx, job.Args.UserID)
+		if err != nil {
+			return err
+		}
+		again = res != nil && res.Again
+	} else {
+		res, err := svc.RunAll(ctx, 0)
+		if err != nil {
+			return err
+		}
+		again = res != nil && res.Again
 	}
-	_, err := svc.RunAll(ctx, 0)
-	return err
+	// 增量积压没扫完：立刻续排一轮（参数去重对运行中的作业也生效，再入队同参数
+	// 作业会被吸收，所以必须用 JobSnooze 让本作业自己再来）。
+	if again {
+		return river.JobSnooze(0)
+	}
+	return nil
 }
 
 type notifyDeliverWorker struct {
@@ -293,22 +361,24 @@ func watchHitSummaries(ctx context.Context, r *repo.Repo, intelID int64) []strin
 
 // ---------------------------------------------------------------- 客户端
 
-// IntelQueueWorkers 是五个队列的并发（契约 §C.11 的默认 2/2/2/2/4）。
+// IntelQueueWorkers 是六个队列的并发（契约 §C.11 的默认 2/2/2/2/4 ＋ 信号同步 1）。
 type IntelQueueWorkers struct {
 	Ingest, Report, Audit, Watch, Deliver int
+	// Signal 固定 1：信号同步是写重的批量 UPDATE，串行即可，不参与夹紧。
+	Signal int
 }
 
 // DefaultIntelQueueWorkers 返回契约默认并发。
 func DefaultIntelQueueWorkers() IntelQueueWorkers {
-	return IntelQueueWorkers{Ingest: 2, Report: 2, Audit: 2, Watch: 2, Deliver: 4}
+	return IntelQueueWorkers{Ingest: 2, Report: 2, Audit: 2, Watch: 2, Deliver: 4, Signal: 1}
 }
 
-// Total 是五个队列的并发合计（纳入并发预算）。
+// Total 是六个队列的并发合计（纳入并发预算）。
 func (w IntelQueueWorkers) Total() int {
-	return w.Ingest + w.Report + w.Audit + w.Watch + w.Deliver
+	return w.Ingest + w.Report + w.Audit + w.Watch + w.Deliver + w.Signal
 }
 
-// IntelQueue 是情报模块五个队列共用的 River 客户端。
+// IntelQueue 是情报模块六个队列共用的 River 客户端。
 type IntelQueue struct {
 	client     *river.Client[pgx.Tx]
 	workerMode bool
@@ -334,7 +404,7 @@ func DefaultIntelQueue() *IntelQueue {
 }
 
 // NewIntelQueue 初始化 River 客户端。workerMode=false 时只能入队；
-// true 时注册五个 worker 并按 w 的并发消费。
+// true 时注册六个 worker 并按 w 的并发消费。
 func NewIntelQueue(ctx context.Context, pool *pgxpool.Pool, w IntelQueueWorkers, workerMode bool) (*IntelQueue, error) {
 	if pool == nil {
 		return nil, errors.New("情报队列缺少 PostgreSQL 连接池")
@@ -356,6 +426,7 @@ func NewIntelQueue(ctx context.Context, pool *pgxpool.Pool, w IntelQueueWorkers,
 	if workerMode {
 		workers := river.NewWorkers()
 		river.AddWorker(workers, &intelIngestWorker{})
+		river.AddWorker(workers, &intelSignalWorker{})
 		river.AddWorker(workers, &intelReportWorker{})
 		river.AddWorker(workers, &pocAuditWorker{})
 		river.AddWorker(workers, &watchMatchWorker{})
@@ -363,6 +434,7 @@ func NewIntelQueue(ctx context.Context, pool *pgxpool.Pool, w IntelQueueWorkers,
 		cfg.Workers = workers
 		cfg.Queues = map[string]river.QueueConfig{
 			IntelIngestQueueName:   {MaxWorkers: positiveOr(w.Ingest, 2)},
+			IntelSignalQueueName:   {MaxWorkers: positiveOr(w.Signal, 1)},
 			IntelReportQueueName:   {MaxWorkers: positiveOr(w.Report, 2)},
 			PocAuditQueueName:      {MaxWorkers: positiveOr(w.Audit, 2)},
 			WatchMatchQueueName:    {MaxWorkers: positiveOr(w.Watch, 2)},
@@ -391,7 +463,7 @@ func (q *IntelQueue) Start(ctx context.Context) error {
 	if err := q.client.Start(ctx); err != nil {
 		return fmt.Errorf("启动情报 River 客户端失败: %w", err)
 	}
-	log.Printf("[IntelQueue] River 已启动（ingest/report/audit/watch/deliver）")
+	log.Printf("[IntelQueue] River 已启动（ingest/signal/report/audit/watch/deliver）")
 	return nil
 }
 
@@ -434,6 +506,11 @@ func (q *IntelQueue) insert(ctx context.Context, args river.JobArgs, queue strin
 // EnqueueIntelIngest 排一轮归并（内核同步完成、vulnmonitor 轮询落库后调用）。
 func EnqueueIntelIngest(ctx context.Context) error {
 	return DefaultIntelQueue().insert(ctx, IntelIngestArgs{}, IntelIngestQueueName)
+}
+
+// EnqueueIntelSignal 排一轮内核信号对齐（KEV / EPSS / 裸标题回填）。
+func EnqueueIntelSignal(ctx context.Context) error {
+	return DefaultIntelQueue().insert(ctx, IntelSignalArgs{}, IntelSignalQueueName)
 }
 
 // EnqueueIntelReport 排一轮批量研判（实际是否研判由 intel.analysis.* 开关决定）。

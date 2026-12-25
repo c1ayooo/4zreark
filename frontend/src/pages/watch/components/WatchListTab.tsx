@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRight, Check, Download, Layers, Target, User } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, Check, Download, Layers, Plus, Target, User } from 'lucide-react'
 import {
   watchApi,
   type UserWatchGroup,
@@ -12,6 +12,7 @@ import {
 } from '@/api/watch'
 import { SegmentedControl, Tag } from '@/components/intel'
 import ProductGroupCard from './ProductGroupCard'
+import CustomGroupFormModal from './CustomGroupFormModal'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
 import { useConfirm } from '@/components/common/confirm-provider'
@@ -88,6 +89,18 @@ export default function WatchListTab() {
   const [rawQ, setRawQ] = useState('')
   const q = useDebouncedValue(rawQ, 200)
 
+  // 新建 / 编辑自定义产品（F1）：同一弹窗两种态；保存成功后切到「我的自定义产品」分段
+  const [formOpen, setFormOpen] = useState(false)
+  const [editingGroup, setEditingGroup] = useState<UserWatchGroup | null>(null)
+  const openCreate = () => {
+    setEditingGroup(null)
+    setFormOpen(true)
+  }
+  const openEdit = (g: UserWatchGroup) => {
+    setEditingGroup(g)
+    setFormOpen(true)
+  }
+
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['watch'] })
     queryClient.invalidateQueries({ queryKey: ['sub'] })
@@ -96,7 +109,7 @@ export default function WatchListTab() {
   const modeMutation = useMutation({
     mutationFn: (mode: WatchMode) => watchApi.updateSettings(mode),
     onSuccess: () => {
-      toast({ title: '生效模式已更新' })
+      toast({ title: '生效模式已更新', description: '命中将在后台重算' })
       invalidate()
     },
     onError: (e) => toast({ title: '保存生效模式失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' }),
@@ -119,16 +132,21 @@ export default function WatchListTab() {
   }
 
   const toggleMutation = useMutation({
-    mutationFn: ({ slug, builtin, enabled }: { slug: string; builtin: boolean; enabled: boolean }) =>
-      setGroupEnabledFor(slug, builtin, enabled),
-    onSuccess: invalidate,
+    mutationFn: async ({ slug, builtin, enabled }: { slug: string; builtin: boolean; enabled: boolean }) => {
+      await setGroupEnabledFor(slug, builtin, enabled)
+      return { enabled }
+    },
+    onSuccess: ({ enabled }) => {
+      toast({ title: enabled ? '分组已启用' : '分组已停用', description: '命中将在后台重算' })
+      invalidate()
+    },
     onError: (e) => toast({ title: '分组启停失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' }),
   })
 
   const copyMutation = useMutation({
     mutationFn: (slug: string) => watchApi.copyBuiltin(slug),
     onSuccess: () => {
-      toast({ title: '已复制为自定义分组', description: '在「我的自定义产品」中可修改词条后启用' })
+      toast({ title: '已复制为自定义分组', description: '在「我的自定义产品」中可修改词条后启用；命中将在后台重算' })
       invalidate()
     },
     onError: (e) => toast({ title: '复制失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' }),
@@ -137,7 +155,7 @@ export default function WatchListTab() {
   const deleteMutation = useMutation({
     mutationFn: (slug: string) => watchApi.deleteCustom(slug),
     onSuccess: () => {
-      toast({ title: '自定义分组已删除' })
+      toast({ title: '自定义分组已删除', description: '命中将在后台重算' })
       invalidate()
     },
     onError: (e) => toast({ title: '删除失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' }),
@@ -153,7 +171,7 @@ export default function WatchListTab() {
     },
     onSuccess: ({ total, failed }) => {
       if (failed === 0) {
-        toast({ title: `已完成 ${total} 个分组的批量操作` })
+        toast({ title: `已完成 ${total} 个分组的批量操作`, description: '命中将在后台重算' })
       } else {
         toast({ title: `${total} 个分组中 ${failed} 个操作失败`, variant: 'destructive' })
       }
@@ -233,10 +251,22 @@ export default function WatchListTab() {
     )
   }
 
-  const enabledCustom = ov.custom_groups.filter((g) => g.enabled).length
+  const emptyWarning =
+    ov.mode === 'custom'
+      ? '当前生效词库为空——模式是「仅用我的」，但还没有启用的自定义产品，情报页的「命中我方」不会出现任何词库级命中。'
+      : '当前生效词库为空——内置产品分组已全部停用，情报页的「命中我方」不会出现任何词库级命中。'
 
   return (
     <div className="space-y-3">
+      {/* 新建 / 编辑自定义产品弹窗（新建与编辑共用） */}
+      <CustomGroupFormModal
+        open={formOpen}
+        editing={editingGroup}
+        categories={ov.categories.map((c) => c.category)}
+        onClose={() => setFormOpen(false)}
+        onSaved={() => setSeg('custom')}
+      />
+
       {/* —— 清单状态卡 —— */}
       <section className="rounded-card border border-line bg-s1 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -244,7 +274,8 @@ export default function WatchListTab() {
             <Target className="h-4 w-4 shrink-0 text-warn-icon" aria-hidden />
             <h3 className="text-sm font-semibold text-ink-1">我的关注产品清单</h3>
             <Tag tone="core">
-              生效模式：{MODE_LABELS[ov.mode]} · {ov.stats.enabled_groups} 组 / {ov.stats.word_total} 词
+              生效模式：{MODE_LABELS[ov.mode]} · {ov.stats.effective_groups} 组 /{' '}
+              {ov.stats.effective_words} 词
             </Tag>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -266,6 +297,32 @@ export default function WatchListTab() {
           </div>
         </div>
         <p className="mt-2 text-xs leading-5 text-ink-4">{MODE_HINT}</p>
+
+        {/* 生效词库为空＝「命中我方」词库级必然为空，这是最容易让用户困惑的坑，醒目警示（琥珀非 destructive） */}
+        {ov.stats.effective_words === 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-ctl border border-warn bg-transparent px-3 py-2 text-xs leading-5 text-warn-text">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn-icon" aria-hidden />
+            <span className="min-w-0 flex-1">{emptyWarning}</span>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-ctl bg-inverse px-2.5 text-xs font-medium text-inverse-fg transition-opacity hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新建自定义产品
+            </button>
+            {ov.mode !== 'builtin' && (
+              <button
+                type="button"
+                disabled={modeMutation.isPending}
+                onClick={() => modeMutation.mutate('builtin')}
+                className="inline-flex h-7 shrink-0 items-center rounded-ctl border border-warn bg-transparent px-2.5 text-xs text-warn-text transition-colors hover:bg-s2 disabled:cursor-wait disabled:opacity-60"
+              >
+                改用系统内置
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 生效模式三选一（单选卡片） */}
         <div className="mt-3 grid gap-2.5 md:grid-cols-3" role="radiogroup" aria-label="生效模式">
@@ -330,12 +387,12 @@ export default function WatchListTab() {
           />
           {seg === 'builtin' && (
             <span className="ml-2 text-xs text-ink-5">
-              已启用 {ov.stats.enabled_groups} / {ov.stats.group_total}
+              已启用 {ov.stats.builtin_enabled_groups} / {ov.stats.group_total}
             </span>
           )}
           {seg === 'custom' && (
             <span className="ml-2 text-xs text-ink-5">
-              已启用 {enabledCustom} / {ov.custom_groups.length}
+              已启用 {ov.stats.custom_enabled_groups} / {ov.custom_groups.length}
             </span>
           )}
         </div>
@@ -412,16 +469,38 @@ export default function WatchListTab() {
             placeholder="检索内置分组或产品…"
             className="h-7 w-52 rounded-ctl border border-line bg-page px-2.5 text-xs text-ink-3 placeholder:text-ink-6 focus:border-line-strong focus:outline-none"
           />
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-ctl bg-inverse px-2.5 text-xs font-medium text-inverse-fg transition-opacity hover:opacity-90"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新建自定义产品
+          </button>
         </div>
       </div>
 
       {/* —— 分组网格（两列 ProductGroupCard） —— */}
       {filtered.length === 0 ? (
-        <div className="rounded-card border border-dashed border-line bg-s1 px-4 py-10 text-center text-xs text-ink-5">
-          {seg === 'custom'
-            ? '还没有自定义产品分组；在内置分组上点「复制为自定义」即可创建可自由编辑的副本。'
-            : '当前筛选条件下没有分组，换个分类或清空检索词试试。'}
-        </div>
+        seg === 'custom' ? (
+          <div className="rounded-card border border-dashed border-line bg-s1 px-4 py-10 text-center">
+            <p className="text-xs leading-5 text-ink-5">
+              还没有自定义产品分组；在内置分组上点「复制为自定义」即可创建可自由编辑的副本，或直接新建一个。
+            </p>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-ctl bg-inverse px-3 text-xs font-medium text-inverse-fg transition-opacity hover:opacity-90"
+            >
+              <Plus className="h-4 w-4" />
+              新建自定义产品
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-card border border-dashed border-line bg-s1 px-4 py-10 text-center text-xs text-ink-5">
+            当前筛选条件下没有分组，换个分类或清空检索词试试。
+          </div>
+        )
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {filtered.map((g) => {
@@ -444,6 +523,7 @@ export default function WatchListTab() {
                 onToggle={(enabled) =>
                   toggleMutation.mutate({ slug: g.slug, builtin: seg === 'builtin', enabled })
                 }
+                onEdit={seg === 'custom' ? () => openEdit(g as UserWatchGroup) : undefined}
                 onCopy={
                   seg === 'builtin'
                     ? async () => {

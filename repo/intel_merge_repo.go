@@ -95,6 +95,10 @@ type IntelMergeRepo interface {
 	ListUnmerged(ctx context.Context, limit int) ([]*IntelRow, error)
 	// ApplyMergedFields 把一条源记录的字段并进既有实体（幂等）。
 	ApplyMergedFields(ctx context.Context, id int64, in IntelMergedFields) error
+	// CPEProducts 取一个 CVE 的受影响组件（内核 vuln_cpe_products 倒排表，
+	// vendor+product 对，字典序前 limit 个；空 CVE 返回空集。对齐 4zreco 的
+	// 组件倒排做法，affected 的唯一数据主）。
+	CPEProducts(ctx context.Context, cveID string, limit int) ([]string, error)
 	// GetIntelByID 按主键取实体行（归并器按别名回查后回读用；IntelRepo 只提供
 	// 按 unique_key / vp_id 两种取法）。
 	GetIntelByID(ctx context.Context, id int64) (*IntelRow, error)
@@ -106,10 +110,11 @@ type IntelMergeRepo interface {
 	// 返回 false 表示守卫未放行（证据不足或已是更高档），不是错误。
 	PromoteMaturity(ctx context.Context, intelID int64, target string, evidencePocID int64) (bool, error)
 	// SyncKernelSignals 把内核在已同步行上原地更新的信号对齐到统一实体：
-	// KEV 标记（kev=true 只升不降）与 EPSS 评分 / 百分位（GREATEST）。这两类
-	// 更新不改 vuln_cves.synced_at，归并器的增量扫描看不到它们。被更新的实体
-	// 同一条语句里按 §4.6 重算 urgency。返回受影响的实体数。
-	SyncKernelSignals(ctx context.Context) (int64, error)
+	// KEV 标记（kev=true 只升不降）、KEV 裸标题回填、EPSS 评分 / 百分位（GREATEST）。
+	// 这几类更新不改 vuln_cves.synced_at，归并器的增量扫描看不到它们。被更新的实体
+	// 同一条语句里按 §4.6 重算 urgency。分批执行，一次调用最多花 budget；返回受影响
+	// 的实体数与「是否还有积压」（由调用方决定续排——生产走 intel_signal 队列）。
+	SyncKernelSignals(ctx context.Context, budget time.Duration) (n int64, more bool, err error)
 }
 
 type intelMergeRepo struct{ r *Repo }
@@ -287,6 +292,34 @@ func (r *intelMergeRepo) ApplyMergedFields(ctx context.Context, id int64, in Int
 	return nil
 }
 
+// CPEProducts 取一个 CVE 的受影响组件（内核 vuln_cpe_products 倒排表，
+// vendor+product 对，字典序前 limit 个；空 CVE 返回空集。对齐 4zreco 的
+// 组件倒排做法，affected 的唯一数据主）。
+func (r *intelMergeRepo) CPEProducts(ctx context.Context, cveID string, limit int) ([]string, error) {
+	if r == nil || r.r == nil {
+		return nil, errUninitialized()
+	}
+	if cveID == "" {
+		return nil, nil
+	}
+	rows, err := r.r.pool.Query(ctx,
+		`SELECT vendor || ' ' || product FROM vuln_cpe_products WHERE cve_id = $1
+		 GROUP BY vendor, product ORDER BY 1 LIMIT $2`, cveID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0, 8)
+	for rows.Next() {
+		var pair string
+		if err := rows.Scan(&pair); err != nil {
+			return nil, err
+		}
+		out = append(out, pair)
+	}
+	return out, rows.Err()
+}
+
 func (r *intelMergeRepo) GetIntelByID(ctx context.Context, id int64) (*IntelRow, error) {
 	if r == nil || r.r == nil {
 		return nil, errUninitialized()
@@ -349,52 +382,145 @@ func (r *intelMergeRepo) PromoteMaturity(ctx context.Context, intelID int64, tar
 	return tag.RowsAffected() > 0, nil
 }
 
-func (r *intelMergeRepo) SyncKernelSignals(ctx context.Context) (int64, error) {
-	if r == nil || r.r == nil {
-		return 0, errUninitialized()
-	}
-	tag, err := r.r.pool.Exec(ctx, `
+// signalSyncBatch 是信号同步一批的行数。整表一条 UPDATE 会被 statement_timeout
+// （30s）砍掉——EPSS 首次到位时要更新 43 万行，一次做完必超时，而且每轮都重试、
+// 每轮都失败。按批做，每批「先选出一小撮行、再只更新这些行」。
+const signalSyncBatch = 5000
+
+// kernelSignalPhases 是信号同步的三个段，按序执行。顺序有讲究：KEV 与标题回填
+// 行数少、直接影响展示，排前面；EPSS 可能带着几十万行的首次到位积压，排最后，
+// 预算不够就留给下一次调用。每段的 updateSQL 必须原样带上 selectSQL 的同一组
+// 条件——候选是选出来瞬间的快照，更新时要再判一次。
+//
+// urgency 一栏各段代入的是「本语句写入之后」的值（见 urgencyExpr）：KEV 段把
+// kev 置真、EPSS 段写入新的百分位，SET 列表里的 v.kev / v.epss_percentile 却
+// 还是旧值，直接读列会让刚到位的信号进不了紧迫度。
+var kernelSignalPhases = []struct{ name, update, selectIDs string }{
+	{
+		name: "kev",
+		update: `
 		UPDATE vuln_intel v
 		   SET kev = true,
 		       kev_date_added = COALESCE(v.kev_date_added, c.kev_date_added),
-		       urgency = `+intelUrgencyByMaturityExpr+`,
+		       urgency = ` + urgencyExpr(`1`, urgencyEpssPercentileColumn, urgencyMaturityByColumn) + `,
 		       updated_at = now()
 		  FROM vuln_cves c
-		 WHERE v.cve = c.cve_id AND c.kev AND NOT v.kev`)
-	if err != nil {
-		return 0, err
-	}
-	kev := tag.RowsAffected()
-	tag, err = r.r.pool.Exec(ctx, `
-		UPDATE vuln_intel v
-		   SET epss = GREATEST(coalesce(v.epss, 0), c.epss),
-		       epss_percentile = GREATEST(coalesce(v.epss_percentile, 0), c.epss_percentile),
-		       urgency = `+intelUrgencyByMaturityExpr+`,
-		       updated_at = now()
-		  FROM vuln_cves c
-		 WHERE v.cve = c.cve_id AND c.epss IS NOT NULL
-		   AND (v.epss IS NULL OR c.epss > v.epss OR c.epss_percentile > coalesce(v.epss_percentile, 0))`)
-	if err != nil {
-		return kev, err
-	}
-	epss := tag.RowsAffected()
-	// KEV 实体的裸标题回填：实体建立时内核行只有「KEV: 日期」占位（或为空），标题按
-	// 契约退回 CVE 编号；内核目录随后会补上真实短描述，而已在野标记的增量同步不再
-	// 触发归并——标题会永远停在裸编号。只动「标题=编号或 KEV 日期占位」的行，
-	// 人工改过 / 归并器后来写过的真实标题不受影响。
-	tag, err = r.r.pool.Exec(ctx, `
+		 WHERE v.id = ANY($1::bigint[]) AND v.cve = c.cve_id AND c.kev AND NOT v.kev`,
+		selectIDs: `
+		SELECT v.id FROM vuln_intel v JOIN vuln_cves c ON v.cve = c.cve_id
+		 WHERE c.kev AND NOT v.kev ORDER BY v.id LIMIT $1`,
+	},
+	{
+		// KEV 实体的裸标题回填：实体建立时内核行只有「KEV: 日期」占位（或为空），标题
+		// 按契约退回 CVE 编号；内核目录随后会补上真实短描述，而已在野标记的增量同步
+		// 不再触发归并——标题会永远停在裸编号。只动「标题=编号或 KEV 日期占位」的行，
+		// 人工改过 / 归并器后来写过的真实标题不受影响。
+		name: "title",
+		update: `
 		UPDATE vuln_intel v
 		   SET title = c.title,
 		       updated_at = now()
 		  FROM vuln_cves c
-		 WHERE v.cve = c.cve_id
-		   AND (v.title = v.cve OR v.title ~* '^kev: \d{4}-\d{2}-\d{2}$')
+		 WHERE v.id = ANY($1::bigint[]) AND v.cve = c.cve_id
 		   AND c.title <> '' AND c.title <> c.cve_id
-		   AND c.title !~* '^kev: \d{4}-\d{2}-\d{2}$'`)
-	if err != nil {
-		return kev + epss, err
+		   AND c.title !~* '^kev: \d{4}-\d{2}-\d{2}$'`,
+		selectIDs: `
+		SELECT v.id FROM vuln_intel v JOIN vuln_cves c ON v.cve = c.cve_id
+		 WHERE (v.title = v.cve OR v.title ~* '^kev: \d{4}-\d{2}-\d{2}$')
+		   AND c.title <> '' AND c.title <> c.cve_id
+		   AND c.title !~* '^kev: \d{4}-\d{2}-\d{2}$'
+		 ORDER BY v.id LIMIT $1`,
+	},
+	{
+		name: "epss",
+		// 精度口径：vuln_intel.epss / epss_percentile 是 real（单精度），内核表是
+		// double precision。比较与赋值都必须先把内核值 ::real——拿双精度原值去比落库后
+		// 的单精度值，约一半的行永远"还差一点"，每轮都被重复更新、永远追不平。
+		// urgency 里的 EPSS 项代入与 epss_percentile 列相同的新值表达式。
+		update: `
+		UPDATE vuln_intel v
+		   SET epss = GREATEST(coalesce(v.epss, 0), c.epss::real),
+		       epss_percentile = GREATEST(coalesce(v.epss_percentile, 0), c.epss_percentile::real),
+		       urgency = ` + urgencyExpr(urgencyKevColumn, signalEpssPercentileNew, urgencyMaturityByColumn) + `,
+		       updated_at = now()
+		  FROM vuln_cves c
+		 WHERE v.id = ANY($1::bigint[]) AND v.cve = c.cve_id AND c.epss IS NOT NULL
+		   AND (v.epss IS NULL OR c.epss::real > v.epss OR c.epss_percentile::real > coalesce(v.epss_percentile, 0))`,
+		selectIDs: `
+		SELECT v.id FROM vuln_intel v JOIN vuln_cves c ON v.cve = c.cve_id
+		 WHERE c.epss IS NOT NULL
+		   AND (v.epss IS NULL OR c.epss::real > v.epss OR c.epss_percentile::real > coalesce(v.epss_percentile, 0))
+		 ORDER BY v.id LIMIT $1`,
+	},
+}
+
+// signalEpssPercentileNew 是 EPSS 段写入后的 epss_percentile（与 SET 里是同一个
+// 表达式）。
+const signalEpssPercentileNew = `GREATEST(coalesce(v.epss_percentile, 0), c.epss_percentile::real)`
+
+// SyncKernelSignals 见接口注释。每批幂等，中断不留半成品；more=true 表示预算
+// 用完时仍有积压（或后面的段还没轮到），调用方应当续排。
+func (r *intelMergeRepo) SyncKernelSignals(ctx context.Context, budget time.Duration) (int64, bool, error) {
+	if r == nil || r.r == nil {
+		return 0, false, errUninitialized()
 	}
-	return kev + epss + tag.RowsAffected(), nil
+	deadline := time.Now().Add(budget)
+	var total int64
+	for _, phase := range kernelSignalPhases {
+		n, more, err := r.syncSignalBatches(ctx, deadline, phase.update, phase.selectIDs)
+		total += n
+		if err != nil {
+			return total, more, err
+		}
+		if more {
+			// 这一段没追平：后面的段还没做，也算积压。
+			return total, true, nil
+		}
+	}
+	return total, false, nil
+}
+
+// syncSignalBatches 分批执行一段信号同步：selectSQL 选出至多一批候选 id，
+// updateSQL 只更新这些 id。预算用完就停，more=true 表示可能还有积压。
+func (r *intelMergeRepo) syncSignalBatches(ctx context.Context, deadline time.Time, updateSQL, selectSQL string) (total int64, more bool, err error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, true, err
+		}
+		if !time.Now().Before(deadline) {
+			return total, true, nil
+		}
+		rows, err := r.r.pool.Query(ctx, selectSQL, signalSyncBatch)
+		if err != nil {
+			return total, true, err
+		}
+		ids := make([]int64, 0, signalSyncBatch)
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return total, true, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return total, true, err
+		}
+		rows.Close()
+		if len(ids) == 0 {
+			return total, false, nil
+		}
+		tag, err := r.r.pool.Exec(ctx, updateSQL, ids)
+		if err != nil {
+			return total, true, err
+		}
+		total += tag.RowsAffected()
+		// 不足一批说明选的时候已经见底；下一轮调用会再确认一次。
+		if len(ids) < signalSyncBatch {
+			return total, false, nil
+		}
+	}
 }
 
 func nonEmptyStrings(ss []string) []string {

@@ -406,13 +406,14 @@ func (s *IntelService) PollNow() (vulnmonitor.PollResult, error) {
 func runIntelAssetMatch() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	n, matches, err := NewIntelAssetMatchService().MatchRecent(ctx, 0, false)
+	res, matches, err := NewIntelAssetMatchService().MatchAssets(ctx)
 	if err != nil {
 		log.Printf("[intel-match] 匹配失败: %v", err)
 		return
 	}
-	if n > 0 {
-		log.Printf("[intel-match] 本轮命中 %d 条情报关联资产", n)
+	// 资产级是全量无状态重算：只有本轮新增的命中才值得提醒。
+	if res.Created > 0 {
+		log.Printf("[intel-match] 本轮新增 %d 条资产命中，涉及 %d 条情报", res.Created, res.Matched)
 		NotifyMatches(matches)
 	}
 }

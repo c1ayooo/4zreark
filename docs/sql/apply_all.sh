@@ -202,7 +202,7 @@ REQUIRED_TABLES=(
     projects sites raw_records asset_events
     seeds monitoring_plans runs run_targets site_endpoints
     icp_queries icp_filings
-    fingerprint_rules
+    fingerprint_rules fingerprint_candidates fingerprint_publish_log
     repo commit judgment finding artifact
     conversation message run run_event attachment audit
 )

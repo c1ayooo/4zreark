@@ -239,8 +239,11 @@ func TestIntelEntityCoreAndHunting(t *testing.T) {
 
 	// timestamptz 只有微秒精度，先截断才能做等值断言。
 	firstSeen := time.Now().Add(-24 * time.Hour).Truncate(time.Microsecond)
+	// 紧迫度取封顶值 100：高危待捕队列按 urgency DESC, id DESC 排，最新 id 的满分
+	// 实体稳居首页。开发库 EPSS 到位后 KEV 实体的紧迫度普遍在 70–78，原先的 66
+	// 挤不进前 100，断言会随真实数据漂移。
 	if err := r.Intels().SetEntityCore(ctx, intelID, repo.IntelEntityCore{
-		Maturity: "T1", Urgency: 66, Kev: boolPtr(true), SummaryZh: "短摘要",
+		Maturity: "T1", Urgency: 100, Kev: boolPtr(true), SummaryZh: "短摘要",
 		VerifyForm: "remote_http", FirstSeenAt: &firstSeen,
 	}); err != nil {
 		t.Fatalf("写实体核心列失败: %v", err)

@@ -53,7 +53,8 @@ var intelV2Maturities = map[string]bool{
 }
 
 // intelV2Sorts 排序白名单（repo 内插，绝不放用户输入进 SQL，契约 §B.1）。
-var intelV2Sorts = map[string]bool{"": true, "urgency": true, "first_seen": true, "created": true}
+// 空 = 默认 cve（编号新→旧，AGENTS §4.6 2026-12-25 修订）。
+var intelV2Sorts = map[string]bool{"": true, "cve": true, "urgency": true, "first_seen": true, "created": true}
 
 // intelV2Kinds 载体类型白名单（契约 §0.2-11）。
 var intelV2Kinds = map[string]bool{"nuclei_yaml": true, "script": true, "http_pair": true, "advisory": true}
@@ -159,7 +160,7 @@ func intelEntityByRef(c *gin.Context, r *repo.Repo, ref string) (*repo.IntelRow,
 // @Param tier query string false "分层芯片 all/t4/t2t4/hunting/t0"
 // @Param mine query string false "true=只看命中我方资产"
 // @Param without_cve query string false "true=只看无 CVE 编号"
-// @Param sort query string false "urgency（默认）/first_seen/created"
+// @Param sort query string false "cve（默认，编号新→旧）/urgency/first_seen/created"
 // @Param year query string false "first_seen 年份 YYYY"
 // @Param q query string false "关键字"
 // @Param page query int false "页码"
@@ -294,7 +295,7 @@ func (h *IntelV2Handler) entityRows(c *gin.Context, r *repo.Repo, items []*repo.
 	for _, it := range items {
 		ids = append(ids, it.ID)
 	}
-	mine, err := r.WatchHits().CountByIntelIDs(ctx, ids)
+	mine, err := r.WatchHits().CountByIntelIDsForUser(ctx, c.GetString("user_id"), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +488,7 @@ func (h *IntelV2Handler) GetEntity(c *gin.Context) {
 		return
 	}
 
-	mineIDs, err := r.WatchHits().CountByIntelIDs(ctx, []int64{it.ID})
+	mineIDs, err := r.WatchHits().CountByIntelIDsForUser(ctx, c.GetString("user_id"), []int64{it.ID})
 	if err != nil {
 		utils.InternalError(c, "统计命中失败: "+err.Error())
 		return

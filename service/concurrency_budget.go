@@ -17,7 +17,7 @@ type ConcurrencyBudget struct {
 	Repro     int
 	TaskQueue int
 	Probe     int
-	// Intel 是情报模块五个 River 队列（归并 / 研判 / 审计 / 关注匹配 / 投递）的
+	// Intel 是情报模块六个 River 队列（归并 / 研判 / 审计 / 关注匹配 / 投递 / 信号同步）的
 	// 并发合计；Publish 是模板仓发布队列（单 worker 串行）。两者优先级都低于 scan
 	//（契约 intel-module §C.11），压减顺序排在 Gate 之后、通用队列之前。
 	Intel    int
@@ -100,13 +100,13 @@ func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
 	return b
 }
 
-// intelBudgetFloor 是情报队列被夹紧后的下限：五个队列各留 1 个 worker（River
-// 不接受 MaxWorkers=0），保证新情报仍能归并成实体、命中仍能被算出来——
-// 慢一点可以，停了不行。
-const intelBudgetFloor = 5
+// intelBudgetFloor 是情报队列被夹紧后的下限：六个队列各留 1 个 worker（River
+// 不接受 MaxWorkers=0），保证新情报仍能归并成实体、命中仍能被算出来、KEV /
+// EPSS 信号仍能对齐——慢一点可以，停了不行。
+const intelBudgetFloor = 6
 
-// IntelWorkers 把情报队列的预算摊回五个队列。预算被夹紧时先压投递与审计
-// （结果可延后），再压研判与归并，关注匹配最后降到 1。
+// IntelWorkers 把情报队列的预算摊回六个队列。预算被夹紧时先压投递与审计
+// （结果可延后），再压研判与归并，关注匹配最后降到 1；信号同步固定 1。
 func (b ConcurrencyBudget) IntelWorkers() IntelQueueWorkers {
 	w := DefaultIntelQueueWorkers()
 	for w.Total() > b.Intel {

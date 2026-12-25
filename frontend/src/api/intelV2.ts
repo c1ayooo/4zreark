@@ -21,8 +21,8 @@ export type IntelAuditState = 'pending' | 'pass' | 'suspicious' | 'dangerous'
 /** P02 顶部分层芯片（§B.1 IntelFilter.Tier 白名单） */
 export type IntelTier = 'all' | 't4' | 't2t4' | 'hunting' | 't0'
 
-/** 排序键（§B.1 IntelFilter.Sort 白名单：urgency 默认 / first_seen / created） */
-export type IntelSort = 'urgency' | 'first_seen' | 'created'
+/** 排序键（§B.1 IntelFilter.Sort 白名单：cve 默认（编号新→旧）/ urgency / first_seen / created） */
+export type IntelSort = 'cve' | 'urgency' | 'first_seen' | 'created'
 
 // —— 统一实体 ——
 

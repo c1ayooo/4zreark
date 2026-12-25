@@ -58,9 +58,10 @@ type WatchHitRepo interface {
 	// DeleteByUserAndType 重算前的清理：只删该用户自己的某 match_type 命中
 	//（匹配是全量重算语义；系统级资产命中不属任何用户，不在此删）。
 	DeleteByUserAndType(ctx context.Context, userID, matchType string) error
-	// CountByIntelIDs intel 列表「命中我方资产」过滤的数据源（repo 不直接用，
-	// service 层统计用）。
-	CountByIntelIDs(ctx context.Context, intelIDs []int64) (map[int64]int, error)
+	// CountByIntelIDsForUser intel 列表行上「命中我方资产」芯片的数据源：只数
+	// 该用户自己的命中与系统级资产命中（AGENTS §2-7：别人的关注词命中不能泄漏
+	// 成我的 mine_hit=true）。
+	CountByIntelIDsForUser(ctx context.Context, userID string, intelIDs []int64) (map[int64]int, error)
 }
 
 type watchHitRepo struct{ r *Repo }
@@ -176,15 +177,15 @@ func (r *watchHitRepo) DeleteByUserAndType(ctx context.Context, userID, matchTyp
 	return err
 }
 
-func (r *watchHitRepo) CountByIntelIDs(ctx context.Context, intelIDs []int64) (map[int64]int, error) {
+func (r *watchHitRepo) CountByIntelIDsForUser(ctx context.Context, userID string, intelIDs []int64) (map[int64]int, error) {
 	out := make(map[int64]int, len(intelIDs))
 	if len(intelIDs) == 0 {
 		return out, nil
 	}
 	rows, err := r.r.pool.Query(ctx, `
 		SELECT intel_id, count(*) FROM watch_hits
-		 WHERE intel_id = ANY($1)
-		 GROUP BY intel_id`, intelIDs)
+		 WHERE intel_id = ANY($1) AND (user_id = $2 OR user_id IS NULL)
+		 GROUP BY intel_id`, intelIDs, userID)
 	if err != nil {
 		return nil, err
 	}

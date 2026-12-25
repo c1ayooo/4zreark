@@ -133,39 +133,6 @@ func TestWatchIntelHaystack(t *testing.T) {
 	}
 }
 
-// TestWatchUrgencyScore 紧迫度公式（AGENTS §4.6）：30×KEV + 25×EPSS百分位 +
-// 20×(CVSS/10) + 成熟度加分 + 10×命中我方资产，封顶 100，四舍五入。
-func TestWatchUrgencyScore(t *testing.T) {
-	base := &repo.IntelRow{}
-	if got := watchUrgencyScore(base, false); got != 0 {
-		t.Errorf("空行紧迫度 = %d, want 0", got)
-	}
-	// KEV=30 + EPSS 0.9→22.5 + CVSS 9→18 + T4=25 + 命中=10 → 105.5 → 封顶 100
-	kev := &repo.IntelRow{Kev: true, EpssPercentile: 0.9, CVSSScore: 9, Maturity: "T4"}
-	if got := watchUrgencyScore(kev, true); got != 100 {
-		t.Errorf("KEV+EPSS+CVSS+T4+命中 = %d, want 100", got)
-	}
-	// T0 无命中：KEV=30 + CVSS 7.5→15 → 45
-	mid := &repo.IntelRow{Kev: true, CVSSScore: 7.5}
-	if got := watchUrgencyScore(mid, false); got != 45 {
-		t.Errorf("KEV+CVSS7.5 = %d, want 45", got)
-	}
-	// T2=8：CVSS 4→8 + T2 8 → 16
-	low := &repo.IntelRow{CVSSScore: 4, Maturity: "t2"} // 小写档位同样识别
-	if got := watchUrgencyScore(low, false); got != 16 {
-		t.Errorf("CVSS4+T2 = %d, want 16", got)
-	}
-	// 命中 +10
-	if got := watchUrgencyScore(base, true); got != 10 {
-		t.Errorf("仅命中 = %d, want 10", got)
-	}
-	// 四舍五入：EPSS 0.1 → 2.5 → 3（向上取整）
-	half := &repo.IntelRow{EpssPercentile: 0.1}
-	if got := watchUrgencyScore(half, false); got != 3 {
-		t.Errorf("EPSS 0.1 = %d, want 3", got)
-	}
-}
-
 // TestSanitizeWatchWords 自定义词条清洗：去重、过滤不达标词、截断上限。
 func TestSanitizeWatchWords(t *testing.T) {
 	in := []string{"用友", "用友", "  用友 ", "a", "1234", "泛微", "", "weaver"}

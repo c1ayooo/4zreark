@@ -452,33 +452,42 @@ func (r *intelPocRepo) CountArchivedByIntel(ctx context.Context, intelIDs []int6
 //     变化），避免晋级后紧迫度失真；
 //   - 返回 false 表示守卫未放行（已是更高档或证据不足），不是错误。
 //
-// intelUrgencySetExpr 是成熟度晋级时同一条 UPDATE 里重算紧迫度的 SQL 片段
-// （AGENTS §4.6：30×KEV + 25×EPSS百分位 + 20×(CVSS/10) + 成熟度加分 + 10×命中
-// 我方资产，封顶 100；%d 处填成熟度加分）。列均可空，全部 coalesce。
-// SetEvidenceMaturity（T1/T2）与 IntelMergeRepo.PromoteMaturity（T3/T4）共用。
-const intelUrgencySetExpr = `LEAST(100::numeric, ROUND(
-	  30::numeric * CASE WHEN v.kev THEN 1 ELSE 0 END
-	+ 25::numeric * COALESCE(v.epss_percentile, 0)
+// urgencyExpr 拼紧迫度公式（AGENTS §4.6：30×KEV + 25×EPSS百分位 + 20×(CVSS/10)
+// + 成熟度加分 + 10×命中我方资产，封顶 100）。列均可空，全部 coalesce。
+//
+// kev / epssPercentile / maturityBonus 三个入参都是 SQL 表达式，而且必须是
+// 「这条语句更新之后的值」：UPDATE 的 SET 列表里引用 v.列，拿到的是本语句更新前
+// 的旧值。同一条语句里刚置真的 KEV、刚写入的 EPSS 百分位、刚换的成熟度，不把新值
+// 代进公式就进不了紧迫度——信号同步曾因此让几十万实体的紧迫度缺 EPSS 项。
+// 只刷新 urgency 的语句（RecomputeUrgency）什么都不改，用列本身即可。
+func urgencyExpr(kev, epssPercentile, maturityBonus string) string {
+	return `LEAST(100::numeric, ROUND(
+	  30::numeric * (` + kev + `)
+	+ 25::numeric * (` + epssPercentile + `)
 	+ 20::numeric * (COALESCE(v.cvss_score, 0) / 10.0)
-	+ %d::numeric
+	+ (` + maturityBonus + `)
 	+ 10::numeric * CASE WHEN EXISTS (
 	      SELECT 1 FROM watch_hits h
 	       WHERE h.intel_id = v.id AND h.match_type IN ('word','asset')
 	   ) THEN 1 ELSE 0 END
 ))::int`
+}
 
-// intelUrgencyByMaturityExpr 与 intelUrgencySetExpr 同公式，区别是成熟度加分
-// 按实体当前档位现算（给「不改变成熟度、只刷新信号」的 UPDATE 用）。
-const intelUrgencyByMaturityExpr = `LEAST(100::numeric, ROUND(
-	  30::numeric * CASE WHEN v.kev THEN 1 ELSE 0 END
-	+ 25::numeric * COALESCE(v.epss_percentile, 0)
-	+ 20::numeric * (COALESCE(v.cvss_score, 0) / 10.0)
-	+ CASE v.maturity WHEN 'T4' THEN 25 WHEN 'T3' THEN 15 WHEN 'T2' THEN 8 WHEN 'T1' THEN 3 ELSE 0 END
-	+ 10::numeric * CASE WHEN EXISTS (
-	      SELECT 1 FROM watch_hits h
-	       WHERE h.intel_id = v.id AND h.match_type IN ('word','asset')
-	   ) THEN 1 ELSE 0 END
-))::int`
+// 公式各项读列的表达式（语句没有改这一列时用）。
+const (
+	urgencyKevColumn            = `CASE WHEN v.kev THEN 1 ELSE 0 END`
+	urgencyEpssPercentileColumn = `COALESCE(v.epss_percentile, 0)`
+	urgencyMaturityByColumn     = `CASE v.maturity WHEN 'T4' THEN 25 WHEN 'T3' THEN 15 WHEN 'T2' THEN 8 WHEN 'T1' THEN 3 ELSE 0 END`
+)
+
+// intelUrgencySetExpr 是成熟度晋级时同一条 UPDATE 里重算紧迫度的 SQL 片段：
+// %d 处填新档位的加分（晋级后的档位这条语句才知道，不能读列）。
+// SetEvidenceMaturity（T1/T2）与 IntelMergeRepo.PromoteMaturity（T3/T4）共用。
+var intelUrgencySetExpr = urgencyExpr(urgencyKevColumn, urgencyEpssPercentileColumn, "%d::numeric")
+
+// intelUrgencyByMaturityExpr 与 intelUrgencySetExpr 同公式，成熟度加分按实体
+// 当前档位现算，给「不改变 KEV / EPSS / 成熟度、只刷新紧迫度」的语句用。
+var intelUrgencyByMaturityExpr = urgencyExpr(urgencyKevColumn, urgencyEpssPercentileColumn, urgencyMaturityByColumn)
 
 // authoritativeCarrierOrigins 是 T3「权威来源」的载体来源集合（AGENTS §4.6：
 // 官方 verified 模板 / 厂商公告 PoC / Exploit-DB）。SQL IN 列表里的字面量。

@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log"
 	"strings"
 
 	"github.com/c1ayooo/4zreark/internal/kernel"
@@ -17,9 +19,11 @@ import (
 // 供治理域与匹配缓存共用。
 //
 // 来源隔离：
-//   - fingers_http 快照 -> source='fingers'（SyncEmbedded）
+//   - fingers_http 快照 -> source='fingers'（SyncEmbedded 出厂兜底，
+//     SyncFingersSnapshot 运行期热更新）
 //   - 模板仓规则 -> source='fingers-template'（SyncTemplateFingers）
 //   - 内置种子 -> source='seed'
+//   - 指纹候选人工确认 -> source='learned'（ConfirmCandidate）
 //   - 用户 custom / 旧版导入的规则永远不会被覆盖或删除（repo 的 upsert
 //     只更新同 source 的行，清理也只删当前 source）。
 
@@ -151,6 +155,68 @@ func (s *FingerprintSyncService) SyncTemplateFingers(ctx context.Context, treeDi
 	return FpSyncStats{
 		Source: g.source, Rules: len(g.rules), Imported: imported,
 		Skipped: convSkipped + g.skipped, Merged: g.merged,
+	}, nil
+}
+
+// SyncFingersSnapshot 把运行期同步下来的 fingers_http 快照（c1ayooo/fingers
+// resources/fingers_http.json.gz，kernel fingers 仓同步回调传入的文件字节）入库，
+// source='fingers'。出厂快照（go:embed）由 SyncEmbedded 落库，那是「发版才更新」
+// 的兜底基线；本入口接 kernel 的 fingers 仓同步，让 fingers 库规则随 commit 热更新。
+// 哈希守卫与模板仓同款：内容没变零写入。ImportUpstream 按 name 幂等 upsert 且
+// 只动同 source 行，custom / learned / 模板仓规则不受影响。
+func (s *FingerprintSyncService) SyncFingersSnapshot(ctx context.Context, gz []byte, upstreamURL string) (FpSyncStats, error) {
+	r := repo.Default()
+	if r == nil {
+		return FpSyncStats{}, errors.New("数据层未初始化")
+	}
+	sum := sha256.Sum256(gz)
+	contentHash := hex.EncodeToString(sum[:])
+	// 哈希守卫：同一份快照重复入库零写入（source.Manager 的 tick 会频繁触发）。
+	metas, err := r.FingerprintSync().ListSources(ctx)
+	if err != nil {
+		return FpSyncStats{}, err
+	}
+	for _, m := range metas {
+		if m.Name == reconfp.SourceFingers && m.ContentHash == contentHash {
+			log.Printf("[kernel] fingers 快照与库内一致，跳过入库（%s）", upstreamURL)
+			return FpSyncStats{Source: reconfp.SourceFingers}, nil
+		}
+	}
+	rules, stats, err := reconfp.ParseFingersHTTP(gz)
+	if err != nil {
+		return FpSyncStats{}, fmt.Errorf("解析 fingers 快照失败: %w", err)
+	}
+	log.Printf("[kernel] fingers 快照解析: 规则 %d 条（跳过 %d）", len(rules), stats.PatternsSkipped)
+	if len(rules) == 0 {
+		return FpSyncStats{Source: reconfp.SourceFingers}, fmt.Errorf("fingers 快照解析结果为空，拒绝入库")
+	}
+	// 复用内置规则集的分组：按 name 合并 OR、算 rule_hash；fingers 来源单独成组。
+	groups := groupEmbeddedRules(rules)
+	var g *fpSyncGroup
+	for i := range groups {
+		if groups[i].source == reconfp.SourceFingers {
+			g = &groups[i]
+			break
+		}
+	}
+	if g == nil || len(g.rules) == 0 {
+		log.Printf("[kernel] fingers 快照分组异常: 解析 %d 条但 fingers 组为空（来源集合：%v）",
+			len(rules), len(groups))
+		return FpSyncStats{Source: reconfp.SourceFingers}, fmt.Errorf("fingers 快照未产生可入库的 fingers 组")
+	}
+	imported, ierr := r.FingerprintSync().ImportUpstream(
+		ctx, reconfp.SourceFingers, upstreamURL, contentHash,
+		g.rules, g.skipped+stats.PatternsSkipped)
+	if ierr != nil {
+		return FpSyncStats{Source: reconfp.SourceFingers}, ierr
+	}
+	NewFingerprintService().Invalidate()
+	return FpSyncStats{
+		Source:   reconfp.SourceFingers,
+		Rules:    len(g.rules),
+		Imported: imported,
+		Skipped:  g.skipped + stats.PatternsSkipped,
+		Merged:   g.merged,
 	}, nil
 }
 

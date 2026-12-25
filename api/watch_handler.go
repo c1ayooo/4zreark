@@ -11,6 +11,7 @@ package api
 
 import (
 	"errors"
+	"log"
 	"strconv"
 	"strings"
 
@@ -56,6 +57,15 @@ func watchUserID(c *gin.Context) (string, bool) {
 
 // mapWatchErr 服务/仓储错误 → HTTP：NotFound 404（跨用户/不存在一律 404，
 // 契约 §0.2-3），其余按 400 返回（服务层错误消息已是中文业务文案）。
+// requestMatch 关注清单的配置变更成功后登记一次全量重算并排队。命中要跟着配置变：
+// 此前改完模式 / 启停 / 词条只刷新页面，命中要等下一轮有新情报入库才跟着变，
+// 看起来就像「配了没用」。排队失败不影响已保存的配置（下一轮同步会兜底重算）。
+func (h *WatchHandler) requestMatch(c *gin.Context, uid string) {
+	if err := h.match.Invalidate(c.Request.Context(), uid); err != nil {
+		log.Printf("[watch] 登记命中重算失败 (user=%s): %v", uid, err)
+	}
+}
+
 func mapWatchErr(c *gin.Context, prefix string, err error) {
 	if errors.Is(err, repo.ErrNotFound) {
 		utils.NotFound(c, "记录不存在")
@@ -159,6 +169,7 @@ func (h *WatchHandler) SetGroupEnabled(c *gin.Context) {
 		mapWatchErr(c, "设置分组启停失败", err)
 		return
 	}
+	h.requestMatch(c, uid)
 	utils.Success(c, gin.H{"slug": c.Param("slug"), "enabled": *body.Enabled})
 }
 
@@ -184,6 +195,7 @@ func (h *WatchHandler) CreateCustomGroup(c *gin.Context) {
 		mapWatchErr(c, "创建自定义分组失败", err)
 		return
 	}
+	h.requestMatch(c, uid)
 	utils.Success(c, gin.H{"slug": slug})
 }
 
@@ -209,6 +221,7 @@ func (h *WatchHandler) UpdateCustomGroup(c *gin.Context) {
 		mapWatchErr(c, "更新自定义分组失败", err)
 		return
 	}
+	h.requestMatch(c, uid)
 	utils.Success(c, gin.H{"slug": c.Param("slug")})
 }
 
@@ -228,6 +241,7 @@ func (h *WatchHandler) DeleteCustomGroup(c *gin.Context) {
 		mapWatchErr(c, "删除自定义分组失败", err)
 		return
 	}
+	h.requestMatch(c, uid)
 	utils.Success(c, nil)
 }
 
@@ -249,6 +263,7 @@ func (h *WatchHandler) CopyBuiltinGroup(c *gin.Context) {
 		mapWatchErr(c, "复制内置分组失败", err)
 		return
 	}
+	h.requestMatch(c, uid)
 	utils.Success(c, gin.H{"slug": slug})
 }
 
@@ -294,11 +309,14 @@ func (h *WatchHandler) UpdateSettings(c *gin.Context) {
 		mapWatchErr(c, "保存生效模式失败", err)
 		return
 	}
+	h.requestMatch(c, uid)
 	utils.Success(c, gin.H{"mode": body.Mode})
 }
 
-// RunMatch 手动触发一轮命中重算（词库级 ＋ 资产级；服务层带 60s 节流，
-// 契约 §C.8 RunMatchThrottled / §C.12 intel.match.throttle_seconds）。
+// RunMatch 手动重算：登记一次全量重算并交给队列，立刻返回。服务层带 60s 节流
+// （契约 §C.8 / §C.12 intel.match.throttle_seconds），节流内返回 throttled=true
+// 而不是报错。词库级全量要扫完整个实体表，不能挂在 HTTP 请求上等结果；资产级
+// 由同一队列的全量作业顺带重算。
 // @Summary 手动重算命中
 // @Tags watch
 // @Produce json
@@ -309,20 +327,44 @@ func (h *WatchHandler) RunMatch(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := h.match.RunMatchThrottled(c.Request.Context(), uid)
+	queued, retryAfter, err := h.match.RequestRecompute(c.Request.Context(), uid)
 	if err != nil {
 		mapWatchErr(c, "命中重算失败", err)
 		return
 	}
-	utils.Success(c, res)
+	// 资产级与用户无关：手动重算时顺带把系统级资产命中也刷一遍。
+	if queued {
+		if aerr := service.EnqueueWatchMatch(c.Request.Context(), ""); aerr != nil {
+			log.Printf("[watch] 资产级重算入队失败: %v", aerr)
+		}
+	}
+	utils.Success(c, gin.H{"queued": queued, "throttled": !queued, "retry_after": retryAfter})
 }
 
-// ListHits 我的命中列表：个人词库命中 ＋ 系统级资产命中统一返回
-// （repo 合并口径；match_type 可筛）。
-//
-// 命中行本身不含情报标题/编号（watch_hits 只存 intel_id），契约 §E.2 的
-// title/vp_id/host 字段需要一次 intel 批量反查——repo 侧尚无按 id 批量取
-// 实体的方法（归 Repo 补），这些字段先不返回，前端按可选字段渲染。
+// MatchStatus 「命中我方」状态卡：两个来源（关注词库 / 站点指纹）各自就绪到
+// 什么程度，给情报列表的空状态与关注清单的提示用。
+// @Summary 命中来源状态
+// @Tags watch
+// @Produce json
+// @Success 200 {object} map[string]interface{}
+// @Router /api/watch/match/status [get]
+func (h *WatchHandler) MatchStatus(c *gin.Context) {
+	uid, ok := watchUserID(c)
+	if !ok {
+		return
+	}
+	st, err := h.match.Status(c.Request.Context(), uid)
+	if err != nil {
+		utils.InternalError(c, "读取命中状态失败: "+err.Error())
+		return
+	}
+	utils.Success(c, st)
+}
+
+// ListHits 我的命中列表：个人词库命中 ＋ 系统级资产命中统一返回，并带上反查
+// 出来的情报标题 / 编号 / 严重度与站点 host / 项目名（命中行本身只存 intel_id、
+// site_id，契约 §E.2 的展示字段由 service.WatchMatchService.ListHits 补齐）。
+// match_type 可筛。
 // @Summary 命中漏洞列表
 // @Tags watch
 // @Produce json
@@ -360,12 +402,22 @@ func (h *WatchHandler) ListHits(c *gin.Context) {
 			"word":       hit.Word,
 			"evidence":   hit.Evidence,
 			"matched_at": hit.MatchedAt,
+			"vp_id":      hit.VPID,
+			"title":      hit.Title,
+			"cve":        hit.CVE,
+			"severity":   hit.Severity,
+			"maturity":   hit.Maturity,
+			"urgency":    hit.Urgency,
 		}
 		if hit.SiteID > 0 {
 			row["site_id"] = hit.SiteID
 		}
 		if hit.ProjectID > 0 {
 			row["project_id"] = hit.ProjectID
+		}
+		if hit.Host != "" {
+			row["host"] = hit.Host
+			row["project_name"] = hit.ProjectName
 		}
 		out = append(out, row)
 	}

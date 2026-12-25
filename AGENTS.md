@@ -79,7 +79,7 @@
 | --- | --- | --- |
 | 种子与项目 | 7 类种子（domain / cidr / company / repo / app / dict / cert），项目即授权边界 | `service/project_ops_service.go`、`service/seed_*` |
 | 发现流水线 | 子域 → 接管 → 端口 → 指纹 → 爬虫 → JS / 接口 / 目录 / 敏感；分阶段采集 S1–S5 | `service/pipeline/`、`scanner/`、`internal/recon/`、`service/collection_*` |
-| 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 出厂快照（c1ayooo/fingers 镜像，仅内置基线、不再拉取任何第三方规则包）＋ 内置种子与手工规则、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 基线 + 手工 | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/fpscore`、`internal/recon/fingerprint` |
+| 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 快照（c1ayooo/fingers 镜像，双通道：`go:embed` 出厂兜底 ＋ kernel fingers 仓运行期同步热更新 `source='fingers'`，2026-12-25 起）＋ 内置种子与手工规则、**指纹候选被动学习**（`sites.icon_mmh3` 聚类未覆盖图标簇 → `fingerprint_candidates` 待审 → 人工确认转正 `source='learned'`，未确认不参与匹配；每 6 小时自动一轮，指纹库页「候选待审」）、**指纹反哺发布**（learned 规则手动回灌模板仓 `fingers/http/<分类>.yaml`，与 PoC 发布共用 poc_publish 队列/开关/工作克隆；发布令牌独立于监控令牌池，secretbox 加密落库、界面只显掩码，三级回退 库内→ZRE_PUBLISH_TOKEN→监控令牌；指纹库页手动触发，全部写审计）、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 快照 + 手工 + learned（人工确认） | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/kernel/fingerssync.go`、`internal/fpscore`、`internal/recon/fingerprint` |
 | 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档 | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
 | 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak` |
 | 调度与执行 | 任务模板、自动巡航、River 队列、master / worker 节点、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
@@ -97,7 +97,7 @@
 | 03 | PoC 可信度分级 T0–T4 | `triage` 五档裁决；`service/nuclei_service.go` 的 `verified: true` 门槛；哨兵产物的 `verified` 状态与 `verified_at` | — | 晋级全部由数据库按证据放行、只升不降：T1/T2 `IntelPocRepo.SetEvidenceMaturity`，T3/T4 `IntelMergeRepo.PromoteMaturity`（T3 = pass＋快照＋权威来源载体，T4 = `verified` 载体；`verified` 只由验证流水线经 `MarkVerified` 写入）；入口 `IntelPocService.RecomputeMaturity`。紧迫度 `ComputeUrgency`；高危待捕 `ListHunting` ＋ `RunHunting` |
 | 04 | AI 防投毒与代码安全审计 | `internal/recon/triage`（恶意特征表 ＋ 预编译二进制判定）；`sentinel_deep.go` 的 LLM 代码审计；`internal/evidenceguard` | `ghintel/guard.go`（`Inspect`：safe / suspicious / dangerous；`Sanitize`：去控制字符）；`ghintel/quarantine`（SHA-256 内容寻址隔离区）；`rules.json` 91 条凭据规则 | L1（`service/intel_poc_service.go`，归档时恒跑）＋ L2（`service/poc_audit_service.go`，`intel.audit.l2_enabled` 默认关）；结果追加 `vuln_intel_poc_audits`，实体投毒风险取全载体最大值 |
 | 05 | PoC 自动归档与验证工作台 | `service/poc_service.go`、`nuclei_service.go`、`nuclei_denylist.go`、`internal/pocengine`（neutron 进程内执行）；`internal/verifyrunner`；`internal/sentinelsandbox`；`service/sentinel_repro.go`、`sentinel_pocverify.go`、`cmd/pocsmith` | `source`（模板仓按 commit 同步、原子换入、回退、退避） | 载体索引 `vuln_intel_pocs`：GitHub 仓库载体走归档下载（`ArchiveArtifact` / `ArchiveEntity`），内容已在本地的不出网直接接入（`service/intel_adopt.go`：哨兵 verified 产物、PoC 库模板）；快照 `vuln_intel_poc_snapshots`；HTTP 报文推演 `DeriveHTTPPairs`（不发包）；离线案件 `service/intel_case.go`；模板仓发布 `service/template_publisher.go`（队列 `poc_publish`，`poc_publish.enabled` 默认关） |
-| 06 | 个人资产监控与精准匹配 | `service/intel_asset_match.go`（情报 × 指纹命中 → `asset_events`，刻意不建漏洞记录） | `intel/link.go`（资产指纹令牌与 CPE 的交集匹配） | 内置产品库 `service/watch_seed.go`（启动时幂等落库）；关注清单与命中 `service/watch_service.go` / `watch_match_service.go`（词库级 ＋ 站点级，`watch_hits`）；按用户隔离 |
+| 06 | 个人资产监控与精准匹配 | `service/intel_asset_match.go`（情报 × 站点指纹 → 系统级 `watch_hits` ＋ `asset_events`，刻意不建漏洞记录） | `intel/link.go`（资产指纹令牌与 CPE 的交集匹配；`LinkAssetsToVulns` 绑定内核自己的 assets 表用不上，纯函数 techTokens / cpeTokens / techAliases 已移植到 `internal/componentprofile/cpe_link.go`） | 关注清单 `service/watch_service.go`；命中引擎 `service/watch_match_service.go`（词库级：按用户私有，`(updated_at, id)` 水线增量匹配、命中持久化，生效词库变更或首次运行时全量重算，生效词库为空时命中清零）＋ `service/intel_asset_match.go`（资产级：系统级、全体可见，全量无状态重算，只关联 KEV 或成熟度 ≥ T1 的实体，三个桥＝受影响组件 CPE 键 / PoC 模板边 / 内置词库分组，新落的站点指纹下一轮即关联）；仓储 `repo/intel_match_repo.go`；内置产品库 `service/watch_seed.go`（启动时幂等落库） |
 | 07 | 自定义漏洞订阅与即时告警 | `service/notify`（钉钉 / 飞书 / 企业微信 / Telegram / 邮件 / Webhook；级别门槛、来源开关、冷却、脱敏） | — | 订阅规则 `service/sub_service.go`（`sub_rules`）；投递器 `service/notify/delivery.go`（`DeliverIntel`：规则匹配 → 渠道 → 去重 → 每用户每日 20 条额度 → 脱敏），投递记录 `notify_deliveries`；投递评估走 `notify_deliver` 队列并按情报去重 |
 | 08 | 漏洞态势与数据可视化 | `repo/dashboard_repo.go`；前端 recharts 用法 | — | 聚合 `repo/intel_stats_repo.go`；接口 `/api/intel/stats/{overview,trends,distribution,feeds,poison}`；页面 `pages/intel/OverviewPage.tsx`（UI-DESIGN §6.1） |
 
@@ -105,7 +105,7 @@
 
 | 交汇点 | 做法 | 复用 |
 | --- | --- | --- |
-| 命中我方资产 | 两级结果：① 关注产品词库匹配，所有用户可用；② 真实资产匹配，漏洞 CVE × 项目内站点的指纹命中，给出站点 | `service/intel_asset_match.go`、`componentprofile.MineCVEEdges`、`fingerprint_hits` |
+| 命中我方资产 | 两级结果，任一命中即出现在情报列表「命中我方」（`?mine=1`）：① **词库级**——生效关注词库（关注清单，按用户私有）匹配情报的标题 / 摘要 / 描述 / 受影响组件 / 标签；② **资产级**——情报受影响组件（CPE）≡ 项目内站点识别出的指纹产品，给出站点；站点来自信息收集（种子 → 扫描 → 指纹），**不在这里手工填**。资产级只关联「值得处置」的情报（KEV 或成熟度 ≥ T1）：指纹不带版本，一个产品名下全部历史 CVE 都「可能受影响」，不过滤就是噪音。**配置入口**：威胁情报 → 关注与订阅 → 关注清单（模式 / 内置分组启停 / 自定义产品），配置一变即排队全量重算；情报列表「命中我方」的空状态会指出两个来源各自缺什么、去哪配（`GET /api/watch/match/status`） | `service/intel_asset_match.go`、`service/watch_match_service.go`、`internal/componentprofile/cpe_link.go`、`componentprofile.MineCVEEdges`、`fingerprint_hits` |
 | 资产页里的情报 | 资产详情展示与之相关的情报与漏洞 | 现有的资产漏洞维度 |
 | 站点可达性验证 | 站点可达性验证页 `/verifications`：可达性历史与失败原因、强制复验、批量核验、失联删除，按项目批量重置 attempts 后下一轮回归立即重跑；漏洞级验证状态仍落漏洞管理台账，不经此页 | `service/verification_ops_service.go`（探测复用 `VerifyService`）、`service/vuln_verify_service.go` |
 | 扫描漏洞 ↔ 情报实体 | 扫描发现的漏洞留在 `vulnerabilities`，经 `intel_id` 与 `cve_id[]` 关联情报实体，两张表不合并 | `repo/vuln_repo.go` |
@@ -165,12 +165,13 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 | `sentinel_repro` 及 PoC 靶场验证队列 | 由 `cmd/pocsmith` 消费 | 各 1 |
 | `sentinel_artifacts` | 哨兵产物生成 | 1 / 25m |
 | `collection_gate` | 采集结果的 AI 影子判定 | 4 / 30m |
-| `intel_ingest`、`intel_report`、`poc_audit`、`watch_match`、`notify_deliver` | 情报模块：归并、按范围研判、防投毒审计、关注匹配、订阅投递 | 2、2、2、2、4 / 10m |
+| `intel_ingest`、`intel_signal`、`intel_report`、`poc_audit`、`watch_match`、`notify_deliver` | 情报模块：归并、内核信号对齐（KEV / EPSS / 裸标题回填——归并一轮后排一次，按批 5000 行、时间片 2 分钟，追不平 `river.JobSnooze(0)` 续排；不内联在归并里：EPSS 首次到位是 43 万行的整表 UPDATE，一条语句必撞 statement_timeout）、按范围研判、防投毒审计、关注匹配（全量作业＝资产级全量重算 ＋ 逐用户词库级增量；单用户作业＝关注清单配置变更或手动重算触发的全量重算；增量积压时返回 `river.JobSnooze(0)` 续排）、订阅投递 | 2、1、2、2、2、4 / 10m |
 | `poc_publish` | 载体发布到模板仓（`poc_publish.enabled` 默认关） | 1 / 20m |
 
 - 并发预算 `ComputeConcurrencyBudget`：超出连接池上限时按"Gate → 情报队列 → 通用队列 → 探测"的顺序压，不动 `scan`。
-- **情报模块队列**（✅）：`intel_ingest`（归并）、`intel_report`（按触发范围研判）、`poc_audit`（L1/L2 审计）、
-  `watch_match`（关注匹配）、`notify_deliver`（订阅投递）共用一个 River 客户端（`service/intel_queue.go`），
+- **情报模块队列**（✅）：`intel_ingest`（归并）、`intel_signal`（内核信号对齐，归并作业收尾触发 ＋ 定时器兜底）、
+  `intel_report`（按触发范围研判）、`poc_audit`（L1/L2 审计）、`watch_match`（关注匹配）、`notify_deliver`（订阅投递）
+  共用一个 River 客户端（`service/intel_queue.go`），
   `poc_publish`（模板仓发布，单 worker 串行）单独一个（`service/template_publisher.go`）。触发：内核同步每轮结束
   （`kernel.SyncScheduler.SetAfterRound`）、vulnmonitor 每轮落库（`WithAfterPoll`）、模板仓同步回调、启动首轮；
   作业内部需要续排时用 `river.JobSnooze(0)`（参数去重对运行中的作业也生效，再入队同参数作业会被吸收）。
@@ -226,7 +227,7 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   晋级只由证据驱动：T4 只能由验证流水线写入；人工只能降级并记录理由，不能手动升到 T4。
 - **代码等级**：质量分 0–100 → `S ≥ 90`、`A 80–89`、`B 70–79`、`C < 70`（按原型的 95/S、92/S、88/A 推断）。
 - **投毒风险**：取该漏洞全部载体审计结果的最大值；≥40% 显示"疑似投毒"（≥70% 用红色），计入总览"投毒预警 & 噪音拦截"的计数。
-- **紧迫度指数**：0–100，`round(min(100, 30×KEV + 25×EPSS百分位 + 20×(CVSS/10) + 成熟度加分[T4=25/T3=15/T2=8/T1=3/T0=0] + 10×命中我方资产))`；列表默认按紧迫度降序。
+- **紧迫度指数**：0–100，`round(min(100, 30×KEV + 25×EPSS百分位 + 20×(CVSS/10) + 成熟度加分[T4=25/T3=15/T2=8/T1=3/T0=0] + 10×命中我方资产))`；情报列表默认以 CVE 编号为准（2026-12-25 修订：编号新→旧、同年内序号大在前——紧迫度偏爱 KEV+T3 的多年老漏洞，作默认会让 2010-2017 老 KEV 霸屏）；紧迫度降序为次选排序，高危待捕队列仍按紧迫度。**写入纪律**（2026-12-25）：公式只在 `repo.urgencyExpr` 一处拼装；同一条 UPDATE 里改了 KEV / EPSS / 成熟度的语句必须把**更新后的值**代入（SET 列表里读 `v.列` 拿到的是本语句更新前的旧值，信号同步曾因此让 38 万实体的紧迫度缺 EPSS 项），命中增删后对涉及的实体调 `RecomputeUrgency`（分批，不动 updated_at）；存量纠正用 `docs/sql/backfill_intel_urgency.sql`（幂等，逐批提交）。
 - **高危待捕**：严重或高危且成熟度 < T2 的情报实体，后台持续为其检索新载体。
   检索动作在 `internal/kernel/hunt.go`（`HuntPoCs`：按 CVE 名单查 GitHub → 写内核 `vuln_pocs`，限速与收工条件对齐内核 `syncPoCs`），
   编排在 `service/intel_hunt.go`（`IntelPocService.Hunt`：按 `vuln_intel.hunted_at` 轮转，每 5 分钟 20 个实体、同一实体 7 天不重查；
@@ -265,6 +266,16 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   校验与操作日志审计；`PUT /api/vuln-intel/settings` 的 `module` 对象）、`service/intel_hunt.go`（检索轮转）、
   `internal/kernel/hunt.go`（GitHub 检索适配）、`api/intel_v2_handler.go` 同文件复用；前端 `pages/intel/components/IntelSettingsModal.tsx`（仅管理员）。
 - 防投毒审计：L1 规则在 `service/intel_poc_service.go`，L2 与编排在 `service/poc_audit_service.go`（未建独立包）。
+- 指纹反哺发布与发布配置：发布配置（独立令牌/仓址）`service/publish_config.go`、
+  发布编排 `service/fingerprint_publish.go`、接口 `api/publish_config_handler.go`
+  （`/api/publish/config*`、`/api/governance/fingerprint-publish*`）、DSL→regexps 翻译器
+  `internal/recon/fingerprint/publish.go`、fingers YAML 视图与整树校验 `internal/kernel/fingerspublish.go`、
+  发布日志表 `fingerprint_publish_log`；前端在情报模块设置弹窗「发布」区与指纹库规则行。
+- 指纹候选与 fingers 快照热更新：候选服务 `service/fingerprint_candidate_service.go`、
+  候选仓储 `repo/fingerprint_candidate_repo.go`、接口 `api/fingerprint_candidate_handler.go`
+  （挂 `/api/governance/fingerprint-candidates*`），前端在指纹库页「候选待审」段；
+  fingers 快照仓同步适配在 `internal/kernel/fingerssync.go`（main.go 装配，
+  `ZRE_FINGERS_REPO` / `ZRE_FINGERS_REF` / `ZRE_FINGERS_DIR` 可覆盖）。
 - 前端：导航「模块→工作区→页签」三层模型唯一事实源 `components/layout/nav.ts`，页内页签条
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
@@ -409,3 +420,4 @@ docker compose up -d --build app
 - 本仓：[docs/UI-DESIGN.md](docs/UI-DESIGN.md)（§12 是原型图 P01–P08 的索引）。
 - 4zrecon：`AGENTS.md`（内核的硬规则）、`docs/bindings.md`（绑定契约）。
 - 基座：`docs/backend/guide/` 下的 `architecture.md`、`queue.md`、`database.md`、`nodes.md`。
+- 未完成事项：[docs/backend/guide/pending-work.md](docs/backend/guide/pending-work.md)（每项带「怎么验才算完」，做完即删）；已知缺陷见同目录 `pending-fixes.md`。

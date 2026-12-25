@@ -84,10 +84,17 @@ type WatchCategoryCountJSON struct {
 }
 
 // WatchOverviewStatsJSON 是清单状态卡统计。
+// WatchOverviewStatsJSON 是清单状态卡统计。enabled_* 是「开关打开了多少」，
+// effective_* 是「当前生效模式下真正参与匹配多少」——两者在「仅用我的」模式下
+// 不一样（内置分组开着也不生效），页面要用 effective_* 说明命中来源是否为空。
 type WatchOverviewStatsJSON struct {
-	GroupTotal    int64 `json:"group_total"`
-	WordTotal     int   `json:"word_total"`
-	EnabledGroups int   `json:"enabled_groups"`
+	GroupTotal           int64 `json:"group_total"`
+	WordTotal            int   `json:"word_total"`
+	EnabledGroups        int   `json:"enabled_groups"`
+	BuiltinEnabledGroups int   `json:"builtin_enabled_groups"`
+	CustomEnabledGroups  int   `json:"custom_enabled_groups"`
+	EffectiveGroups      int   `json:"effective_groups"`
+	EffectiveWords       int   `json:"effective_words"`
 }
 
 // WatchOverview 一次取全 P07 清单状态卡数据。
@@ -135,6 +142,10 @@ func (s *WatchService) Overview(ctx context.Context, userID string) (*WatchOverv
 	if err != nil {
 		return nil, fmt.Errorf("读取用户关注清单失败: %w", err)
 	}
+	effective, err := r.UserWatch().EnabledWordIndex(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("读取生效词库失败: %w", err)
+	}
 	cats, err := r.WatchProducts().GroupCategories(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("读取分类计数失败: %w", err)
@@ -153,7 +164,13 @@ func (s *WatchService) Overview(ctx context.Context, userID string) (*WatchOverv
 		Categories:    make([]WatchCategoryCountJSON, 0, len(cats)),
 		Stats:         WatchOverviewStatsJSON{GroupTotal: total},
 	}
-	enabled := 0
+	enabled, builtinEnabled, customEnabled := 0, 0, 0
+	for _, e := range effective {
+		if len(e.Words) > 0 {
+			out.Stats.EffectiveGroups++
+			out.Stats.EffectiveWords += len(e.Words)
+		}
+	}
 	for _, g := range builtinRows {
 		pg := WatchProductGroupJSON{
 			Slug: g.Slug, Name: g.Name, Category: g.Category, PathLabel: g.PathLabel,
@@ -166,6 +183,7 @@ func (s *WatchService) Overview(ctx context.Context, userID string) (*WatchOverv
 		}
 		if pg.Enabled {
 			enabled++
+			builtinEnabled++
 		}
 		for _, w := range g.Words {
 			pg.Words = append(pg.Words, WatchWordEntryJSON{Word: w.Word, WordType: w.WordType})
@@ -188,12 +206,14 @@ func (s *WatchService) Overview(ctx context.Context, userID string) (*WatchOverv
 		out.CustomGroups = append(out.CustomGroups, ug)
 		if row.Enabled {
 			enabled++
+			customEnabled++
 		}
 	}
 	for _, c := range cats {
 		out.Categories = append(out.Categories, WatchCategoryCountJSON{Category: c.Category, Count: c.Count})
 	}
 	out.Stats.EnabledGroups = enabled
+	out.Stats.BuiltinEnabledGroups, out.Stats.CustomEnabledGroups = builtinEnabled, customEnabled
 	return out, nil
 }
 

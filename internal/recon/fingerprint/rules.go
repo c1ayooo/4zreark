@@ -7,17 +7,24 @@ import (
 	"sync"
 )
 
-// 来源标识。指纹规则源只有三类：模板仓（fingers-template）+ fingers_http
-// 出厂快照 + 种子/手工。
+// 来源标识。指纹规则源四类：模板仓（fingers-template）+ fingers_http
+// 快照（出厂兜底 + 运行期热更新）+ 种子/手工 + 指纹候选人工确认（learned）。
 const (
 	SourceCustom = "custom"
 	// fingers 引擎自维护 HTTP 指纹（chainreactors/fingers resources/ 的规范化
 	// 数据翻译，出厂快照钉在 c1ayooo/fingers 镜像）——4zrcin/cyber-harness
-	// 同引擎同源。
+	// 同引擎同源。运行期经 kernel fingers 仓同步热更新（SyncFingersSnapshot）。
 	SourceFingers = "fingers"
 	// 模板仓（4zrecon-template fingers/ 的 regexps 规则，kernel 翻译入库，
 	// 随 commit 同步自动更新）。
 	SourceTemplate = "fingers-template"
+	// 指纹候选人工确认后转正（ConfirmCandidate）：被动学习从 sites.icon_mmh3
+	// 聚类出未覆盖图标簇，管理员确认前只是候选表里的一行、不参与匹配。
+	// 硬规则 13（为什么自研候选管道）：已调研 NebulaFinger / EHole /
+	// FingerprintHub / Pyxis / FingerScan 等，均只做「现成规则匹配」或人工
+	// 规则仓维护，无从流量自动产出可复用规则的成熟实现；NebulaFinger 的
+	// 动态指纹捕获仍在 TODO 且无 LICENSE——只借鉴 favicon 聚类思路，不引代码。
+	SourceLearned = "learned"
 )
 
 // Rule 一条指纹规则(未编译形态,来源解析/种子的产物)。

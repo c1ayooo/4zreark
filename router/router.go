@@ -290,6 +290,12 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 				protected.GET("/cruise/v2/overview", middleware.RequirePermission("asset:read"), seedCollectionHandler.CruiseOverview)
 				protected.GET("/governance/fingerprints", middleware.RequirePermission("fingerprint:read"), govHandler.ListFingerprints)
 				protected.GET("/governance/fingerprints/sources", middleware.RequirePermission("fingerprint:read"), govHandler.FingerprintSources)
+				// 指纹候选（被动学习最小闭环）：待审列表 / 手动分析 / 确认 / 驳回
+				fpCandHandler := api.NewFingerprintCandidateHandler()
+				protected.GET("/governance/fingerprint-candidates", middleware.RequirePermission("fingerprint:read"), fpCandHandler.ListCandidates)
+				protected.POST("/governance/fingerprint-candidates/run", middleware.RequirePermission("fingerprint:write"), fpCandHandler.RunCandidates)
+				protected.POST("/governance/fingerprint-candidates/:id/confirm", middleware.RequirePermission("fingerprint:write"), fpCandHandler.ConfirmCandidate)
+				protected.POST("/governance/fingerprint-candidates/:id/reject", middleware.RequirePermission("fingerprint:write"), fpCandHandler.RejectCandidate)
 				protected.POST("/governance/fingerprints/sync", middleware.RequirePermission("fingerprint:write"), govHandler.SyncFingerprints)
 				protected.POST("/governance/fingerprints", middleware.RequirePermission("fingerprint:write"), govHandler.UpsertFingerprint)
 				protected.POST("/governance/fingerprints/preview", govHandler.PreviewFingerprint)
@@ -298,6 +304,14 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 				protected.POST("/governance/fingerprints/bulk", middleware.RequirePermission("fingerprint:write"), fpImportHandler.BulkToggle)
 				protected.DELETE("/governance/fingerprints/:name", middleware.RequirePermission("fingerprint:write"), govHandler.DeleteFingerprint)
 				protected.POST("/governance/fingerprints/:name/toggle", middleware.RequirePermission("fingerprint:write"), govHandler.ToggleFingerprint)
+				// 指纹反哺发布（learned → 模板仓 fingers/）：手动触发 + 发布日志；
+				// 发布配置（仓址 + 独立发布令牌，与监控令牌池分离）
+				pubCfgHandler := api.NewPublishConfigHandler()
+				protected.POST("/governance/fingerprint-publish", middleware.RequirePermission("fingerprint:write"), pubCfgHandler.PublishFingerprintRule)
+				protected.GET("/governance/fingerprint-publish/log", middleware.RequirePermission("fingerprint:read"), pubCfgHandler.PublishLog)
+				protected.GET("/publish/config", middleware.RequirePermission("settings:write"), pubCfgHandler.GetConfig)
+				protected.PUT("/publish/config", middleware.RequirePermission("settings:write"), pubCfgHandler.SaveConfig)
+				protected.POST("/publish/config/verify", middleware.RequirePermission("settings:write"), pubCfgHandler.VerifyToken)
 			}
 
 			// User routes
@@ -533,6 +547,7 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 				watchGroup.GET("/settings", watchHandler.GetSettings)
 				watchGroup.PUT("/settings", watchHandler.UpdateSettings)
 				watchGroup.POST("/match/run", watchHandler.RunMatch)
+				watchGroup.GET("/match/status", watchHandler.MatchStatus)
 				watchGroup.GET("/hits", watchHandler.ListHits)
 				// 个人推送渠道（契约 §C.10/§D.6 scope 语义；走 NotifyManager 的
 				// user 作用域变体，密钥掩码回显、登录即可）。

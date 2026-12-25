@@ -14,7 +14,7 @@ import {
   AlertTriangle,
   Clock,
 } from 'lucide-react'
-import { Pagination, Select } from 'antd'
+import { Pagination, Select, Tooltip } from 'antd'
 import { intelV2Api, type IntelItem, type IntelSeverity, type IntelSort, type IntelTier } from '@/api/intelV2'
 import StatCard from '@/components/intel/StatCard'
 import SeverityPill from '@/components/intel/SeverityPill'
@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils'
 import SegmentedControl from './components/SegmentedControl'
 import FilterChip from './components/FilterChip'
 import IntelSettingsModal from './components/IntelSettingsModal'
+import MineEmptyHint from './components/MineEmptyHint'
 import IntelPage from './IntelPage'
 import { useAuthStore } from '@/store/auth'
 import { fmtCvss, fmtDate, fmtEpss, fmtRelative } from './components/time'
@@ -59,6 +60,7 @@ const TIER_CHIPS: { value: IntelTier; label: string }[] = [
 ]
 
 const SORT_OPTIONS = [
+  { value: 'cve', label: 'CVE 编号·最新（默认）' },
   { value: 'urgency', label: '按成熟度/紧迫度' },
   { value: 'first_seen', label: '按最新公开' },
   { value: 'created', label: '按最早入库' },
@@ -99,7 +101,7 @@ export default function IntelListPage() {
   const mineParam = searchParams.get('mine')
   const mineHit = mineParam === '1' || mineParam === 'true'
   const year = searchParams.get('year') || ''
-  const sort = (searchParams.get('sort') as IntelSort) || 'urgency'
+  const sort = (searchParams.get('sort') as IntelSort) || 'cve'
   const urlQ = searchParams.get('q') || ''
   const page = Math.max(1, Number(searchParams.get('page')) || 1)
 
@@ -402,7 +404,8 @@ export default function IntelListPage() {
 
       {/* 预设视图（可直链，§6.2）：三枚芯片只操作既有 URL 参数——
           高危待捕 = ?tier=hunting（服务端 ListHunting 口径＝严重/高危且成熟度 < T2）；
-          命中我方 = ?mine=1（词库或真实资产命中任一）；
+          命中我方 = ?mine=1（词库或真实资产命中任一；「命中我方」是唯一入口，悬停说明口径，
+          空结果时下方给 MineEmptyHint 讲两个来源的规模与出口）；
           投毒预警：GET /api/intel 无投毒过滤参数（repo.IntelFilter 无该字段），置灰占位。 */}
       <div className="flex flex-wrap items-center gap-2">
         <span className="shrink-0 text-xs text-ink-5">预设视图</span>
@@ -414,20 +417,31 @@ export default function IntelListPage() {
         >
           高危待捕
         </FilterChip>
-        <FilterChip
-          icon={Crosshair}
-          active={mineHit}
-          pressed={mineHit}
-          onClick={() => patchParams({ mine: mineHit ? null : '1', page: null })}
+        <Tooltip
+          title={
+            '命中我方 ＝ ① 关注词库命中：我方产品词 × 情报标题/描述/受影响组件；' +
+            '② 站点指纹命中：情报受影响组件 × 项目内站点的指纹（只关联 KEV 在野或已有 PoC 的情报）。' +
+            '我方产品在「关注清单」里维护。'
+          }
         >
-          命中我方
-        </FilterChip>
+          {/* FilterChip 不转发 ref，包一层 DOM 节点让 Tooltip 定位（antd Tooltip 需要 ref 挂到元素上） */}
+          <span className="inline-flex">
+            <FilterChip
+              icon={Crosshair}
+              active={mineHit}
+              pressed={mineHit}
+              onClick={() => patchParams({ mine: mineHit ? null : '1', page: null })}
+            >
+              命中我方
+            </FilterChip>
+          </span>
+        </Tooltip>
         <FilterChip icon={AlertTriangle} disabled title="列表接口暂不支持按投毒风险筛选，可先看详情页的疑似投毒标记">
           投毒预警
         </FilterChip>
       </div>
 
-      {/* 筛选条：搜索（防抖 300ms）/ 严重度分段 / 仅无 CVE / 命中我方资产 / 年份 / 排序 / 总数 */}
+      {/* 筛选条：搜索（防抖 300ms）/ 严重度分段 / 仅无 CVE / 年份 / 排序 / 总数 */}
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative w-[260px] max-w-full">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-6" aria-hidden />
@@ -451,13 +465,6 @@ export default function IntelListPage() {
         >
           仅无 CVE 洞
         </FilterChip>
-        <FilterChip
-          icon={Crosshair}
-          active={mineHit}
-          onClick={() => patchParams({ mine: mineHit ? null : '1', page: null })}
-        >
-          命中我方资产
-        </FilterChip>
         <Select
           size="small"
           value={year || null}
@@ -469,7 +476,7 @@ export default function IntelListPage() {
         <Select
           size="small"
           value={sort}
-          onChange={(v) => patchParams({ sort: v === 'urgency' ? null : v, page: null })}
+          onChange={(v) => patchParams({ sort: v === 'cve' ? null : v, page: null })}
           className="min-w-[140px]"
           options={SORT_OPTIONS}
         />
@@ -519,11 +526,16 @@ export default function IntelListPage() {
           </div>
         ) : items.length === 0 ? (
           <div className="py-10">
-            <EmptyState
-              icon={Shield}
-              title="没有匹配的漏洞情报"
-              description="调整分层芯片、严重度或关键词后再试；数据来自统一情报实体的多源归并与同步任务。"
-            />
+            {mineHit ? (
+              // 「命中我方」空态：讲清两个命中来源的当前规模与维护出口（§6.2）
+              <MineEmptyHint />
+            ) : (
+              <EmptyState
+                icon={Shield}
+                title="没有匹配的漏洞情报"
+                description="调整分层芯片、严重度或关键词后再试；数据来自统一情报实体的多源归并与同步任务。"
+              />
+            )}
           </div>
         ) : (
           <div>

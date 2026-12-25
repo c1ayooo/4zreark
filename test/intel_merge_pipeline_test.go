@@ -117,6 +117,26 @@ func TestIntelUnifiedEntityPipeline(t *testing.T) {
 		t.Fatalf("别名应恰好是 (cve, %s): %+v err=%v", cve, aliases, err)
 	}
 
+	// ---- 归并不能抹掉「命中我方」加分：紧迫度在库里按公式现算（含命中项）。
+	// 曾经把 Go 侧按「未命中」算的值写回，有命中的实体每被归并碰一次就丢 10 分。
+	hitUser := fmt.Sprintf("zzt%021d", time.Now().UnixNano()) // user_id 是 24 位字符
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		_, _ = r.Pool().Exec(cctx, `DELETE FROM watch_hits WHERE user_id = $1`, hitUser)
+	})
+	if err := r.IntelMatch().ReplaceUserWordHits(ctx, hitUser, []repo.WatchHitInsert{
+		{UserID: hitUser, IntelID: row.ID, MatchType: "word", Slug: "zz", Word: "zz", Evidence: "zz 夹具命中"},
+	}); err != nil {
+		t.Fatalf("写词库命中失败: %v", err)
+	}
+	if err := r.IntelMatch().RecomputeUrgency(ctx, []int64{row.ID}); err != nil {
+		t.Fatalf("重算紧迫度失败: %v", err)
+	}
+	if fresh, _ := r.Intels().GetByUniqueKey(ctx, key); fresh.Urgency != 60 {
+		t.Fatalf("有命中时紧迫度 = %d, want 60（50 + 10×命中我方）", fresh.Urgency)
+	}
+
 	// ---- 重复归并：幂等，不产生第二个实体。
 	res2, err := merge.MergeOne(ctx, cve, "")
 	if err != nil {
@@ -124,6 +144,16 @@ func TestIntelUnifiedEntityPipeline(t *testing.T) {
 	}
 	if res2.Created != 0 || res2.Merged != 1 {
 		t.Fatalf("重复归并应并入既有实体: %+v", res2)
+	}
+	if fresh, _ := r.Intels().GetByUniqueKey(ctx, key); fresh.Urgency != 60 {
+		t.Fatalf("归并把「命中我方」加分抹掉了: urgency=%d, want 60", fresh.Urgency)
+	}
+	// 撤掉夹具命中：后面的紧迫度断言回到无命中口径。
+	if err := r.IntelMatch().ReplaceUserWordHits(ctx, hitUser, nil); err != nil {
+		t.Fatalf("清夹具命中失败: %v", err)
+	}
+	if err := r.IntelMatch().RecomputeUrgency(ctx, []int64{row.ID}); err != nil {
+		t.Fatalf("重算紧迫度失败: %v", err)
 	}
 	var same int64
 	if err := r.Pool().QueryRow(ctx, `SELECT count(*) FROM vuln_intel WHERE cve = $1`, cve).Scan(&same); err != nil || same != 1 {
@@ -138,7 +168,9 @@ func TestIntelUnifiedEntityPipeline(t *testing.T) {
 	if _, err := r.Pool().Exec(ctx, `UPDATE vuln_cves SET title = 'zz kernel real title' WHERE cve_id = $1`, cve); err != nil {
 		t.Fatalf("更新内核标题失败: %v", err)
 	}
-	if _, err := r.IntelMerge().SyncKernelSignals(ctx); err != nil {
+	// 信号同步按预算分批（生产走 intel_signal 队列）：这里只给一小段预算，验证
+	// 行数少的 KEV / 标题回填段一定先做——EPSS 段可能带着开发库的首次到位积压。
+	if _, _, err := r.IntelMerge().SyncKernelSignals(ctx, 3*time.Second); err != nil {
 		t.Fatalf("SyncKernelSignals: %v", err)
 	}
 	if fresh, _ := r.Intels().GetByUniqueKey(ctx, key); fresh.Title != "zz kernel real title" {

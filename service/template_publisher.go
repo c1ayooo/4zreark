@@ -39,7 +39,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/c1ayooo/4zreark/internal/kernel"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zrecon/intel"
 	"github.com/c1ayooo/4zrecon/template"
@@ -85,8 +84,8 @@ var pocPublishGitMu sync.Mutex
 // IntelPublishService 是模板仓发布的编排入口。零值即生产形态；测试可注入
 // tokenFn / validateFn / remoteURL / cloneDir / settingsFn 五个接缝离线跑 git 流程。
 type IntelPublishService struct {
-	// tokenFn 解析发布凭据；默认 PublishToken（环境变量 → github.env）。
-	tokenFn func() string
+	// tokenFn 解析发布凭据；默认 PublishToken（库内加密值 → 环境变量 → github.env，见 publish_config.go）。
+	tokenFn func(ctx context.Context) string
 	// validateFn 整仓校验；默认 4zrecon template.Validate（error/Blocking 阻断）。
 	validateFn func(dir string) error
 	// remoteURL 返回远端仓地址；默认 https://github.com/<repo>.git（测试注入本地 bare 仓）。
@@ -150,10 +149,8 @@ func (s *IntelPublishService) settings(ctx context.Context) (map[string]string, 
 	return defaultPublishSettings(ctx)
 }
 
-// PublishToken 解析发布凭据（契约 §C.7 的两档）：ZRE_GITHUB_TOKEN 环境变量
-// → $HOME/.config/4zrecon/github.env 的 GH_TOKEN 键。与 kernel.GithubToken
-// 同源复用；日志只允许打「已配置 / 未配置」，绝不打值（硬规则 6）。
-func PublishToken() string { return kernel.GithubToken() }
+// PublishToken 与发布配置移到 publish_config.go（2026-12-25 起令牌三级回退：
+// 库内加密值 → ZRE_PUBLISH_TOKEN → kernel.GithubToken）。
 
 // publishConfig 是一次发布的生效配置。
 type publishConfig struct {
@@ -325,7 +322,7 @@ func (s *IntelPublishService) publishToRepo(ctx context.Context, t publishTarget
 	remoteURL := remote(t.cfg.Repo)
 	token := ""
 	if s.tokenFn != nil {
-		token = strings.TrimSpace(s.tokenFn())
+		token = strings.TrimSpace(s.tokenFn(ctx))
 	}
 	if err := s.ensureClone(ctx, dir, remoteURL, t.cfg.Ref, token); err != nil {
 		return "", err
@@ -571,7 +568,7 @@ func (s *IntelPublishService) PublishStatus(ctx context.Context) (map[string]any
 		"enabled":          cfg.Enabled,
 		"repo":             cfg.Repo,
 		"ref":              cfg.Ref,
-		"token_configured": PublishToken() != "",
+		"token_configured": PublishToken(ctx) != "",
 		"clone_dir":        pocPublishCloneDir(),
 	}
 	if kv, err := s.settings(ctx); err == nil {
@@ -692,6 +689,9 @@ func NewPocPublishQueue(ctx context.Context, pool *pgxpool.Pool, pub *IntelPubli
 	if workerMode {
 		workers2 := river.NewWorkers()
 		river.AddWorker(workers2, &pocPublishWorker{pub: pub})
+		// 指纹反哺发布（learned → fingers/）与 PoC 载体发布同队列串行：
+		// 共用一份工作克隆，pocPublishGitMu 之外再加一层队列级串行。
+		river.AddWorker(workers2, &fingerprintPublishWorker{pub: pub})
 		cfg.Workers = workers2
 		cfg.Queues = map[string]river.QueueConfig{
 			PocPublishQueueName: {MaxWorkers: workers},

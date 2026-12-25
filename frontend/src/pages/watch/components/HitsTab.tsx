@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, RefreshCw, Tag as TagIcon } from 'lucide-react'
@@ -6,6 +6,8 @@ import { Button, Table, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { watchApi, type WatchHit } from '@/api/watch'
 import EmptyState from '@/components/common/EmptyState'
+import { MaturityPill, Tag, SEVERITY_LABELS, toSeverity } from '@/components/intel'
+import type { TagTone } from '@/components/intel/Tag'
 import SegmentedControl from '@/components/intel/SegmentedControl'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
@@ -13,10 +15,10 @@ import { formatDate } from '@/lib/utils'
 
 // 命中记录 Tab（/watch?tab=hits）：关注清单词库命中（word）与真实资产命中（asset）
 // 统一列表，数据源 GET /watch/hits（api/watch.ts 的 watchApi.listHits，按当前账号隔离）。
-// 注意：后端 ListHits 只回 id/intel_id/match_type/slug/word/evidence/matched_at（＋可选
-// site_id/project_id），vp_id/title/severity/host 尚未反查回填（api/watch_handler.go
-// ListHits 注释），所以「漏洞」列只在 vp_id 存在时才给 /intel/:vpId 链接，否则显示
-// 情报 ID 占位——不编造跳转。
+// 行内带情报实体反查字段（vp_id/title/cve/severity/maturity）与资产反查字段（host/project_name）：
+// vp_id 非空才给 /intel/:vpId 详情链接，为空（旧行未归并）只显示「情报 #id」占位，不编造跳转。
+// 「重算命中」走 POST /watch/match/run：立即排队、异步重算（60s 节流），排队后在 6s / 20s
+// 各失效一次命中列表与匹配现状缓存（定时器随组件卸载清理）。
 
 type HitFilter = '' | 'word' | 'asset'
 
@@ -26,20 +28,24 @@ const MATCH_TYPE_LABELS: Record<string, string> = {
   asset: '资产命中',
 }
 
+/** 匹配类型 → 令牌色 Tag（asset＝AI 紫 / word＝信息蓝，对应 UI-DESIGN §5.4 语义档） */
 function MatchTypeTag({ type }: { type: string }) {
   const isAsset = type === 'asset'
   return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium ${
-        isAsset
-          ? 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300'
-          : 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900 dark:bg-sky-950/50 dark:text-sky-300'
-      }`}
-    >
+    <Tag tone={isAsset ? 'ai' : 'blue'}>
       <TagIcon size={10} />
       {MATCH_TYPE_LABELS[type] ?? type}
-    </span>
+    </Tag>
   )
+}
+
+/** 严重度 → Tag 令牌色档（critical/high 红、medium 琥珀、low 蓝、unknown/'' 中性） */
+const SEVERITY_TAG_TONE: Record<string, TagTone> = {
+  critical: 'red',
+  high: 'red',
+  medium: 'core',
+  low: 'blue',
+  unknown: 'neutral',
 }
 
 export default function HitsTab() {
@@ -62,18 +68,40 @@ export default function HitsTab() {
   const hits: WatchHit[] = hitsQuery.data?.data ?? []
   const total = hitsQuery.data?.total ?? 0
 
-  // 手动重算命中：服务端 60s 节流（RunMatchThrottled），重算后刷新当前列表
+  // 排队后的延迟刷新定时器：组件卸载时统一清理
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  useEffect(
+    () => () => {
+      timersRef.current.forEach((t) => clearTimeout(t))
+      timersRef.current = []
+    },
+    []
+  )
+
+  const scheduleRefresh = () => {
+    const fire = () => {
+      queryClient.invalidateQueries({ queryKey: ['watch', 'hits'] })
+      queryClient.invalidateQueries({ queryKey: ['watch', 'match-status'] })
+    }
+    timersRef.current.push(setTimeout(fire, 6_000))
+    timersRef.current.push(setTimeout(fire, 20_000))
+  }
+
+  // 手动重算命中：服务端 60s 节流；queued＝已排队（异步重算，稍后自动失效缓存刷新），
+  // throttled＝节流窗口内重复点击（不是错误）
   const runMatch = useMutation({
     mutationFn: watchApi.runMatch,
     onSuccess: (res) => {
-      const d = res.data ?? {}
-      toast({
-        title: d.throttled ? '刚重算过（60 秒节流内），稍后再试' : '命中重算完成',
-        description: d.throttled
-          ? undefined
-          : `词库命中 ${d.word ?? 0} 条 · 资产命中 ${d.asset ?? 0} 条`,
-      })
-      queryClient.invalidateQueries({ queryKey: ['watch', 'hits'] })
+      const d = res.data
+      if (d.queued) {
+        toast({ title: '已排队重算，通常十几秒内生效' })
+        scheduleRefresh()
+      } else if (d.throttled) {
+        toast({ title: `刚重算过，${d.retry_after} 秒后可再试` })
+      } else {
+        toast({ title: '已提交重算请求' })
+        scheduleRefresh()
+      }
     },
     onError: (e) => toast({ title: '命中重算失败', description: getErrorMessage(e), variant: 'destructive' }),
   })
@@ -82,7 +110,7 @@ export default function HitsTab() {
     {
       title: '时间',
       dataIndex: 'matched_at',
-      width: 160,
+      width: 150,
       render: (v: string) => <span className="text-xs text-muted-foreground">{formatDate(v)}</span>,
     },
     {
@@ -105,38 +133,68 @@ export default function HitsTab() {
     {
       title: '匹配类型',
       dataIndex: 'match_type',
-      width: 110,
+      width: 104,
       render: (_, h) => (
         <Tooltip
           title={
             h.match_type === 'asset'
-              ? '情报 CVE × 项目内站点的真实资产命中'
-              : '情报标题/摘要与关注产品词库的词条命中'
+              ? '情报受影响组件 × 项目内站点的指纹命中'
+              : '情报标题/描述/受影响组件与关注产品词库的词条命中'
           }
         >
-          <MatchTypeTag type={h.match_type} />
+          {/* Tag 不转发 ref，包一层 DOM 节点让 Tooltip 定位 */}
+          <span className="inline-flex">
+            <MatchTypeTag type={h.match_type} />
+          </span>
         </Tooltip>
       ),
     },
     {
+      title: '命中站点',
+      dataIndex: 'host',
+      width: 200,
+      render: (_, h) =>
+        h.match_type === 'asset' && h.host ? (
+          <div className="min-w-0">
+            <div className="truncate font-mono text-sm" title={h.host}>
+              {h.host}
+            </div>
+            {h.project_name && (
+              <div className="mt-0.5 truncate text-[11px] text-muted-foreground" title={h.project_name}>
+                {h.project_name}
+              </div>
+            )}
+          </div>
+        ) : (
+          <span className="text-xs text-muted-foreground">—</span>
+        ),
+    },
+    {
       title: '关联漏洞',
       dataIndex: 'vp_id',
-      width: 260,
+      width: 280,
       render: (_, h) => {
-        // vp_id/title 由后端反查回填后才可跳详情；当前接口未回填（watch_handler.go），
-        // 只显示情报 ID 占位，不渲染假链接。
+        // vp_id 非空＝已归并到统一实体，可跳详情；空串（旧行未归并）只显示情报 ID 占位
         if (h.vp_id) {
+          const sev = toSeverity(h.severity)
           return (
-            <Link to={`/intel/${encodeURIComponent(h.vp_id)}`} className="text-sm text-primary hover:underline">
-              {h.title || h.vp_id}
-            </Link>
+            <div className="min-w-0">
+              <Link
+                to={`/intel/${encodeURIComponent(h.vp_id)}`}
+                className="line-clamp-1 text-sm text-primary hover:underline"
+                title={h.title || h.cve || h.vp_id}
+              >
+                {h.title || h.cve || h.vp_id}
+              </Link>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                {h.cve && <span className="font-mono">{h.cve}</span>}
+                <Tag tone={SEVERITY_TAG_TONE[sev] ?? 'neutral'}>{SEVERITY_LABELS[sev]}</Tag>
+                {h.maturity && <MaturityPill tier={h.maturity} short />}
+              </div>
+            </div>
           )
         }
-        return (
-          <span className="text-xs text-muted-foreground" title="后端尚未回填情报编号（vp_id），暂无法跳转详情">
-            情报 #{h.intel_id}
-          </span>
-        )
+        return <span className="text-xs text-muted-foreground">情报 #{h.intel_id}</span>
       },
     },
   ]
@@ -184,10 +242,10 @@ export default function HitsTab() {
         <EmptyState
           icon={TagIcon}
           title="暂无命中记录"
-          description="关注清单里的产品词命中情报、或情报 CVE 命中项目内真实资产时，这里会留下记录。"
+          description="关注清单生效词库命中情报、或情报受影响组件命中项目内站点的指纹时，这里会留下记录。"
           hints={[
-            '先到「关注清单」启用或添加分组与词条',
-            '等情报同步一轮后点右上「重算命中」',
+            '到「关注清单」维护并启用我方产品词——词库级命中依赖生效词库',
+            '带指纹的站点来自「信息收集」项目种子的扫描结果——资产级命中依赖站点指纹',
             '命中后可经订阅规则推送到飞书 / 钉钉等渠道',
           ]}
         />

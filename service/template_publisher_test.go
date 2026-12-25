@@ -66,7 +66,7 @@ func initBareRepoWithSeed(t *testing.T) string {
 func newTestPublisher(t *testing.T, bare string, validate func(string) error) *IntelPublishService {
 	t.Helper()
 	return &IntelPublishService{
-		tokenFn:    func() string { return "" },
+		tokenFn:    func(context.Context) string { return "" },
 		validateFn: validate,
 		remoteURL:  func(string) string { return bare },
 		cloneDir:   filepath.Join(t.TempDir(), "clone"),
@@ -318,7 +318,7 @@ func TestRedactAuthAndTokenNotInLogs(t *testing.T) {
 		t.Fatalf("脱敏占位缺失: %q", clean)
 	}
 	// gitOut 组装参数时 token 只进 http.extraheader，不进 URL。
-	pub := &IntelPublishService{tokenFn: func() string { return "tok" }}
+	pub := &IntelPublishService{tokenFn: func(context.Context) string { return "tok" }}
 	args := pub.gitExtraArgs("https://github.com/x/y.git", "tok")
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "http.extraheader=AUTHORIZATION: basic ") {
@@ -341,7 +341,7 @@ func TestRedactAuthAndTokenNotInLogs(t *testing.T) {
 // PublishToken 两档解析（环境变量 → ~/.config/4zrecon/github.env）。
 func TestPublishTokenResolution(t *testing.T) {
 	t.Setenv("ZRE_GITHUB_TOKEN", "env-token")
-	if got := PublishToken(); got != "env-token" {
+	if got := PublishToken(context.Background()); got != "env-token" {
 		t.Fatalf("PublishToken = %q, want env-token", got)
 	}
 
@@ -356,7 +356,7 @@ func TestPublishTokenResolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "github.env"), []byte(envFile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := PublishToken(); got != "file-token" {
+	if got := PublishToken(context.Background()); got != "file-token" {
 		t.Fatalf("PublishToken = %q, want file-token", got)
 	}
 }

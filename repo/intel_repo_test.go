@@ -139,13 +139,16 @@ func TestIntelFilterMinMaturityWhitelist(t *testing.T) {
 	}
 }
 
-// 排序白名单：只认三个内键，默认紧迫度降序（AGENTS §4.6）；用户输入
+// 排序白名单：只认三个内键，默认 CVE 编号新→旧（AGENTS §4.6 2026-12-25 修订：
+// 紧迫度偏爱 KEV+T3 的多年老漏洞，作默认会让老 KEV 霸屏，降为次选）；用户输入
 // 进不来 ORDER BY。
 func TestIntelOrderClauseWhitelist(t *testing.T) {
+	cveDesc := " ORDER BY (coalesce((regexp_match(cve, '^CVE-([0-9]{4})-'))[1], '0'))::int DESC," +
+		" (coalesce((regexp_match(cve, '-([0-9]+)$'))[1], '0'))::bigint DESC, created_at DESC, id DESC"
 	cases := map[string]string{
 		"urgency":    " ORDER BY urgency DESC, created_at DESC, id DESC",
-		"":           " ORDER BY urgency DESC, created_at DESC, id DESC",
-		"drop--":     " ORDER BY urgency DESC, created_at DESC, id DESC",
+		"":           cveDesc,
+		"drop--":     cveDesc,
 		"first_seen": " ORDER BY first_seen_at DESC NULLS LAST, id DESC",
 		"created":    " ORDER BY created_at DESC, id DESC",
 	}

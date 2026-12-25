@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Modal, Select, Switch } from 'antd'
+import { Button, Input, Modal, Select, Switch } from 'antd'
 import { intelModuleApi, type IntelModuleSwitch } from '@/api/intel'
+import { publishApi, type PublishConfig } from '@/api/publish'
 import Tag from '@/components/intel/Tag'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
@@ -48,6 +49,61 @@ export default function IntelSettingsModal({ open, onClose }: Props) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<Record<string, string>>({})
+
+  // 发布区（2026-12-25）：独立发布令牌（与监控令牌池分离）＋ 发布仓址。
+  // 令牌保存后只回掩码，永不回显。
+  const [pubDraft, setPubDraft] = useState<{ repo: string; ref: string; token: string }>({
+    repo: '',
+    ref: '',
+    token: '',
+  })
+  const pubQuery = useQuery({
+    queryKey: ['publish-config'],
+    queryFn: () => publishApi.config(),
+    enabled: open,
+  })
+  const pub: PublishConfig | undefined = pubQuery.data?.data
+  useEffect(() => {
+    if (!pub) return
+    setPubDraft({ repo: pub.repo, ref: pub.ref, token: '' })
+  }, [pub])
+
+  const pubDirty = !!pub && (pubDraft.repo !== pub.repo || pubDraft.ref !== pub.ref || pubDraft.token !== '')
+
+  const savePub = useMutation({
+    mutationFn: () =>
+      publishApi.save({
+        repo: pubDraft.repo.trim() === pub?.repo ? undefined : pubDraft.repo.trim(),
+        ref: pubDraft.ref.trim() === pub?.ref ? undefined : pubDraft.ref.trim(),
+        token: pubDraft.token.trim() || undefined,
+      }),
+    onSuccess: () => {
+      toast({ title: '发布配置已保存' })
+      setPubDraft((p) => ({ ...p, token: '' }))
+      queryClient.invalidateQueries({ queryKey: ['publish-config'] })
+    },
+    onError: (err) => {
+      toast({ title: getErrorMessage(err, '发布配置保存失败'), variant: 'destructive' })
+    },
+  })
+
+  const clearPubToken = useMutation({
+    mutationFn: () => publishApi.save({ clear_token: true }),
+    onSuccess: () => {
+      toast({ title: '发布令牌已清除，回退环境变量/内置回退' })
+      setPubDraft((p) => ({ ...p, token: '' }))
+      queryClient.invalidateQueries({ queryKey: ['publish-config'] })
+    },
+    onError: (err) => {
+      toast({ title: getErrorMessage(err, '清除失败'), variant: 'destructive' })
+    },
+  })
+
+  const verifyPubToken = useMutation({
+    mutationFn: () => publishApi.verify(),
+    onSuccess: (res) => toast({ title: res.message }),
+    onError: (err) => toast({ title: getErrorMessage(err, '验证失败'), variant: 'destructive' }),
+  })
 
   const query = useQuery({
     queryKey: ['intel-module-settings'],
@@ -148,6 +204,87 @@ export default function IntelSettingsModal({ open, onClose }: Props) {
     )
   }
 
+  // 发布区（独立保存，不随开关的「保存」提交）：发布令牌 + 发布仓址。
+  const SOURCE_LABEL: Record<string, string> = {
+    settings: '库内配置',
+    env: '环境变量',
+    fallback: '回退监控令牌',
+  }
+  const renderPublishSection = (): ReactNode => {
+    if (!pub) return null
+    return (
+      <section>
+        <h3 className="mt-1 border-b border-line pb-2 text-xs font-medium text-ink-4">发布</h3>
+        <p className="mt-2 text-xs leading-5 text-ink-5">
+          发布令牌独立于 GitHub 监控令牌池（发布需要 repo 写权限）。指纹候选发布与 PoC
+          载体发布共用此令牌、仓址与「载体发布到模板仓」开关。
+        </p>
+        <div className="space-y-2.5 py-3">
+          <div className="flex items-center justify-between gap-4">
+            <span className="shrink-0 text-[13px] font-medium text-ink-1">发布令牌</span>
+            <div className="flex min-w-0 items-center gap-2">
+              {pub.token_set ? (
+                <>
+                  <span className="font-mono text-xs text-ink-4">{pub.token_masked}</span>
+                  <Tag tone="core">{SOURCE_LABEL[pub.token_source] ?? pub.token_source}</Tag>
+                </>
+              ) : (
+                <span className="text-xs text-ink-5">未配置（回退监控令牌）</span>
+              )}
+              <Button size="small" onClick={() => verifyPubToken.mutate()} disabled={verifyPubToken.isPending || !pub.token_set}>
+                {verifyPubToken.isPending ? '验证中…' : '验证'}
+              </Button>
+              {pub.token_source === 'settings' && (
+                <Button size="small" danger onClick={() => clearPubToken.mutate()} disabled={clearPubToken.isPending}>
+                  清除
+                </Button>
+              )}
+            </div>
+          </div>
+          <Input.Password
+            size="small"
+            placeholder={pub.token_set ? '输入新令牌覆盖当前配置' : '粘贴 GitHub 令牌（需要 repo 写权限）'}
+            value={pubDraft.token}
+            onChange={(e) => setPubDraft((p) => ({ ...p, token: e.target.value }))}
+            aria-label="发布令牌"
+          />
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-xs text-ink-5">发布仓（owner/name）</label>
+              <Input
+                size="small"
+                value={pubDraft.repo}
+                placeholder={pub.repo_default}
+                onChange={(e) => setPubDraft((p) => ({ ...p, repo: e.target.value }))}
+                aria-label="发布仓"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-ink-5">分支</label>
+              <Input
+                size="small"
+                value={pubDraft.ref}
+                placeholder={pub.ref_default}
+                onChange={(e) => setPubDraft((p) => ({ ...p, ref: e.target.value }))}
+                aria-label="发布分支"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => savePub.mutate()}
+              disabled={!pubDirty || savePub.isPending}
+            >
+              {savePub.isPending ? '保存中…' : '保存发布配置'}
+            </Button>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
   let body: ReactNode
   if (query.isPending) {
     body = <p className="py-8 text-center text-sm text-ink-5">正在读取设置…</p>
@@ -173,6 +310,7 @@ export default function IntelSettingsModal({ open, onClose }: Props) {
       <div className="space-y-4">
         {GROUPS.map((g) => renderGroup(g.title, g.names))}
         {rest.length > 0 && renderGroup('其他', rest)}
+        {renderPublishSection()}
       </div>
     )
   }

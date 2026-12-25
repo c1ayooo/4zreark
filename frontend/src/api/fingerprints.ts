@@ -73,3 +73,58 @@ export const fpApi = {
       '/governance/fingerprints/sources'
     ),
 }
+
+// ---- 指纹候选（被动学习最小闭环）----
+// sites.icon_mmh3 聚出的未覆盖图标簇 → 待审 → 确认后生成 source='learned' 规则。
+
+export interface FpCandidateSite {
+  id: number
+  host: string
+  title: string
+}
+
+export interface FpCandidate {
+  id: number
+  kind: string
+  feature_key: string
+  suggested_name: string
+  dsl_expr: string
+  site_count: number
+  hit_site_count: number
+  sample_sites: FpCandidateSite[]
+  status: 'pending' | 'confirmed' | 'rejected'
+  rule_id?: string
+  reviewed_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface FpCandidateListResponse {
+  code: number
+  message: string
+  data: FpCandidate[]
+  total: number
+  page: number
+  size: number
+}
+
+export const fpCandidateApi = {
+  list: (params: { status?: string; page?: number; page_size?: number }) =>
+    api.get<unknown, FpCandidateListResponse>('/governance/fingerprint-candidates', { params }),
+
+  run: () =>
+    api.post<unknown, { code: number; message: string; data: { created: number; scanned: number } }>(
+      '/governance/fingerprint-candidates/run'
+    ),
+
+  confirm: (id: number, name?: string) =>
+    api.post<unknown, { code: number; message: string; data: { candidate: FpCandidate } }>(
+      `/governance/fingerprint-candidates/${id}/confirm`,
+      { name: name || undefined }
+    ),
+
+  reject: (id: number) =>
+    api.post<unknown, { code: number; message: string }>(
+      `/governance/fingerprint-candidates/${id}/reject`
+    ),
+}

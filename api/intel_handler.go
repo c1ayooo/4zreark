@@ -88,7 +88,9 @@ func (h *IntelHandler) Stats(c *gin.Context) {
 	utils.Success(c, stats)
 }
 
-// MatchAssets 手动触发一轮情报×资产匹配（同步等结果）。
+// MatchAssets 手动触发一轮情报×资产匹配（同步等结果）。资产级是全量无状态
+// 重算（service/intel_asset_match.go 头注），body 里的 days / force 是旧口径的
+// 参数，为了兼容旧前端继续接受但不再起作用。
 // @Summary 情报资产匹配
 // @Tags vuln-intel
 // @Produce json
@@ -99,12 +101,12 @@ func (h *IntelHandler) MatchAssets(c *gin.Context) {
 		Force bool `json:"force"`
 	}
 	_ = c.ShouldBindJSON(&req) // body 可选
-	n, matches, err := service.NewIntelAssetMatchService().MatchRecent(c.Request.Context(), req.Days, req.Force)
+	res, matches, err := service.NewIntelAssetMatchService().MatchAssets(c.Request.Context())
 	if err != nil {
 		utils.InternalError(c, "匹配失败: "+err.Error())
 		return
 	}
-	utils.Success(c, gin.H{"matched": n, "matches": matches})
+	utils.Success(c, gin.H{"matched": res.Matched, "matches": matches, "stats": res})
 }
 
 // Poll 手动触发一轮轮询（同步等结果）

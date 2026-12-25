@@ -93,8 +93,11 @@ type IntelFilter struct {
 	Tier       string
 	WithoutCVE bool   // cve = ''
 	MineOfUser string // 非空时：watch_hits 里该用户或系统级命中的实体
-	Sort       string // urgency（默认）/ first_seen / created；白名单内插，绝不拼接用户输入
-	Year       string // first_seen_at 的年份，格式 YYYY，正则校验后使用
+	// Sort 排序白名单内键：cve（空值默认，编号新→旧——面向列表页）/ urgency /
+	// first_seen / created。内部取数请显式传 Sort，不要依赖空值默认：后台任务
+	// 要的多半是时间序，默认值随列表口径调整过一次，吃过亏。
+	Sort string
+	Year string // first_seen_at 的年份，格式 YYYY，正则校验后使用
 	// EntitiesOnly 只取统一实体（vp_id 非空）。归并器把同一 CVE 的多条源记录
 	// 并成一个实体后被吸收的源记录行 vp_id 仍为空——它们不是实体，统一实体
 	// 列表 / 态势 / 关注匹配 / 研判都只看实体，否则同一 CVE 会在列表里出现多次。
@@ -110,7 +113,12 @@ type IntelRepo interface {
 	SeverityStats(ctx context.Context) ([]IntelSeverityStat, error)
 	GetSettings(ctx context.Context) (map[string]string, error)
 	SetSetting(ctx context.Context, key, value string) error
+	DeleteSetting(ctx context.Context, key string) error
 	MarkEnriched(ctx context.Context, in IntelEnrich) error
+	// SetAffected 覆盖实体的受影响组件列表（jsonb 字符串数组）。affected 的
+	// 唯一数据主是内核 vuln_cpe_products 倒排表（对齐 4zreco），空列表不要
+	// 调用——避免把已有组件清空。
+	SetAffected(ctx context.Context, id int64, items []string) error
 
 	// 以下为统一实体方法（契约 §B.1）。
 	// GetByVPID 按 VP 编号取实体；无 VP 的旧行走 GetByUniqueKey。
@@ -138,9 +146,11 @@ type IntelRepo interface {
 // IntelEntityCore 是归并器写统一实体的载荷（契约 §B.1）。
 // 零值字段跳过不写（不回退已有值）。
 type IntelEntityCore struct {
-	ID             int64
-	VPID           string // 非空时写
-	Maturity       string // 只允许 T0/T1（T2+ 由载体审计/验证流水线晋级，见契约 §B.2/§C.3）
+	ID       int64
+	VPID     string // 非空时写
+	Maturity string // 只允许 T0/T1（T2+ 由载体审计/验证流水线晋级，见契约 §B.2/§C.3）
+	// Urgency 直写紧迫度，绕过公式：只给测试夹具与导入用。业务代码改了 KEV / EPSS /
+	// 成熟度之后一律 IntelMatchRepo.RecomputeUrgency 按公式现算（AGENTS §4.6 写入纪律）。
 	Urgency        int
 	Kev            *bool // nil=不动
 	KevDateAdded   *time.Time
@@ -348,6 +358,11 @@ func (r *intelRepo) SetSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
+func (r *intelRepo) DeleteSetting(ctx context.Context, key string) error {
+	_, err := r.r.pool.Exec(ctx, `DELETE FROM vuln_intel_settings WHERE key = $1`, key)
+	return err
+}
+
 func (r *intelRepo) MarkEnriched(ctx context.Context, in IntelEnrich) error {
 	tag, err := r.r.pool.Exec(ctx, `
 		UPDATE vuln_intel SET
@@ -362,6 +377,21 @@ func (r *intelRepo) MarkEnriched(ctx context.Context, in IntelEnrich) error {
 		WHERE unique_key = $1`,
 		in.UniqueKey, jsonPOCRefs(in.GithubPoc), in.CVSSScore, in.CVSSVector,
 		jsonIntArray(in.CWEs), jsonStringArray(in.Affected), in.LabOnly)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetAffected 覆盖实体的受影响组件列表。affected 的唯一数据主是内核
+// vuln_cpe_products 倒排表（对齐 4zreco 的组件倒排做法），空列表不要调用。
+func (r *intelRepo) SetAffected(ctx context.Context, id int64, items []string) error {
+	tag, err := r.r.pool.Exec(ctx,
+		`UPDATE vuln_intel SET affected = $2::jsonb, updated_at = now() WHERE id = $1`,
+		id, jsonStringArray(items))
 	if err != nil {
 		return err
 	}
@@ -504,16 +534,24 @@ var intelMaturityRank = map[string]int{"T0": 0, "T1": 1, "T2": 2, "T3": 3, "T4":
 // intelYearRe 校验「全部年份」下拉传来的 YYYY。
 var intelYearRe = regexp.MustCompile(`^\d{4}$`)
 
-// intelOrderClause 列表排序白名单：只允许三个内键，默认按紧迫度降序
-// （AGENTS §4.6 口径），绝不让用户输入进 SQL。
+// intelOrderClause 列表排序白名单：只允许四个内键，默认「以 CVE 编号为准」
+// （AGENTS §4.6 口径，2026-12-25 修订：编号新→旧、同年内序号大在前——紧迫度
+// 公式偏爱 KEV+T3 的多年老漏洞，作默认会让 2010-2017 的老 KEV 霸屏，看起来
+// 像数据陈旧）。编号不能按字符串降序（序号不定长会错序），拆年份+序号两段
+// 数值排；表达式与 docs/sql/migration_intel_cve_sort_index.sql 的索引完全一致，
+// 绝不让用户输入进 SQL。
 func intelOrderClause(sort string) string {
 	switch sort {
+	case "urgency":
+		return ` ORDER BY urgency DESC, created_at DESC, id DESC`
 	case "first_seen":
 		return ` ORDER BY first_seen_at DESC NULLS LAST, id DESC`
 	case "created":
 		return ` ORDER BY created_at DESC, id DESC`
-	default:
-		return ` ORDER BY urgency DESC, created_at DESC, id DESC`
+	default: // "cve"（含空值默认）
+		return ` ORDER BY (coalesce((regexp_match(cve, '^CVE-([0-9]{4})-'))[1], '0'))::int DESC,` +
+			` (coalesce((regexp_match(cve, '-([0-9]+)$'))[1], '0'))::bigint DESC,` +
+			` created_at DESC, id DESC`
 	}
 }
 
@@ -570,7 +608,9 @@ func intelFilter(f IntelFilter) (string, []any) {
 		args = append(args, "%"+f.Keyword+"%")
 		n := strconv.Itoa(len(args))
 		cond.WriteString(andOrWhere(&cond))
-		cond.WriteString(`(title ILIKE $` + n + ` OR description ILIKE $` + n + `)`)
+		// CVE 编号也要参与检索（对齐 4zreco PageVulns 的 cve_id+title）：这是
+		// 情报检索最高频的入口，只搜标题/描述会让「拿编号查」返回 0 条。
+		cond.WriteString(`(title ILIKE $` + n + ` OR description ILIKE $` + n + ` OR cve ILIKE $` + n + `)`)
 	}
 	return cond.String(), args
 }

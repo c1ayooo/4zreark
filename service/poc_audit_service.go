@@ -173,7 +173,9 @@ func (s *PocAuditService) InterceptCount(ctx context.Context) (intercepted, tota
 	}
 	const maxIntelPages, maxPocsPerIntel = 4, 100
 	for page := 1; page <= maxIntelPages; page++ {
-		rows, _, err := r.Intels().List(ctx, repo.IntelFilter{Page: page, PageSize: intelPocPageSize})
+		// 显式按紧迫度取「前 2000 个实体」：IntelFilter.Sort 的空值默认是 CVE 编号序
+		// （面向列表页），这里的统计口径一直是紧迫度序。
+		rows, _, err := r.Intels().List(ctx, repo.IntelFilter{Sort: "urgency", Page: page, PageSize: intelPocPageSize})
 		if err != nil {
 			return intercepted, total, err
 		}

@@ -579,6 +579,88 @@ func main() {
 			log.Println("Kernel template sync started（fingers/ → 指纹库）")
 		}
 
+		// fingers 快照仓（c1ayooo/fingers）运行期同步：出厂快照（go:embed）只是
+		// 发版兜底基线，fingers 库的 HTTP 指纹随 commit 热更新入库（source='fingers'，
+		// service.SyncFingersSnapshot；哈希守卫，内容没变零写入）。校验只认
+		// resources/fingers_http.json.gz；解析失败不换树，旧规则继续可用。
+		fgCtx, fgCancel := context.WithCancel(context.Background())
+		fgMgr, fgErr := kernel.NewFingersSync(fgCtx, kernel.DefaultFingersRoot(),
+			func(action, note string) error {
+				log.Printf("[kernel] fingers 快照仓同步 %s: %s", action, note)
+				return nil
+			})
+		if fgErr != nil {
+			fgCancel()
+			log.Printf("Warning: fingers 快照仓同步初始化失败（出厂快照兜底，规则不热更新）: %v", fgErr)
+		} else {
+			fgRepo := envOr("ZRE_FINGERS_REPO", "c1ayooo/fingers")
+			fgRunner := kernel.StartTemplateSync(fgMgr, kernel.TemplateSyncCfgFunc(
+				fgRepo,
+				envOr("ZRE_FINGERS_REF", "master"),
+				kernel.GithubToken(),
+				outbound.ProxyURLFor("intel"),
+				6*time.Hour, false))
+			fgStop := make(chan struct{})
+			kernel.WatchTemplateSync(fgMgr, func(commit string) {
+				log.Printf("[kernel] fingers onChange 触发（commit %s）", commit)
+				service.GoSafe("fingers-snapshot-import", func() {
+					importCtx, cancelImport := context.WithTimeout(context.Background(), 120*time.Second)
+					defer cancelImport()
+					data, err := os.ReadFile(kernel.FingersSnapshotPath(kernel.DefaultFingersRoot()))
+					if err != nil {
+						log.Printf("[kernel] fingers 快照读取失败: %v", err)
+						return
+					}
+					st, err := service.NewFingerprintSyncService().SyncFingersSnapshot(
+						importCtx, data, fmt.Sprintf("git+%s@%s", fgRepo, commit))
+					if err != nil {
+						log.Printf("[kernel] fingers 快照入库失败: %v", err)
+						return
+					}
+					if st.Imported > 0 {
+						log.Printf("[kernel] fingers 快照入库: 规则 %d 条，写入 %d 条（commit %s）",
+							st.Rules, st.Imported, commit)
+					}
+				})
+			}, 30*time.Second, fgStop)
+			defer fgCancel()
+			defer fgRunner.Stop()
+			defer close(fgStop)
+			log.Println("Kernel fingers snapshot sync started（fingers_http 随 commit 热更新）")
+		}
+
+		// 指纹候选分析定时器（被动学习最小闭环）：启动 5 分钟后首轮，之后每 6 小时
+		// 一轮；候选进指纹库页「候选待审」，人工确认才转正（source='learned'）。
+		fpCandStop := make(chan struct{})
+		defer close(fpCandStop)
+		service.GoSafe("fingerprint-candidates-timer", func() {
+			warm := time.NewTimer(5 * time.Minute)
+			defer warm.Stop()
+			select {
+			case <-warm.C:
+			case <-fpCandStop:
+				return
+			}
+			runFpCandidates := func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer cancel()
+				if _, _, err := service.NewFingerprintCandidateService().Run(ctx); err != nil {
+					log.Printf("[fingerprint-candidates] 候选分析失败: %v", err)
+				}
+			}
+			runFpCandidates()
+			fpTicker := time.NewTicker(6 * time.Hour)
+			defer fpTicker.Stop()
+			for {
+				select {
+				case <-fpTicker.C:
+					runFpCandidates()
+				case <-fpCandStop:
+					return
+				}
+			}
+		})
+
 		// ---- 情报模块的队列与定时器（intel-module 契约 §C.11）。五个队列共用一个
 		// River 客户端；poc_publish 单独一个（发布含 clone / push，单 worker 串行）。
 		// 两者只轮询自己的队列名，与 ScanQueue 互不抢作业，停机时各自 Stop。
@@ -995,6 +1077,11 @@ func runIntelTimers(ctx context.Context) {
 	}
 	if err := service.EnqueueWatchMatch(ctx, ""); err != nil {
 		log.Printf("[IntelTimers] 关注匹配入队失败: %v", err)
+	}
+	// 信号对齐（KEV / EPSS / 裸标题）的兜底节拍：归并作业收尾会排，这里再排一次
+	// 防队列漏触发（按参数去重，不会堆积）。
+	if err := service.EnqueueIntelSignal(ctx); err != nil {
+		log.Printf("[IntelTimers] 信号对齐入队失败: %v", err)
 	}
 	if n, err := service.NewIntelExposureService().RunScheduled(ctx, 20); err != nil {
 		log.Printf("[IntelTimers] 排查语句定时生成失败: %v", err)
