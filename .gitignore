@@ -48,7 +48,9 @@ __pycache__/
 *.tsbuildinfo
 
 # 设计/交接文档与自定义指纹种子：含授权目标信息，只在本地保留
+# （例外：UI-DESIGN.md 是纯 UI 规格，2026-12-25 扫描无域名/IP/凭据，随库维护）
 docs/*.md
+!docs/UI-DESIGN.md
 internal/recon/fingerprint/seeds/custom-certs.yaml
 internal/recon/fingerprint/seeds/custom-icons.yaml
 
