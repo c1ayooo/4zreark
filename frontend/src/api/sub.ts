@@ -51,8 +51,10 @@ export interface DeliveryRecord {
   id: number
   rule_id: number
   rule_name: string
-  /** 后端当前返回 intel_id；vp_id / intel_title / channel_name 尚未回填（watch_handler.ListDeliveries） */
+  /** 后端当前返回 intel_id / config_id；vp_id / intel_title / channel_name 尚未回填（watch_handler.ListDeliveries） */
   intel_id: number
+  /** 投递使用的渠道配置 id */
+  config_id?: number
   vp_id?: string
   intel_title?: string
   channel_name?: string

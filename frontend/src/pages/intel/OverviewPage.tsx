@@ -586,7 +586,7 @@ export default function OverviewPage() {
           {it.vp_id && <IdChip value={it.vp_id} muted />}
           <MaturityPill tier={it.maturity} label={highValue || it.maturity !== 'T0' ? undefined : 'T0 仅公告'} />
           {highValue && it.kev && <MetricChip kind="kev">KEV 在野</MetricChip>}
-          {(it.vendor || it.product) && <span className="truncate">{it.vendor || it.product}</span>}
+          {it.product && <span className="truncate">{it.product}</span>}
         </>
       ),
       onClick: it.vp_id ? () => navigate(`/intel/${encodeURIComponent(it.vp_id as string)}`) : undefined,

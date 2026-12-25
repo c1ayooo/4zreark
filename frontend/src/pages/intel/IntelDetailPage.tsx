@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -51,12 +51,13 @@ import { cn } from '@/lib/utils'
 import {
   intelV2Api,
   type IntelAnalysis,
+  type IntelAnalyzeResult,
   type IntelArtifact,
   type IntelArtifactDetail,
   type IntelArtifactSnapshot,
+  type IntelAudit,
   type IntelHttpPair,
   type IntelItem,
-  type IntelKvPanel,
 } from '@/api/intelV2'
 import { useAuthStore } from '@/store/auth'
 import { useConfirm } from '@/components/common/confirm-provider'
@@ -112,7 +113,8 @@ export default function IntelDetailPage() {
     enabled: vpId !== '',
   })
   const entity = entityQuery.data?.entity
-  const kv = entityQuery.data?.kv ?? {}
+  // 详情响应的真实载体计数在顶层（entity.artifact_counts 是零值占位，见 GetEntity）
+  const counts = entityQuery.data?.artifact_counts ?? entity?.artifact_counts
 
   // —— Tab 计数 / 内容数据 ——
   const artifactsQuery = useQuery({
@@ -143,15 +145,12 @@ export default function IntelDetailPage() {
 
   const artifacts = artifactsQuery.data?.items ?? []
   const httpPairs = httpPairsQuery.data ?? []
-  const counts = entity?.artifact_counts
 
   // Tab 计数（P03 TabsBar 文案带计数）：HTTP＝报文数；检测＝载体数；源码＝已归档份数
   const detectCount =
     artifactsQuery.data?.total ??
     (counts ? counts.nuclei_yaml + counts.script : undefined)
-  const sourceCount =
-    counts?.archived ??
-    artifacts.filter((a) => (a.snapshot_count ?? 0) > 0).length
+  const sourceCount = counts?.archived
 
   // —— 导出离线案件（服务端生成 zip，Content-Disposition 附件） ——
   const [exporting, setExporting] = useState(false)
@@ -214,7 +213,7 @@ export default function IntelDetailPage() {
           confirmText: '开始研判',
           action: () => intelV2Api.analyze(vpId),
           success: (res) => {
-            const a = res as IntelAnalysis | null
+            const a = res as IntelAnalyzeResult | null
             return a?.quality_score != null ? `研判完成，质量分 ${a.quality_score}/100` : '研判完成'
           },
           invalidate: [
@@ -278,7 +277,7 @@ export default function IntelDetailPage() {
           description: '对该实体全部载体跑静态审计；L2 AI 审计按模块开关执行并计入用量。',
           confirmText: '开始审计',
           action: () => intelV2Api.runAudit(vpId),
-          success: (res) => `已审计 ${(res as { audited: number }).audited} 份载体`,
+          success: (res) => `已审计 ${(res as { results: unknown[] }).results.length} 份载体`,
           invalidate: [
             ['intelV2', 'audits', vpId],
             ['intelV2', 'artifacts', vpId],
@@ -294,7 +293,7 @@ export default function IntelDetailPage() {
           destructive: true,
           action: () => intelV2Api.publish(vpId, pocId),
           success: (res) => {
-            const r = res as { published?: boolean; skipped?: string; path?: string }
+            const r = res as { skipped?: string; path?: string }
             if (r?.skipped) return `已跳过：${r.skipped}`
             return r?.path ? `已发布到模板仓：${r.path}` : '已提交发布'
           },
@@ -406,7 +405,7 @@ export default function IntelDetailPage() {
       {tab === 'overview' && (
         <OverviewTab
           entity={entity}
-          kv={kv}
+          archivedCount={counts?.archived ?? 0}
           analysisQuery={analysisQuery}
           exposureQuery={exposureQuery}
           onOpenSource={(url) => openExternal(url, toast)}
@@ -444,7 +443,7 @@ export default function IntelDetailPage() {
       {tab === 'source' && (
         <SourceTab
           entity={entity}
-          kv={kv}
+          archivedCount={counts?.archived ?? 0}
           artifacts={artifacts}
           loading={artifactsQuery.isPending}
           audits={auditsQuery.data ?? []}
@@ -459,12 +458,11 @@ export default function IntelDetailPage() {
 
 // —— 右栏 KvPanel（§5.8 固定字段序） ——
 
-function buildKvItems(entity: IntelItem, kv: IntelKvPanel): KvItem[] {
-  const archived = (entity.artifact_counts?.archived ?? 0) > 0
+function buildKvItems(entity: IntelItem, archivedCount: number): KvItem[] {
+  const archived = archivedCount > 0
   const cweText =
-    kv.cwe_label ??
-    (entity.cwes && entity.cwes.length > 0 ? entity.cwes.map((c) => `CWE-${c}`).join('、') : undefined)
-  const components = kv.components ?? entity.affected?.join(' / ')
+    entity.cwes && entity.cwes.length > 0 ? entity.cwes.map((c) => `CWE-${c}`).join('、') : undefined
+  const components = entity.affected?.join(' / ')
   return [
     {
       label: '漏洞 ID',
@@ -497,7 +495,7 @@ function buildKvItems(entity: IntelItem, kv: IntelKvPanel): KvItem[] {
     },
     {
       label: '受影响版本',
-      value: kv.affected_versions ?? entity.affected?.join('、') ?? '—',
+      value: entity.affected?.join('、') ?? '—',
       valueClassName: 'whitespace-normal break-all',
     },
     {
@@ -513,24 +511,16 @@ function buildKvItems(entity: IntelItem, kv: IntelKvPanel): KvItem[] {
     },
     { label: '公开时间', value: fmtDate(entity.disclosure) },
     {
-      label: '最新 PoC 时间',
-      value: kv.latest_poc_at ? (
-        <span className="text-ok">{fmtRelative(kv.latest_poc_at)}</span>
-      ) : (
-        <span className="text-ink-5">—</span>
-      ),
-    },
-    {
       label: '首次入库 / 更新',
       value: `${fmtDateTime(entity.first_seen_at ?? entity.created_at)} · ${fmtRelative(entity.updated_at)}`,
     },
   ]
 }
 
-function KvAside({ entity, kv }: { entity: IntelItem; kv: IntelKvPanel }) {
+function KvAside({ entity, archivedCount }: { entity: IntelItem; archivedCount: number }) {
   return (
     <aside className="w-full shrink-0 xl:sticky xl:top-6 xl:w-[450px]">
-      <KvPanel title="状态与属性" items={buildKvItems(entity, kv)} />
+      <KvPanel title="状态与属性" items={buildKvItems(entity, archivedCount)} />
     </aside>
   )
 }
@@ -543,7 +533,7 @@ interface ToastFn {
 
 function OverviewTab({
   entity,
-  kv,
+  archivedCount,
   analysisQuery,
   exposureQuery,
   onOpenSource,
@@ -554,7 +544,7 @@ function OverviewTab({
   onGenerateExposure,
 }: {
   entity: IntelItem
-  kv: IntelKvPanel
+  archivedCount: number
   analysisQuery: { data: IntelAnalysis | null | undefined; isPending: boolean; isError: boolean; error: unknown; refetch: () => void }
   exposureQuery: { data: { engine: 'fofa' | 'hunter'; query: string }[] | undefined; isPending: boolean; isError: boolean; error: unknown; refetch: () => void }
   onOpenSource: (url?: string) => void
@@ -666,7 +656,7 @@ function OverviewTab({
           onAnalyze={onAnalyze}
         />
       </div>
-      <KvAside entity={entity} kv={kv} />
+      <KvAside entity={entity} archivedCount={archivedCount} />
     </div>
   )
 }
@@ -882,8 +872,9 @@ function HttpTab({
   }
 
   const pair = pairs[Math.min(pairIndex, pairs.length - 1)]
-  const vars: Record<string, string> = pair.variables?.vars ?? {}
-  const marker = markerOverride ?? pair.variables?.marker ?? ''
+  // variables 是扁平的「变量名 → 值」表（模板 variables ＋ 请求里出现的 {{标记}}）
+  const vars: Record<string, string> = pair.variables ?? {}
+  const marker = markerOverride ?? ''
   const varEntries = Object.entries(vars)
 
   /** 变量代入（{{key}} 形态；marker 同理）。Host 只在复制时替换，不在页面里替换（§6.3.2 规则） */
@@ -1153,7 +1144,7 @@ function DetectTab({
 }: {
   artifacts: IntelArtifact[]
   loading: boolean
-  audits: { poc_id: number; hits: { file: string; line: number; rule: string }[] }[]
+  audits: IntelAudit[]
   onToast: ToastFn
   onGoSource: () => void
   /** 管理员动作入口（仅 admin 可见，硬规则 4：归档真实出网、审计计 AI 用量） */
@@ -1165,6 +1156,8 @@ function DetectTab({
 }) {
   const [kindFilter, setKindFilter] = useState<'' | 'nuclei_yaml' | 'script'>('')
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  // 载体行的质量分 / 评级在审计结果上（载体行本身不带），按 poc_id 取最新一条
+  const auditOf = useCallback((id: number) => audits.find((a) => a.poc_id === id), [audits])
 
   const filtered = useMemo(
     () => artifacts.filter((a) => kindFilter === '' || a.kind === kindFilter),
@@ -1302,14 +1295,26 @@ function DetectTab({
           {templates.length > 0 && (
             <ArtifactGroup label="检测模板 (YAML)" count={templates.length}>
               {templates.map((a) => (
-                <ArtifactItem key={a.id} artifact={a} selected={a.id === selectedId} onSelect={() => setSelectedId(a.id)} />
+                <ArtifactItem
+                  key={a.id}
+                  artifact={a}
+                  quality={{ score: auditOf(a.id)?.quality_score ?? null, grade: auditOf(a.id)?.quality_grade }}
+                  selected={a.id === selectedId}
+                  onSelect={() => setSelectedId(a.id)}
+                />
               ))}
             </ArtifactGroup>
           )}
           {scripts.length > 0 && (
             <ArtifactGroup label="验证脚本（主入口精选）" count={scripts.length}>
               {scripts.map((a) => (
-                <ArtifactItem key={a.id} artifact={a} selected={a.id === selectedId} onSelect={() => setSelectedId(a.id)} />
+                <ArtifactItem
+                  key={a.id}
+                  artifact={a}
+                  quality={{ score: auditOf(a.id)?.quality_score ?? null, grade: auditOf(a.id)?.quality_grade }}
+                  selected={a.id === selectedId}
+                  onSelect={() => setSelectedId(a.id)}
+                />
               ))}
             </ArtifactGroup>
           )}
@@ -1362,12 +1367,9 @@ function DetectTab({
             }
             meta={
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex h-5 items-center rounded-chip border border-cvss-border bg-cvss-bg px-1.5 font-mono text-[11px] leading-none text-ink-4">
-                  {fmtBytes(selected.size_bytes)}
-                </span>
-                {selected.quality_score != null && (
+                {auditForSelected?.quality_score != null && (
                   <span className="inline-flex h-5 items-center rounded-chip border border-cvss-border bg-cvss-bg px-1.5 text-[11px] leading-none text-ink-4">
-                    AI 资料评分 {selected.quality_score} ({selected.quality_grade ?? scoreGrade(selected.quality_score)})
+                    AI 资料评分 {auditForSelected.quality_score} ({auditForSelected.quality_grade ?? scoreGrade(auditForSelected.quality_score)})
                   </span>
                 )}
               </div>
@@ -1425,17 +1427,21 @@ function LangTag({ lang }: { lang: string }) {
   return <Tag tone={tone}>{label}</Tag>
 }
 
-/** 载体条目：文件名 ＋ 最优/评分 ＋ 类型/语言/用途标签（§6.3.3） */
+/** 载体条目：文件名 ＋ 最优/评分 ＋ 类型/语言/用途标签（§6.3.3）。评分来自该载体的最新审计。 */
 function ArtifactItem({
   artifact,
+  quality,
   selected,
   onSelect,
 }: {
   artifact: IntelArtifact
+  quality?: { score?: number | null; grade?: string }
   selected: boolean
   onSelect: () => void
 }) {
   const purposeLabel = artifact.purpose === 'attack' ? '攻击' : '验真'
+  const score = quality?.score ?? null
+  const grade = quality?.grade
   return (
     <button
       type="button"
@@ -1453,9 +1459,9 @@ function ArtifactItem({
         {artifact.best ? (
           <GradeBadge best />
         ) : (
-          artifact.quality_score != null && (
+          score != null && (
             <span className="shrink-0 font-mono text-[11px] text-ink-4">
-              {artifact.quality_score}/{artifact.quality_grade ?? scoreGrade(artifact.quality_score)}
+              {score}/{grade ?? scoreGrade(score)}
             </span>
           )
         )}
@@ -1464,9 +1470,7 @@ function ArtifactItem({
         {artifact.kind === 'nuclei_yaml' ? <Tag tone="green">Nuclei YAML</Tag> : <LangTag lang={artifact.lang} />}
         <Tag tone={artifact.purpose === 'attack' ? 'red' : 'green'}>{purposeLabel}</Tag>
         <span className="ml-auto font-mono text-[11px] text-ink-5">
-          {artifact.quality_score != null
-            ? `${artifact.quality_score}/${artifact.quality_grade ?? scoreGrade(artifact.quality_score)}`
-            : ''}
+          {score != null ? `${score}/${grade ?? scoreGrade(score)}` : ''}
         </span>
       </span>
     </button>
@@ -1477,7 +1481,7 @@ function ArtifactItem({
 
 function SourceTab({
   entity,
-  kv,
+  archivedCount,
   artifacts,
   loading,
   audits,
@@ -1486,20 +1490,17 @@ function SourceTab({
   onPublish,
 }: {
   entity: IntelItem
-  kv: IntelKvPanel
+  archivedCount: number
   artifacts: IntelArtifact[]
   loading: boolean
-  audits: { poc_id: number; hits: { file: string; line: number; rule: string }[] }[]
+  audits: IntelAudit[]
   /** 管理员动作入口（仅 admin 可见；发布是对外推送，硬规则 4） */
   admin: boolean
   busy: string
   onPublish: (pocId: number) => void
 }) {
-  const archived = useMemo(
-    () => artifacts.filter((a) => (a.snapshot_count ?? 0) > 0),
-    [artifacts]
-  )
-  const pool = archived.length > 0 ? archived : artifacts
+  // 载体行本身不带「是否已归档」标记（该信息在详情响应顶层 archived），直接给全部载体
+  const pool = artifacts
   const [selectedId, setSelectedId] = useState<number | null>(null)
   useEffect(() => {
     if (selectedId != null && pool.some((a) => a.id === selectedId)) return
@@ -1517,6 +1518,12 @@ function SourceTab({
     queryFn: () => intelV2Api.snapshots(selectedId as number),
     enabled: selectedId != null,
   })
+  // 文件清单来自 content?list=1（P06 文件芯片 / 文件树数据源）
+  const filesQuery = useQuery({
+    queryKey: ['intelV2', 'artifact-files', selectedId],
+    queryFn: () => intelV2Api.artifactFiles(selectedId as number),
+    enabled: selectedId != null,
+  })
   const detail: IntelArtifactDetail | null = detailQuery.data ?? null
   const snapshots: IntelArtifactSnapshot[] = useMemo(() => {
     const list = [...(snapshotsQuery.data ?? [])]
@@ -1529,7 +1536,7 @@ function SourceTab({
     setVersionId(snapshots[0]?.id ?? null)
   }, [snapshots, versionId])
 
-  const files = detail?.files ?? []
+  const files = filesQuery.data ?? []
   const [filePath, setFilePath] = useState<string>('')
   useEffect(() => {
     if (files.length === 0) {
@@ -1578,15 +1585,15 @@ function SourceTab({
   return (
     <div className="flex flex-col gap-3.5 xl:flex-row xl:items-start">
       <div className="min-w-0 flex-1 space-y-3">
-        {/* 文件芯片条（§5.11）：选中反色；文件索引来自载体详情的快照清单 */}
-        {detailQuery.isError ? (
-          <InlineError message="归档文件索引加载失败" onRetry={() => detailQuery.refetch()} />
+        {/* 文件芯片条（§5.11）：选中反色；文件索引来自 content?list=1 */}
+        {filesQuery.isError ? (
+          <InlineError message="归档文件索引加载失败" onRetry={() => filesQuery.refetch()} />
         ) : files.length > 0 ? (
           <FileChipBar
             files={files.map((f) => ({
               path: f.path,
-              score: detail?.quality_score,
-              grade: detail?.quality_grade,
+              score: auditForSelected?.quality_score,
+              grade: auditForSelected?.quality_grade,
             }))}
             selected={filePath}
             onSelect={setFilePath}
@@ -1677,7 +1684,7 @@ function SourceTab({
           </div>
         </div>
       </div>
-      <KvAside entity={entity} kv={kv} />
+      <KvAside entity={entity} archivedCount={archivedCount} />
     </div>
   )
 }

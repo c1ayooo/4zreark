@@ -97,6 +97,8 @@ export interface WatchMatchStatus {
   notable_intels: number
   /** 当前用户最近一次重算时间 */
   last_run_at: string | null
+  /** 手动重算节流窗口秒数（服务层 60s 默认，intel.match.throttle_seconds 可调） */
+  throttle_seconds: number
 }
 
 /** 命中记录：词库命中（word）与真实资产命中（asset）统一，行内带情报实体反查字段。

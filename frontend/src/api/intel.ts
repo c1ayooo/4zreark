@@ -167,17 +167,15 @@ export const intelApi = {
 // ---------------------------------------------------------------------------
 // 统一情报实体态势（P01 总览）。路由：/api/intel/stats/*（契约 §D.2/§E.1）。
 // 各端点对应总览页的一张卡片，前端按卡片独立加载与重试（UI-DESIGN §6.1）。
-// 注：后端 OverviewKpis 目前只回传 total/by_severity/hunting，归档与 KEV 计数
-// 等字段（契约 §E.1）尚未回填，类型全部可选； Trends 与 poison 分布为
-// 「服务未装配」业务错误，由卡片错误态 + 重试呈现，不画零值图形。
+// 注：OverviewKpis 后端已回传全量字段（total/by_severity/hunting/归档与 KEV 计数
+// 等，见 api/intel_v2_handler.go OverviewKpis），可选字段保留以兼容旧实例。
 // ---------------------------------------------------------------------------
 
-/** P01 四张 KPI + CoverageStrip 数据（缺省字段后端尚未回填） */
+/** P01 四张 KPI + CoverageStrip 数据 */
 export interface IntelOverviewKpis {
   total: number
   by_severity: { severity: IntelSeverity | string; count: number }[]
   hunting: number
-  // 契约 §E.1 全量字段（后端就绪后直接消费）：
   archived_valid?: number
   archived_t4?: number
   archived_t3?: number
@@ -185,6 +183,10 @@ export interface IntelOverviewKpis {
   kev?: number
   poison_warning?: number
   noise_intercepted?: number
+  /** CoverageStrip：覆盖数与基数 */
+  cvss_covered?: number
+  epss_covered?: number
+  no_cve_sources?: number
 }
 
 /** 按日堆叠柱数据点；metric=poison 时为 passed/l1_blocked/l2_blocked 三段 */
@@ -215,16 +217,19 @@ export interface IntelFeedItem {
   severity: IntelSeverity | string
   maturity: IntelMaturity | string
   kev: boolean
-  vendor?: string
+  /** 受影响组件首项（Affected[0]） */
   product?: string
   published_at: string
   source_url?: string
 }
 
-/** 投毒预警 & 噪音拦截（L1 dangerous 数 / 审计总数） */
+/** 投毒预警 & 噪音拦截（预警 = poison_risk≥40 实体数；拦截 = 最新审计 suspicious+dangerous 载体数）。
+ *  后端还回传 poison_warning / noise_intercepted 同口径字段（intel_v2_handler.PoisonIntercept）。 */
 export interface IntelPoisonIntercept {
   intercepted: number
   total: number
+  poison_warning?: number
+  noise_intercepted?: number
 }
 
 /** 情报覆盖（契约 §E.1；后端尚无对应端点，总览页用可派生口径拼装） */

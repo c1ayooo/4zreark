@@ -1294,34 +1294,40 @@ export interface IntelItem {
 }
 ```
 
-新增类型与接口方法：
+新增类型与接口方法（2026-12-25 按后端实际响应校正：载体行不带质量分 / 快照数；
+`variables` 是扁平变量表；详情真实载体计数在顶层；信封 `{pairs}` / `{audits}` /
+`{snapshots}` / `{queries}` / `{kind, items}` 由前端 api 层摊平）：
 
 ```ts
-export interface IntelAliasRef { id_type: string; id_value: string }
+export interface IntelAliasRef { id_type: string; id_value: string; source?: string }
 export interface IntelArtifact {
   id: number; intel_id: number; kind: 'nuclei_yaml' | 'script' | 'http_pair' | 'advisory'
-  purpose: 'attack' | 'verify'; origin: string; title: string
+  purpose: 'attack' | 'verify'; origin: string; external_key: string; title: string
   repo_full_name: string; repo_path: string; url: string; stars: number
   verdict: string; triage_score: number; audit_state: 'pending' | 'pass' | 'suspicious' | 'dangerous'
   verified: boolean; verified_at?: string; lang: string; best: boolean
-  quality_score?: number; quality_grade?: 'S' | 'A' | 'B' | 'C'
-  poison_risk?: number; snapshot_count?: number; size_bytes?: number
+  created_at: string; updated_at: string
+}
+export interface IntelArtifactDetail extends IntelArtifact {
+  audits: IntelAudit[]; snapshots: IntelArtifactSnapshot[]; snapshot_count: number
 }
 export interface IntelArtifactSnapshot {
   id: number; poc_id: number; repo: string; commit_sha: string; version: string
-  size_bytes: number; sha256: string; file_count: number; created_at: string
+  size_bytes: number; sha256: string; storage_path?: string; file_count: number; created_at: string
 }
 export interface SnapshotFile { path: string; size_bytes: number }
 export interface IntelHttpPair {
   id: number; poc_id?: number; title: string
-  variables: { marker?: string; vars?: Record<string, string> }
+  variables: Record<string, string>   // 扁平「变量名 → 值」（模板 variables ＋ {{标记}}）
   raw_request: string; expected_response: string; match_rules: string[]; curl: string
+  created_at?: string; updated_at?: string
 }
 export interface IntelAudit {
   id: number; poc_id: number; level: 'L1' | 'L2'; risk_level: 'safe' | 'suspicious' | 'dangerous'
   poison_risk: number; quality_score: number; quality_grade: string
   hits: { file: string; line: number; rule: string; snippet: string }[]
   model: string; reason: string; created_at: string
+  poc_title?: string; poc_kind?: string   // 仅实体审计列表附带
 }
 export interface IntelAnalysis {
   vp_id: string; report_md: string; quality_score: number | null; poison_risk: number
@@ -1329,16 +1335,22 @@ export interface IntelAnalysis {
   model: string; updated_at: string   // 渲染必须带 AI 标识（MarkdownLite，禁原始 HTML）
 }
 export interface ExposureQuery { engine: 'fofa' | 'hunter'; query: string; syntax_valid: boolean }
-export interface IntelDetail { entity: IntelItem; kv: IntelKvPanel }  // kv 字段顺序按 UI-DESIGN §5.8
+export interface IntelDetail {
+  entity: IntelItem
+  kv: IntelKvPanel                    // intelKvJSON 同套字段，全部可选；展示数据可从 entity 派生
+  artifact_counts: { nuclei_yaml: number; script: number; http_pair: number; advisory: number; archived: number }
+  archived: number                    // 真实载体计数在顶层；entity.artifact_counts 是零值占位
+}
 export interface IntelHuntingItem extends IntelItem {}
 export interface IntelOverviewKpis {
   total: number; by_severity: { severity: IntelSeverity; count: number }[]
   archived_valid: number; archived_t4: number; archived_t3: number; archive_mb: number
   hunting: number; kev: number; poison_warning: number; noise_intercepted: number
+  cvss_covered?: number; epss_covered?: number; no_cve_sources?: number
 }
 export interface IntelTrendPoint { date: string; critical: number; high: number; medium: number; low: number; passed?: number; l1_blocked?: number; l2_blocked?: number }
 export interface IntelDistribution { metric: 'severity' | 'poison'; severity?: { key: IntelSeverity; count: number; pct: number }[]; tiers?: { tier: IntelMaturity; count: number }[]; grades?: { grade: 'S' | 'A' | 'B' | 'C'; count: number }[]; poison?: { clean: number; suspicious: number; blocked: number } }
-export interface IntelFeedItem { vp_id: string; title: string; severity: IntelSeverity; maturity: IntelMaturity; kev: boolean; vendor?: string; product?: string; published_at: string; source_url?: string }
+export interface IntelFeedItem { vp_id?: string; title: string; severity: IntelSeverity; maturity: IntelMaturity; kev: boolean; product?: string; published_at: string; source_url?: string }
 export interface IntelCoverage { cvss_covered: number; cve_total: number; epss_covered: number; no_cve_sources: number; t4_count: number }
 ```
 

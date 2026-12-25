@@ -61,8 +61,8 @@
    改动执行路径时不得绕过这三层。靶场验证（sentinel_pocverify）的 nuclei 模板兜底同样走 neutron：目标在
    docker --internal 网络内宿主不可达，由沙箱把平台二进制复制进隔离容器，以 busybox 子命令
    `<self> neutron-runner`（internal/pocengine.RunnerMain）执行同一引擎，容器隔离模型不变。
-10. **移植与重构分开提交。** 整体移植只做机械替换，不顺手改逻辑；4zreark 的已知缺陷
-    （`docs/backend/guide/pending-fixes.md`）移植完成后再逐项修。
+10. **移植与重构分开提交。** 整体移植只做机械替换，不顺手改逻辑；基座的已知缺陷
+    （巨型函数、`repo` / `api` 测试覆盖不足、被吞掉的错误）移植完成后再逐项修。
 11. **搬代码注明来源。** 自 4zrecon / `c1ayooo/4zreark` 移植的文件在包注释与 NOTICE 写来源。4zrecon 是 AGPL-3.0，
     现有 4zreark 没有 LICENSE 文件，本仓的许可需你定（🔶）。
 12. **仅限已授权的资产与漏洞测试。**
@@ -341,7 +341,7 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 
 ### 7.2 移植时不要顺手改的
 
-- `docs/backend/guide/pending-fixes.md` 里的已知缺陷（巨型函数、`repo` / `api` 测试覆盖不足、被吞掉的错误）。
+- 基座的已知缺陷（巨型函数、`repo` / `api` 测试覆盖不足、被吞掉的错误）。
 - 两套主键并存、`models/` 里遗留的 `bson` tag、`setupRouter` 的结构。
 - 配置键名、表名、路由路径、环境变量语义。
 
@@ -420,4 +420,3 @@ docker compose up -d --build app
 - 本仓：[docs/UI-DESIGN.md](docs/UI-DESIGN.md)（§12 是原型图 P01–P08 的索引）。
 - 4zrecon：`AGENTS.md`（内核的硬规则）、`docs/bindings.md`（绑定契约）。
 - 基座：`docs/backend/guide/` 下的 `architecture.md`、`queue.md`、`database.md`、`nodes.md`。
-- 未完成事项：[docs/backend/guide/pending-work.md](docs/backend/guide/pending-work.md)（每项带「怎么验才算完」，做完即删）；已知缺陷见同目录 `pending-fixes.md`。

@@ -29,6 +29,8 @@ export type IntelSort = 'cve' | 'urgency' | 'first_seen' | 'created'
 export interface IntelAliasRef {
   id_type: string
   id_value: string
+  /** 来源（kernel 等）；后端 intelAliasesJSON 有值时才出现 */
+  source?: string
 }
 
 /** 载体计数（归并器维护；archived＝已本地归档并过 L1 的份数） */
@@ -46,6 +48,8 @@ export interface IntelArtifactCounts {
  */
 export interface IntelItem {
   // —— 既有字段（intel.ts:15-38） ——
+  /** 数据库行 id（intelEntityJSON 恒发；前端一般用 unique_key/vp_id 定位） */
+  id?: number
   unique_key: string
   title: string
   description: string
@@ -94,34 +98,54 @@ export interface IntelItem {
 // —— 详情（D.1 GetEntity） ——
 
 /**
- * KvPanel 附加数据。§E.1 只写了 `kv: IntelKvPanel` 未定义字段，这里按
- * UI-DESIGN §5.8 的固定字段序补齐「无法从 IntelItem 推导」的项（全部可选）：
- * 漏洞 ID / 严重等级 / 成熟度 / 形态 / 紧迫度 / CVSS·EPSS / 首次入库 等均从 entity 取。
+ * 详情响应的 kv 对象（api/intel_v2_handler.go intelKvJSON 的实际字段，全部可选：
+ * 条件字段只在有值时输出）。展示所需数据均可从 entity 派生，前端当前不消费 kv。
  */
 export interface IntelKvPanel {
-  /** 漏洞类型显示文本（如 CWE-94 Improper Control of …）；缺省回退 cwes 编号 */
-  cwe_label?: string
-  /** 涉及组件（如 Microsoft .NET Framework / IIS）；缺省回退 affected */
-  components?: string
-  /** 受影响版本一句话；缺省回退 affected */
-  affected_versions?: string
-  /** 最新 PoC 时间（ISO）；缺省不显示该行 */
-  latest_poc_at?: string | null
+  source_name?: string
+  source_url?: string
+  verify_form?: VerifyForm
+  kev?: boolean
+  severity?: IntelSeverity
+  maturity?: IntelMaturity
+  urgency?: number
+  poison_risk?: number
+  disclosure?: string
+  tags?: string[]
+  references?: string[]
+  affected?: string[]
+  cwes?: number[]
+  epss?: number
+  epss_percentile?: number
+  kev_date_added?: string
+  first_seen_at?: string
+  cvss_score?: number
+  cvss_vector?: string
 }
 
+/** GetEntity 响应（api/intel_v2_handler.go GetEntity）：真实载体计数在顶层，
+ *  entity.artifact_counts 是零值占位（列表接口才有真实行级计数）。 */
 export interface IntelDetail {
   entity: IntelItem
   kv: IntelKvPanel
+  /** 分类型载体计数（真实值） */
+  artifact_counts: IntelArtifactCounts
+  /** 已归档载体数（真实值） */
+  archived: number
 }
 
 // —— 载体（D.1 artifacts / artifact / snapshots / content） ——
 
+/** 载体行（api/intel_v2_handler.go intelPocJSON）。质量分 / 投毒风险在审计结果里
+ *  （IntelAudit），载体行本身不带；快照数只在载体详情响应顶层（snapshot_count）。 */
 export interface IntelArtifact {
   id: number
   intel_id: number
   kind: IntelArtifactKind
   purpose: IntelArtifactPurpose
   origin: string
+  /** 外部唯一键（GitHub 仓库名等） */
+  external_key: string
   title: string
   repo_full_name: string
   repo_path: string
@@ -134,19 +158,15 @@ export interface IntelArtifact {
   verified_at?: string
   lang: string
   best: boolean
-  quality_score?: number
-  quality_grade?: 'S' | 'A' | 'B' | 'C'
-  poison_risk?: number
-  snapshot_count?: number
-  size_bytes?: number
+  created_at: string
+  updated_at: string
 }
 
-/** 载体详情：GetArtifact 在 §E.1 IntelArtifact 之外可带最新快照文件索引与命令条数据 */
+/** 载体详情（GetArtifact）：载体列 ＋ 全部审计 ＋ 快照历史 ＋ 快照数 */
 export interface IntelArtifactDetail extends IntelArtifact {
-  /** 最新快照的文件清单（快照内路径 + 大小），P06 文件芯片 / 文件树数据源 */
-  files?: SnapshotFile[]
-  /** 通过校验载体的一键命令（目标固定 https://target.example 占位，§9 平台不发包）；缺省由前端按 kind 拼装 */
-  command?: string
+  audits: IntelAudit[]
+  snapshots: IntelArtifactSnapshot[]
+  snapshot_count: number
 }
 
 export interface IntelArtifactSnapshot {
@@ -157,6 +177,8 @@ export interface IntelArtifactSnapshot {
   version: string
   size_bytes: number
   sha256: string
+  /** 相对进程工作目录的归档路径（前端不消费，只用于后端定位） */
+  storage_path?: string
   file_count: number
   created_at: string
 }
@@ -178,11 +200,14 @@ export interface IntelHttpPair {
   id: number
   poc_id?: number
   title: string
-  variables: { marker?: string; vars?: Record<string, string> }
+  /** 变量表是扁平 jsonb（变量名 → 值），模板 variables ＋ 请求里出现的 {{标记}} */
+  variables: Record<string, string>
   raw_request: string
   expected_response: string
   match_rules: string[]
   curl: string
+  created_at?: string
+  updated_at?: string
 }
 
 // —— 审计（D.1 audits；P03 报告卡 + P06 行号标记） ——
@@ -206,6 +231,9 @@ export interface IntelAudit {
   model: string
   reason: string
   created_at: string
+  /** 实体审计列表（GET /entities/:vpId/audits）附带：载体标题与类型 */
+  poc_title?: string
+  poc_kind?: string
 }
 
 // —— AI 研判（D.1 analysis / analyze） ——
@@ -225,6 +253,54 @@ export interface IntelAnalysis {
   evidence: IntelAnalysisEvidence[]
   model: string
   updated_at: string
+}
+
+/** 手动触发研判（POST analyze）的同步返回：不带 model / updated_at（尚未落库回读），
+ *  多出摘要、用量与 AI 标识（api/intel_v2_handler.go Analyze）。 */
+export interface IntelAnalyzeResult {
+  vp_id: string
+  report_md: string
+  quality_score: number
+  poison_risk: number
+  summary_zh: string
+  evidence: IntelAnalysisEvidence[]
+  usage: { calls: number; prompt_tokens: number; completion_tokens: number; cost_usd: number }
+  ai_generated: true
+}
+
+/** 批量归档（POST entities/:vpId/archive）的结论（service IntelArchiveResult） */
+export interface IntelArchiveResult {
+  vp_id: string
+  archived: number
+  already: number
+  skipped: number
+  maturity: string
+  details?: string[]
+}
+
+/** 防投毒审计（POST entities/:vpId/audit）的单载体结论（service IntelAuditResult） */
+export interface IntelAuditOutcome {
+  poc_id: number
+  level: 'L1' | 'L2'
+  risk_level: 'safe' | 'suspicious' | 'dangerous'
+  poison_risk: number
+  quality_score: number
+  quality_grade: string
+  hits: IntelAuditHit[]
+  model?: string
+  reason: string
+}
+
+/** 发布到模板仓（POST entities/:vpId/publish）的结论（service IntelPublishResult） */
+export interface IntelPublishResult {
+  /** 远端新 commit（空＝没推成） */
+  commit: string
+  /** 模板仓内路径 */
+  path: string
+  /** template.Validate 通过 */
+  validated: boolean
+  /** 非空＝跳过原因 */
+  skipped?: string
 }
 
 // —— 资产暴露面排查指纹（D.1 exposure-queries；仅返回 syntax_valid=true） ——
@@ -248,6 +324,10 @@ export interface IntelOverviewKpis {
   kev: number
   poison_warning: number
   noise_intercepted: number
+  /** CoverageStrip：覆盖数与基数（cvss_covered / epss_covered / no_cve_sources） */
+  cvss_covered?: number
+  epss_covered?: number
+  no_cve_sources?: number
 }
 
 export interface IntelTrendPoint {
@@ -270,12 +350,12 @@ export interface IntelDistribution {
 }
 
 export interface IntelFeedItem {
-  vp_id: string
+  vp_id?: string
   title: string
   severity: IntelSeverity
   maturity: IntelMaturity
   kev: boolean
-  vendor?: string
+  /** 受影响组件首项（Affected[0]） */
   product?: string
   published_at: string
   source_url?: string
@@ -333,6 +413,7 @@ export interface IntelHuntingQuery {
 export interface IntelArtifactQuery {
   kind?: IntelArtifactKind
   purpose?: IntelArtifactPurpose
+  audit_state?: IntelAuditState
   page?: number
   pageSize?: number
 }
@@ -400,6 +481,7 @@ export const intelV2Api = {
       params: {
         kind: params.kind || undefined,
         purpose: params.purpose || undefined,
+        audit_state: params.audit_state || undefined,
         page: params.page || 1,
         page_size: params.pageSize || 100,
       },
@@ -412,9 +494,16 @@ export const intelV2Api = {
     }
   },
 
+  /** 载体详情：响应是 {artifact, audits, snapshots, snapshot_count}，这里摊平返回 */
   artifact: async (id: number): Promise<IntelArtifactDetail> => {
-    const raw = (await api.get(`/intel/artifacts/${id}`)) as unknown as ApiResponse<IntelArtifactDetail>
-    return raw.data
+    const raw = (await api.get(`/intel/artifacts/${id}`)) as unknown as ApiResponse<{
+      artifact: IntelArtifact
+      audits: IntelAudit[]
+      snapshots: IntelArtifactSnapshot[]
+      snapshot_count: number
+    }>
+    const d = raw.data
+    return { ...d.artifact, audits: d.audits || [], snapshots: d.snapshots || [], snapshot_count: d.snapshot_count ?? 0 }
   },
 
   /** 快照文件文本内容（只读渲染，§9 不做 HTML 解释） */
@@ -425,44 +514,53 @@ export const intelV2Api = {
     return normalizeContent(raw)
   },
 
+  /** 最新快照的文件清单（GET content?list=1 的 files，P06 文件芯片 / 文件树数据源） */
+  artifactFiles: async (id: number): Promise<SnapshotFile[]> => {
+    const raw = (await api.get(`/intel/artifacts/${id}/content`, {
+      params: { list: '1' },
+    })) as unknown as ApiResponse<{ files?: SnapshotFile[] }>
+    return raw.data?.files ?? []
+  },
+
   snapshots: async (id: number): Promise<IntelArtifactSnapshot[]> => {
-    const raw = (await api.get(`/intel/artifacts/${id}/snapshots`)) as unknown as ApiResponse<
-      IntelArtifactSnapshot[]
-    >
-    return raw.data || []
+    const raw = (await api.get(`/intel/artifacts/${id}/snapshots`)) as unknown as
+      ApiResponse<{ snapshots: IntelArtifactSnapshot[] }>
+    return raw.data?.snapshots ?? []
   },
 
   // —— 触发类（管理员；真实出网/LLM 用量，120s） ——
-  archiveArtifact: async (id: number): Promise<{ archived: boolean }> => {
+  /** 归档单载体：返回落库的最新快照 */
+  archiveArtifact: async (id: number): Promise<{ snapshot: IntelArtifactSnapshot }> => {
     const raw = (await api.post(`/intel/artifacts/${id}/archive`, {}, { timeout: LONG_TIMEOUT })) as unknown as
-      ApiResponse<{ archived: boolean }>
+      ApiResponse<{ snapshot: IntelArtifactSnapshot }>
     return raw.data
   },
 
-  archiveEntity: async (vpId: string, max = 20): Promise<{ archived: number }> => {
+  archiveEntity: async (vpId: string, max = 20): Promise<IntelArchiveResult> => {
     const raw = (await api.post(
       `/intel/entities/${encodeURIComponent(vpId)}/archive`,
       { max },
       { timeout: LONG_TIMEOUT }
-    )) as unknown as ApiResponse<{ archived: number }>
+    )) as unknown as ApiResponse<IntelArchiveResult>
     return raw.data
   },
 
-  runAudit: async (vpId: string, withL2 = false): Promise<{ audited: number }> => {
+  /** 防投毒审计：results 为每载体的最新结论（取 length 即已审计载体数） */
+  runAudit: async (vpId: string, withL2 = false): Promise<{ results: IntelAuditOutcome[] }> => {
     const raw = (await api.post(
       `/intel/entities/${encodeURIComponent(vpId)}/audit`,
       { with_l2: withL2 },
       { timeout: LONG_TIMEOUT }
-    )) as unknown as ApiResponse<{ audited: number }>
+    )) as unknown as ApiResponse<{ results: IntelAuditOutcome[] }>
     return raw.data
   },
 
-  analyze: async (vpId: string): Promise<IntelAnalysis> => {
+  analyze: async (vpId: string): Promise<IntelAnalyzeResult> => {
     const raw = (await api.post(
       `/intel/entities/${encodeURIComponent(vpId)}/analyze`,
       {},
       { timeout: LONG_TIMEOUT }
-    )) as unknown as ApiResponse<IntelAnalysis>
+    )) as unknown as ApiResponse<IntelAnalyzeResult>
     return raw.data
   },
 
@@ -471,13 +569,13 @@ export const intelV2Api = {
       `/intel/entities/${encodeURIComponent(vpId)}/exposure-queries`,
       {},
       { timeout: LONG_TIMEOUT }
-    )) as unknown as ApiResponse<ExposureQuery[]>
-    return raw.data || []
+    )) as unknown as ApiResponse<{ queries: ExposureQuery[] }>
+    return raw.data?.queries ?? []
   },
 
-  publish: async (vpId: string, pocId: number): Promise<{ published: boolean }> => {
+  publish: async (vpId: string, pocId: number): Promise<IntelPublishResult> => {
     const raw = (await api.post(`/intel/entities/${encodeURIComponent(vpId)}/publish`, { poc_id: pocId })) as unknown as
-      ApiResponse<{ published: boolean }>
+      ApiResponse<IntelPublishResult>
     return raw.data
   },
 
@@ -485,25 +583,25 @@ export const intelV2Api = {
   httpPairs: async (vpId: string): Promise<IntelHttpPair[]> => {
     const raw = (await api.get(
       `/intel/entities/${encodeURIComponent(vpId)}/http-pairs`
-    )) as unknown as ApiResponse<IntelHttpPair[]>
-    return raw.data || []
+    )) as unknown as ApiResponse<{ pairs: IntelHttpPair[] }>
+    return raw.data?.pairs ?? []
   },
 
-  /** 静态推演 HTTP 报文（不发包，§9）；登录即可用 */
-  deriveHttpPairs: async (vpId: string): Promise<{ derived: number; pairs: IntelHttpPair[] }> => {
+  /** 静态推演 HTTP 报文（不发包，§9）；登录即可用。返回只含本轮推演条数，报文经 httpPairs 重取 */
+  deriveHttpPairs: async (vpId: string): Promise<{ derived: number }> => {
     const raw = (await api.post(
       `/intel/entities/${encodeURIComponent(vpId)}/http-pairs/derive`,
       {},
       { timeout: LONG_TIMEOUT }
-    )) as unknown as ApiResponse<{ derived: number; pairs: IntelHttpPair[] }>
+    )) as unknown as ApiResponse<{ derived: number }>
     return raw.data
   },
 
   audits: async (vpId: string): Promise<IntelAudit[]> => {
     const raw = (await api.get(
       `/intel/entities/${encodeURIComponent(vpId)}/audits`
-    )) as unknown as ApiResponse<IntelAudit[]>
-    return raw.data || []
+    )) as unknown as ApiResponse<{ audits: IntelAudit[] }>
+    return raw.data?.audits ?? []
   },
 
   analysis: async (vpId: string): Promise<IntelAnalysis | null> => {
@@ -516,8 +614,8 @@ export const intelV2Api = {
   exposureQueries: async (vpId: string): Promise<ExposureQuery[]> => {
     const raw = (await api.get(
       `/intel/entities/${encodeURIComponent(vpId)}/exposure-queries`
-    )) as unknown as ApiResponse<ExposureQuery[]>
-    return raw.data || []
+    )) as unknown as ApiResponse<{ queries: ExposureQuery[] }>
+    return raw.data?.queries ?? []
   },
 
   // —— 离线案件 zip（Content-Disposition 附件，服务端生成，§9.4） ——
@@ -559,8 +657,8 @@ export const intelV2Api = {
   feeds: async (kind: 'latest' | 'high_value', limit = 5): Promise<IntelFeedItem[]> => {
     const raw = (await api.get('/intel/stats/feeds', {
       params: { kind, limit },
-    })) as unknown as ApiResponse<IntelFeedItem[]>
-    return raw.data || []
+    })) as unknown as ApiResponse<{ kind: string; items: IntelFeedItem[] }>
+    return raw.data?.items ?? []
   },
 
   poisonIntercept: async (): Promise<{ poison_warning: number; noise_intercepted: number }> => {

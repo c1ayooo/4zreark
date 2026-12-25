@@ -209,7 +209,7 @@ fingerprint_hits: 5|OpenResty-product|source=scan   ← 未被清理
 | 3 | banner-only 规则永不命中 | 已修 | `fingerprint.HTTPBanner`（状态行 + 响应头，8KB 截断），扫描与原生引擎都填 `Observation.Banner` |
 | 4 | 指纹误报去噪 | 已修 | 敏感抽取器规则打 `Source=sensitive` 并在写技术栈前跳过；启动清洗把历史脏词从 `sites.tech` 剥离 |
 | 5 | 测试门禁 | 已修 | `.github/workflows/ci.yml`：`build` + `vet` + `test -count=1`；本地 `go test ./...` 全绿 |
-| 6 | 巨型函数拆分 | **未做**（转入待修清单） | 见 [`pending-fixes.md`](./pending-fixes.md) P1-1 / P1-2 |
+| 6 | 巨型函数拆分 | **未做** | `executeStreamingPipeline`（752 行）与 `setupRouter`，拆分前需先补契约快照 |
 | 7 | 命中表静默丢数 | 已修 | 见 2.4；回归用例 `test/fingerprint_hit_prune_scope_test.go` |
 
 第 6 项之所以暂不动：这两处都是「大量闭包 + 路由表」结构，搬代码很容易把参数顺序、
