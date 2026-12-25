@@ -15,12 +15,14 @@ export function notificationLink(n: InAppNotification): string | null {
       return '/vulnerabilities'
     case 'node-watchdog':
       return '/nodes'
+    // 情报深链统一指向统一实体列表 /intel（旧 /vuln-intel 页待整合工程师重定向）
     case 'intel':
     case 'vuln-intel':
-      return '/vuln-intel'
+      return '/intel'
+    // 旧 /monitor 路由已不存在，资产监控类通知改指变更时间线
     case 'monitor':
     case 'asset_monitor':
-      return '/monitor'
+      return '/events'
     case 'github-leak':
       return '/github-leaks'
     default:

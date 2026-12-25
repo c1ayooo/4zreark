@@ -15,6 +15,7 @@ import { chatApi, type SkillUsageItem } from '@/api/chat'
  *
  * 放在代码审计下而不是系统设置：技能是审计口径的一部分，改它等于改判定标准，
  * 和「模型接入 / 用户管理」这类平台配置不是一类东西，埋进设置里没人会去找。
+ * SkillsPanel 同时被 AI 对话页的「技能库」页签复用（2026-12-25 合并）。
  */
 export default function SkillsPage() {
   return (
@@ -26,31 +27,38 @@ export default function SkillsPage() {
         </p>
       </div>
 
-      <Tabs
-        defaultActiveKey="library"
-        destroyInactiveTabPane={false}
-        items={[
-          {
-            key: 'library',
-            label: (
-              <span className="flex items-center gap-1.5">
-                <ListChecks size={14} /> 技能库
-              </span>
-            ),
-            children: <SkillLibraryPanel />,
-          },
-          {
-            key: 'usage',
-            label: (
-              <span className="flex items-center gap-1.5">
-                <Activity size={14} /> 调用记录
-              </span>
-            ),
-            children: <SkillUsagePanel />,
-          },
-        ]}
-      />
+      <SkillsPanel />
     </div>
+  )
+}
+
+/** 技能库 + 调用记录双 Tab 内容（无页头），页面与对话页共用。 */
+export function SkillsPanel() {
+  return (
+    <Tabs
+      defaultActiveKey="library"
+      destroyInactiveTabPane={false}
+      items={[
+        {
+          key: 'library',
+          label: (
+            <span className="flex items-center gap-1.5">
+              <ListChecks size={14} /> 技能库
+            </span>
+          ),
+          children: <SkillLibraryPanel />,
+        },
+        {
+          key: 'usage',
+          label: (
+            <span className="flex items-center gap-1.5">
+              <Activity size={14} /> 调用记录
+            </span>
+          ),
+          children: <SkillUsagePanel />,
+        },
+      ]}
+    />
   )
 }
 

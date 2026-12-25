@@ -27,8 +27,10 @@
 | `4zrecon-template`（私有数据仓） | fingers / pocs / entries / aliases | 经 `4zrecon/source` 同步，校验通过后换入 |
 
 已确认的决定（2026-12-23）：全量整合 4zreark 功能；新仓 ＋ 整体移植；"命中我方资产"＝关注词库 ＋ 真实资产。
-导航（2026-12-24 修订）：页头域 Tab（总览/信息收集/漏洞/系统）＋ 浮动圆角侧栏（按域显示分组、可折叠），
-统一首页 `/` 三视角（UI-DESIGN §3、§6.1）。
+导航（2026-12-25 三模块定案，三层模型）：侧栏常驻 5 项（总览 / 信息收集 / 代码审计 / 威胁情报 / 系统，
+单层不折叠），页头 Tab ＝ 当前模块内的工作区（≥2 个才显示），页内页签 ＝ 工作区成员页面；
+导航层术语「漏洞情报」改「威胁情报」（§3.2 能力编号章节的「漏洞情报」字样不动），
+统一首页 `/` 三视角（UI-DESIGN §3、§6.1；唯一事实源 `frontend/src/components/layout/nav.ts`）。
 
 ## 2. 硬规则
 
@@ -56,7 +58,9 @@
    `third_party/neutron`，本地目录 replace；2026-12-24 起 nuclei 二进制与
    `internal/nucleiruntime` 已整体移除）——引擎无 panic 隔离/速率限制/在途取消，
    适配层 `internal/pocengine` 已补齐（每模板 recover + 墙钟硬超时 + 全局节流），
-   改动执行路径时不得绕过这三层。
+   改动执行路径时不得绕过这三层。靶场验证（sentinel_pocverify）的 nuclei 模板兜底同样走 neutron：目标在
+   docker --internal 网络内宿主不可达，由沙箱把平台二进制复制进隔离容器，以 busybox 子命令
+   `<self> neutron-runner`（internal/pocengine.RunnerMain）执行同一引擎，容器隔离模型不变。
 10. **移植与重构分开提交。** 整体移植只做机械替换，不顺手改逻辑；4zreark 的已知缺陷
     （`docs/backend/guide/pending-fixes.md`）移植完成后再逐项修。
 11. **搬代码注明来源。** 自 4zrecon / `c1ayooo/4zreark` 移植的文件在包注释与 NOTICE 写来源。4zrecon 是 AGPL-3.0，
@@ -103,10 +107,10 @@
 | --- | --- | --- |
 | 命中我方资产 | 两级结果：① 关注产品词库匹配，所有用户可用；② 真实资产匹配，漏洞 CVE × 项目内站点的指纹命中，给出站点 | `service/intel_asset_match.go`、`componentprofile.MineCVEEdges`、`fingerprint_hits` |
 | 资产页里的情报 | 资产详情展示与之相关的情报与漏洞 | 现有的资产漏洞维度 |
-| 验证工作台接真目标 | 情报详情可对授权项目内的资产发起验证（默认关闭，受范围守卫），结果进 `/verifications` | `internal/vulnverify`、`service/vuln_verify_service.go` |
+| 站点可达性验证 | 站点可达性验证页 `/verifications`：可达性历史与失败原因、强制复验、批量核验、失联删除，按项目批量重置 attempts 后下一轮回归立即重跑；漏洞级验证状态仍落漏洞管理台账，不经此页 | `service/verification_ops_service.go`（探测复用 `VerifyService`）、`service/vuln_verify_service.go` |
 | 扫描漏洞 ↔ 情报实体 | 扫描发现的漏洞留在 `vulnerabilities`，经 `intel_id` 与 `cve_id[]` 关联情报实体，两张表不合并 | `repo/vuln_repo.go` |
 | 总览 | 统一首页 `/`：跨域"需要处理"条 ＋ 漏洞（原型 P01）/ 资产（原仪表盘 ＋ 资产总览合并）/ 代码审计（原哨兵总览）三视角；`/dashboard`、`/asset-overview`、`/sentinel` 重定向到对应视角 | `repo/dashboard_repo.go`、`pages/home/HomePage.tsx` |
-| 通知与订阅 | 现有 `/notify`（渠道 / 来源 / 站内信 / 历史）与关注清单、订阅规则合成一页 | `service/notify/`、`pages/notify` |
+| 通知与订阅 | `/watch`（通知中心 / 关注清单 / 订阅规则 / 推送渠道 / 命中记录，五段页签）；全局通知（通知渠道 / 通知对象 / 发送历史）在系统设置「全局通知」页签 | `service/notify/`、`service/watch_service.go`、`service/sub_service.go`、`pages/watch/` |
 | 采集来的 PoC 进情报 | 哨兵发布的已验证 nuclei 产物、`pocs` 库、GitHub 雷达结果，都挂到情报实体的载体索引上 | `service/sentinel_finding.go`、`service/poc_service.go` |
 
 ## 4. 架构
@@ -261,8 +265,10 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   校验与操作日志审计；`PUT /api/vuln-intel/settings` 的 `module` 对象）、`service/intel_hunt.go`（检索轮转）、
   `internal/kernel/hunt.go`（GitHub 检索适配）、`api/intel_v2_handler.go` 同文件复用；前端 `pages/intel/components/IntelSettingsModal.tsx`（仅管理员）。
 - 防投毒审计：L1 规则在 `service/intel_poc_service.go`，L2 与编排在 `service/poc_audit_service.go`（未建独立包）。
-- 前端：情报页面在 `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，
-  渠道、通知中心沿用 `pages/notify/`。
+- 前端：导航「模块→工作区→页签」三层模型唯一事实源 `components/layout/nav.ts`，页内页签条
+  `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
+  `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
+  全局通知管理页签在 `components/notify/`（挂系统设置）。
 
 ## 6. 约定（✅ 沿用基座）
 
@@ -392,9 +398,9 @@ docker compose up -d --build app
 5. **前端依赖**：v1 不新增运行时依赖——代码高亮由 CodeViewer 自绘（UI-DESIGN §2.5 主题），
    AI 报告 Markdown 走 `MarkdownLite` 模式（禁原始 HTML）；不够用再评估 shiki / react-markdown。
 6. **许可**：AGPL-3.0；NOTICE 注明 4zrecon（AGPL-3.0）与 c1ayooo/4zreark 的移植来源。
-7. **导航**：页头域 Tab（总览/信息收集/漏洞/系统）＋ 浮动圆角侧栏（四周 8px、圆角 16px，按域显示分组、
-   分组可折叠），统一首页三视角（2026-12-24 修订；UI-DESIGN §3、§6.1；域模型唯一事实源
-   `frontend/src/components/layout/nav.ts`）。
+7. **导航**：侧栏常驻 5 项（总览 / 信息收集 / 代码审计 / 威胁情报 / 系统，单层不折叠）＋ 页头 Tab
+   ＝ 当前模块内的工作区（≥2 个才显示）＋ 页内页签 ＝ 工作区成员页面（2026-12-25 三模块定案；
+   UI-DESIGN §3、§6.1；导航模型唯一事实源 `frontend/src/components/layout/nav.ts`）。
 8. **原型未覆盖页面**：推送渠道、通知中心、登录/设置按 UI-DESIGN §6.4.3 / §6.5 建议实现；
    全局搜索 v1 做跳转占位（回车跳 `/intel?q=`）。
 

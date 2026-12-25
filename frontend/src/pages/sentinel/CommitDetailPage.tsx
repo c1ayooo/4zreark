@@ -5,7 +5,7 @@ import { Link, useParams } from 'react-router-dom'
 import { sentinelApi, type SentinelFindingStatus } from '@/api/sentinel'
 import { formatDate } from '@/lib/utils'
 import { getErrorMessage } from '@/lib/errors'
-import { FindingStatusSelect } from './audit/shared'
+import { FindingStatusSelect, extractCves, IntelSearchChip } from './audit/shared'
 import PocVerifyCard from './audit/PocVerifyCard'
 
 const severityColor: Record<string, string> = {
@@ -190,32 +190,43 @@ export default function SentinelCommitDetailPage() {
       {(data?.findings?.length ?? 0) > 0 && (
         <Card className="border-border/60" title={`发现（${data!.findings.length}）`}>
           <div className="space-y-3">
-            {data!.findings.map((finding) => (
-              <div key={finding.id} className="rounded-lg border border-border/40 p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Tag color="red">{finding.vuln_class}</Tag>
-                  <Tag color={severityColor[finding.severity] ?? 'default'}>{finding.severity}</Tag>
-                  {finding.grade ? <Tag color={finding.grade === 'S' ? 'magenta' : finding.grade === 'A' ? 'orange' : 'default'}>grade {finding.grade}</Tag> : null}
-                  <span className="ml-auto font-mono text-xs text-muted-foreground">{finding.repo_full_name}</span>
-                  <FindingStatusSelect
-                    status={finding.status}
-                    loading={
-                      patchFindingMutation.isPending &&
-                      patchFindingMutation.variables?.findingId === finding.id
-                    }
-                    onChange={(next) =>
-                      patchFindingMutation.mutate({ findingId: finding.id, status: next })
-                    }
-                  />
+            {data!.findings.map((finding) => {
+              // 发现没有结构化 cve 字段；title/detail 文本里真出现 CVE 编号才给「查情报」芯片
+              const cves = extractCves(finding.title, finding.detail)
+              return (
+                <div key={finding.id} className="rounded-lg border border-border/40 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Tag color="red">{finding.vuln_class}</Tag>
+                    <Tag color={severityColor[finding.severity] ?? 'default'}>{finding.severity}</Tag>
+                    {finding.grade ? <Tag color={finding.grade === 'S' ? 'magenta' : finding.grade === 'A' ? 'orange' : 'default'}>grade {finding.grade}</Tag> : null}
+                    <span className="ml-auto font-mono text-xs text-muted-foreground">{finding.repo_full_name}</span>
+                    <FindingStatusSelect
+                      status={finding.status}
+                      loading={
+                        patchFindingMutation.isPending &&
+                        patchFindingMutation.variables?.findingId === finding.id
+                      }
+                      onChange={(next) =>
+                        patchFindingMutation.mutate({ findingId: finding.id, status: next })
+                      }
+                    />
+                  </div>
+                  <div className="mt-2 font-mono text-sm">{finding.title}</div>
+                  <p className="mt-1 text-sm leading-6 text-muted-foreground">{finding.detail}</p>
+                  {cves.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {cves.map((c) => (
+                        <IntelSearchChip key={c} cve={c} />
+                      ))}
+                    </div>
+                  )}
+                  {/* 高危发现挂靶场验证卡（方案 B）：环境事实 + 流程时间线 + verdict 横幅 */}
+                  {(finding.severity === 'high' || finding.severity === 'critical') && (
+                    <PocVerifyCard findingId={finding.id} />
+                  )}
                 </div>
-                <div className="mt-2 font-mono text-sm">{finding.title}</div>
-                <p className="mt-1 text-sm leading-6 text-muted-foreground">{finding.detail}</p>
-                {/* 高危发现挂靶场验证卡（方案 B）：环境事实 + 流程时间线 + verdict 横幅 */}
-                {(finding.severity === 'high' || finding.severity === 'critical') && (
-                  <PocVerifyCard findingId={finding.id} />
-                )}
-              </div>
-            ))}
+              )
+            })}
           </div>
         </Card>
       )}

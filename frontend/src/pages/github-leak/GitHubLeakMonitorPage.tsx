@@ -22,7 +22,7 @@ import { useAuthStore } from '@/store/auth'
 import { cn, formatDate } from '@/lib/utils'
 
 /**
- * 敏感信息监控（全局）：对应旧项目 4zreco 的「泄露持续监控」。
+ * 泄露监控（全局）：对应旧项目 4zreco 的「泄露持续监控」。
  * 作用域是全平台一套监控内核，与项目详情页里按项目绑定的「GitHub 监控」是两回事；
  * 两者共用 internal/githubleak，但这里的命中、Token 池、抑制、运维都不过滤项目。
  */
@@ -60,7 +60,7 @@ export default function GitHubLeakMonitorPage() {
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold">
-            <Github className="size-6 text-primary" /> 敏感信息监控
+            <Github className="size-6 text-primary" /> 泄露监控
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             全局持续监控 GitHub 公开仓库的凭据泄露；项目维度的开关、Token 与关键词仍在各项目详情页配置。

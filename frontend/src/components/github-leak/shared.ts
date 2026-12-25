@@ -1,4 +1,4 @@
-/** 全局「敏感信息监控」页共享常量：保证各块操作后精确失效，不做全量 refetch。 */
+/** 全局「泄露监控」页共享常量：保证各块操作后精确失效，不做全量 refetch。 */
 
 export const LEAK_OPS_KEY = ['github-leak-ops']
 export const LEAK_GLOBAL_FINDINGS_KEY = ['github-leak-global-findings']

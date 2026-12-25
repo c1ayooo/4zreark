@@ -218,7 +218,7 @@ export default function VerificationsPage() {
     <div className="space-y-5 p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">验证状态</h1>
+          <h1 className="text-2xl font-semibold">站点可达性</h1>
           <p className="text-sm text-muted-foreground">
             可达性历史与失败原因；按项目批量重置 attempts 后，下一轮回归会立即重跑
           </p>

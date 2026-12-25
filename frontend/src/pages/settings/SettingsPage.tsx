@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { Button, Card, Checkbox, Input, Select, Tabs, Tag } from 'antd'
-import { getErrorMessage } from '@/lib/errors'
 import { useAuthStore } from '@/store/auth'
-import { useAppStore } from '@/store/app'
-import { authApi } from '@/api/auth'
 import { settingsApi, ThirdPartyConfig } from '@/api/settings'
 import { retentionApi, type RetentionReport } from '@/api/retention'
 import { monitoringApi, type MonitoringPreset } from '@/api/monitoring'
@@ -13,33 +10,26 @@ import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
 import { MCPAccessPanel } from '@/components/settings/MCPAccessPanel'
 import { MCPGovernancePanel } from './components/MCPGovernancePanel'
-import { ToolRuntimePanel } from '@/components/settings/ToolRuntimePanel'
 import { ProxyPanel } from '@/components/settings/ProxyPanel'
 import { GitHubTokenPanel } from '@/components/settings/GitHubTokenPanel'
 import { ScanSafetyPanel } from '@/components/settings/ScanSafetyPanel'
 import { LLMSettingsPanel } from '@/components/settings/LLMSettingsPanel'
 import DatasourceSessionsTab from '@/components/settings/DatasourceSessionsTab'
-import { Moon, Sun, Monitor, Palette, User, Lock, Key, KeyRound, CheckCircle, XCircle, Plug, Database, Plus, Pencil, Trash2, Gauge, Globe, ShieldCheck, ShieldAlert, Sparkles } from 'lucide-react'
+import AdminChannelsTab from '@/components/notify/AdminChannelsTab'
+import AdminSourcesTab from '@/components/notify/AdminSourcesTab'
+import AdminHistoryTab from '@/components/notify/AdminHistoryTab'
+import { Key, KeyRound, CheckCircle, XCircle, Plug, Database, Plus, Pencil, Trash2, Globe, ShieldCheck, ShieldAlert, Sparkles, Bell } from 'lucide-react'
+
+// 系统设置（管理员）：/settings 路由本身限 ADMIN。个人设置（外观/资料/密码）已移入
+// /account（从头像菜单进）；第三方引擎密钥、工具运行时等管理页签只对 admin 渲染。
+// 「全局通知」页签挂 components/notify/ 下的三个可复用 Tab（原 /notify 页面已拆并）。
 
 export default function SettingsPage() {
   const confirm = useConfirm()
   const { toast } = useToast()
-  const { user, logout } = useAuthStore()
-  const navigate = useNavigate()
+  const { user } = useAuthStore()
   const [searchParams] = useSearchParams()
-  // 登录接口/后端拦截器带过来的强制改密标记：admin 初始口令未改时为 true
-  const mustChangePassword = searchParams.get('must_change_password') === '1'
-  const { theme, setTheme } = useAppStore()
   const isAdmin = user?.role === 'admin'
-  const [passwordForm, setPasswordForm] = useState({
-    oldPassword: '',
-    newPassword: '',
-    confirmPassword: '',
-  })
-  const [profileForm, setProfileForm] = useState({
-    nickname: user?.nickname || '',
-    email: user?.email || '',
-  })
   const [apiConfigForm, setApiConfigForm] = useState<Partial<ThirdPartyConfig>>({
     fofa_key: '',
     hunter_key: '',
@@ -199,56 +189,6 @@ export default function SettingsPage() {
     },
   })
 
-  const changePasswordMutation = useMutation({
-    mutationFn: authApi.changePassword,
-    onSuccess: () => {
-      toast({ title: '密码修改成功，请使用新密码重新登录' })
-      setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' })
-      // 改密会 bump token_version，当前 token 已失效，直接回登录页
-      logout()
-      navigate('/login')
-    },
-    onError: (e) => {
-      toast({ title: getErrorMessage(e, '密码修改失败'), variant: 'destructive' })
-    },
-  })
-
-  const handleChangePassword = () => {
-    if (!passwordForm.oldPassword || !passwordForm.newPassword) {
-      toast({ title: '请填写完整', variant: 'destructive' })
-      return
-    }
-    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-      toast({ title: '两次密码不一致', variant: 'destructive' })
-      return
-    }
-    changePasswordMutation.mutate({
-      oldPassword: passwordForm.oldPassword,
-      newPassword: passwordForm.newPassword,
-    })
-  }
-
-  const updateProfileMutation = useMutation({
-    mutationFn: authApi.updateProfile,
-    onSuccess: () => {
-      toast({ title: '个人信息更新成功' })
-    },
-    onError: () => {
-      toast({ title: '个人信息更新失败', variant: 'destructive' })
-    },
-  })
-
-  const handleSaveProfile = () => {
-    if (!profileForm.email && !profileForm.nickname) {
-      toast({ title: '请填写至少一项', variant: 'destructive' })
-      return
-    }
-    updateProfileMutation.mutate({
-      email: profileForm.email || undefined,
-      nickname: profileForm.nickname || undefined,
-    })
-  }
-
   const handleSaveApiConfig = () => {
     // 只提交非空字段
     const configToUpdate: Partial<ThirdPartyConfig> = {}
@@ -293,183 +233,18 @@ export default function SettingsPage() {
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">系统设置</h1>
 
-      {mustChangePassword && (
-        <div className="rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
-          当前仍在使用默认密码，修改前无法使用其他功能。请在下方「修改密码」完成修改后重新登录。
-        </div>
-      )}
-
       <Tabs
-        defaultActiveKey={mustChangePassword ? 'password' : searchParams.get('tab') || 'appearance'}
+        defaultActiveKey={searchParams.get('tab') || 'api'}
         className="w-full"
         items={[
-          {
-            key: 'appearance',
-            label: (
-              <span className="flex items-center gap-2">
-                <Palette className="h-4 w-4" />
-                外观设置
-              </span>
-            ),
-            children: (
-              <Card
-                title={
-                  <div className="flex flex-col gap-1">
-                    <span>外观设置</span>
-                    <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-                      自定义界面主题
-                    </span>
-                  </div>
-                }
-              >
-                <div className="space-y-4">
-                  <label className="text-sm font-medium">主题模式</label>
-                  <div className="flex gap-2">
-                    <Button
-                      type={theme === 'light' ? 'primary' : 'default'}
-                      className="flex-1"
-                      onClick={() => setTheme('light')}
-                    >
-                      <Sun className="h-4 w-4 mr-2" />
-                      浅色
-                    </Button>
-                    <Button
-                      type={theme === 'dark' ? 'primary' : 'default'}
-                      className="flex-1"
-                      onClick={() => setTheme('dark')}
-                    >
-                      <Moon className="h-4 w-4 mr-2" />
-                      深色
-                    </Button>
-                    <Button
-                      type={theme === 'system' ? 'primary' : 'default'}
-                      className="flex-1"
-                      onClick={() => setTheme('system')}
-                    >
-                      <Monitor className="h-4 w-4 mr-2" />
-                      跟随系统
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            ),
-          },
-          {
-            key: 'profile',
-            label: (
-              <span className="flex items-center gap-2">
-                <User className="h-4 w-4" />
-                个人信息
-              </span>
-            ),
-            children: (
-              <Card
-                title={
-                  <div className="flex flex-col gap-1">
-                    <span>个人信息</span>
-                    <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-                      更新您的个人资料
-                    </span>
-                  </div>
-                }
-              >
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">用户名</label>
-                    <Input value={user?.username || ''} disabled />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">昵称</label>
-                    <Input
-                      value={profileForm.nickname}
-                      onChange={(e) => setProfileForm({ ...profileForm, nickname: e.target.value })}
-                      placeholder="昵称"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">邮箱</label>
-                    <Input
-                      type="email"
-                      value={profileForm.email}
-                      onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
-                      placeholder="邮箱"
-                    />
-                  </div>
-                  <Button
-                    type="primary"
-                    onClick={handleSaveProfile}
-                    loading={updateProfileMutation.isPending}
-                  >
-                    保存修改
-                  </Button>
-                </div>
-              </Card>
-            ),
-          },
-          {
-            key: 'password',
-            label: (
-              <span className="flex items-center gap-2">
-                <Lock className="h-4 w-4" />
-                修改密码
-              </span>
-            ),
-            children: (
-              <Card
-                title={
-                  <div className="flex flex-col gap-1">
-                    <span>修改密码</span>
-                    <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-                      更新您的登录密码
-                    </span>
-                  </div>
-                }
-              >
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">当前密码</label>
-                    <Input
-                      type="password"
-                      value={passwordForm.oldPassword}
-                      onChange={(e) => setPasswordForm({ ...passwordForm, oldPassword: e.target.value })}
-                      placeholder="当前密码"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">新密码</label>
-                    <Input
-                      type="password"
-                      value={passwordForm.newPassword}
-                      onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })}
-                      placeholder="新密码"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">确认新密码</label>
-                    <Input
-                      type="password"
-                      value={passwordForm.confirmPassword}
-                      onChange={(e) => setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })}
-                      placeholder="确认新密码"
-                    />
-                  </div>
-                  <Button
-                    type="primary"
-                    onClick={handleChangePassword}
-                    loading={changePasswordMutation.isPending}
-                  >
-                    修改密码
-                  </Button>
-                </div>
-              </Card>
-            ),
-          },
+          // 第三方引擎（原「API 配置」页签改名）：FOFA/Hunter/Quake/SecurityTrails 平台级密钥，
+          // 仅管理员可见（见 items 末尾的 filter 门控）；个人设置在 /account。
           {
             key: 'api',
             label: (
               <span className="flex items-center gap-2">
                 <Key className="h-4 w-4" />
-                API配置
+                第三方引擎
               </span>
             ),
             children: (
@@ -871,16 +646,6 @@ export default function SettingsPage() {
                   children: <LLMSettingsPanel />,
                 },
                 {
-                  key: 'tool-runtime',
-                  label: (
-                    <span className="flex items-center gap-2">
-                      <Gauge className="h-4 w-4" />
-                      工具运行时
-                    </span>
-                  ),
-                  children: <ToolRuntimePanel />,
-                },
-                {
                   key: 'scan-safety',
                   label: (
                     <span className="flex items-center gap-2">
@@ -920,9 +685,31 @@ export default function SettingsPage() {
                   ),
                   children: <DatasourceSessionsTab />,
                 },
+                // 全局通知（原 /notify 页面的渠道/通知对象/发送历史，系统级广播配置）
+                {
+                  key: 'global-notify',
+                  label: (
+                    <span className="flex items-center gap-2">
+                      <Bell className="h-4 w-4" />
+                      全局通知
+                    </span>
+                  ),
+                  children: (
+                    <Tabs
+                      defaultActiveKey="channels"
+                      className="w-full"
+                      items={[
+                        { key: 'channels', label: '通知渠道', children: <AdminChannelsTab /> },
+                        { key: 'sources', label: '通知对象', children: <AdminSourcesTab /> },
+                        { key: 'history', label: '发送历史', children: <AdminHistoryTab /> },
+                      ]}
+                    />
+                  ),
+                },
               ]
             : []),
-        ]}
+          // 「第三方引擎」（api）页签的门控：密钥是平台级配置，非 admin 不渲染
+          ].filter((item) => item.key !== 'api' || isAdmin)}
       />
     </div>
   )

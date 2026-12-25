@@ -123,10 +123,6 @@ export const queueApi = {
   clearDeadLetter: (): Promise<ApiResponse<null>> =>
     api.delete('/queue/tasks/deadletter'),
 
-  // 取消任务
-  cancelTask: (id: string): Promise<ApiResponse<null>> =>
-    api.delete(`/queue/tasks/${id}`),
-
   // 获取Worker状态
   getWorkerStatus: async (): Promise<ApiResponse<{ active: number; total: number; workers: WorkerInfo[] }>> => {
     try {

@@ -14,19 +14,36 @@ interface FilterChipProps {
   className?: string
   /** aria 压缩态（role=checkbox 语义，§10） */
   pressed?: boolean
+  /** 禁用态：后端暂不支持的筛选用，置灰不可点（悬停 title 说明原因） */
+  disabled?: boolean
+  /** 原生 title 悬停提示（禁用原因等） */
+  title?: string
 }
 
-export default function FilterChip({ active, onClick, icon: Icon, children, className, pressed }: FilterChipProps) {
+export default function FilterChip({
+  active,
+  onClick,
+  icon: Icon,
+  children,
+  className,
+  pressed,
+  disabled,
+  title,
+}: FilterChipProps) {
   return (
     <button
       type="button"
       aria-pressed={pressed ?? Boolean(active)}
+      aria-disabled={disabled || undefined}
+      disabled={disabled}
+      title={title}
       onClick={onClick}
       className={cn(
         'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-ctl border px-2.5 text-xs leading-none transition-colors',
         active
           ? 'border-transparent bg-inverse text-inverse-fg'
           : 'border-line bg-transparent text-ink-3 hover:bg-s2',
+        disabled && 'cursor-not-allowed opacity-50 hover:bg-transparent',
         className
       )}
     >

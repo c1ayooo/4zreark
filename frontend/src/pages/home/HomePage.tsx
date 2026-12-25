@@ -9,8 +9,9 @@ import { useAuthStore } from '@/store/auth'
 import { cn } from '@/lib/utils'
 
 // 统一首页（docs/UI-DESIGN.md §6.1，2026-12-24 合并）：全平台只保留一个首页——
-// 顶部跨域「需要处理」条 ＋ 漏洞 / 资产 / 代码审计三个视角；视角记忆在 localStorage，
-// 旧 /dashboard、/asset-overview、/sentinel 重定向到对应视角（App.tsx）。
+// 顶部跨域「需要处理」条 ＋ 信息收集 / 代码审计 / 威胁情报三个视角（2026-12-25 改名，
+// localStorage 键与 ?view= 值不变）；旧 /dashboard、/asset-overview、/sentinel 重定向
+// 到对应视角（App.tsx）。
 
 const IntelHomeView = lazy(() => import('@/pages/intel/OverviewPage'))
 const AssetHomeView = lazy(() => import('@/pages/home/AssetHomeView'))
@@ -19,9 +20,9 @@ const SentinelHomeView = lazy(() => import('@/pages/sentinel/OverviewPage'))
 type HomeView = 'vuln' | 'assets' | 'sentinel'
 
 const VIEW_OPTIONS: { value: HomeView; label: string }[] = [
-  { value: 'vuln', label: '漏洞' },
-  { value: 'assets', label: '资产' },
+  { value: 'assets', label: '信息收集' },
   { value: 'sentinel', label: '代码审计' },
+  { value: 'vuln', label: '威胁情报' },
 ]
 
 const VIEW_STORAGE_KEY = 'home-view'
@@ -106,7 +107,7 @@ export default function HomePage() {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-ink-1">总览</h1>
-          <p className="mt-1 text-xs text-ink-5">漏洞、资产与代码审计的统一态势 · 记住上次视角</p>
+          <p className="mt-1 text-xs text-ink-5">信息收集、代码审计与威胁情报的统一态势 · 记住上次视角</p>
         </div>
         <div className="flex items-center gap-2">
           <SegmentedControl

@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils'
 import SegmentedControl from './components/SegmentedControl'
 import FilterChip from './components/FilterChip'
 import IntelSettingsModal from './components/IntelSettingsModal'
+import IntelPage from './IntelPage'
 import { useAuthStore } from '@/store/auth'
 import { fmtCvss, fmtDate, fmtEpss, fmtRelative } from './components/time'
 
@@ -38,6 +39,8 @@ import { fmtCvss, fmtDate, fmtEpss, fmtRelative } from './components/time'
 // 行结构按 §6.2 四行堆叠：标题 / AI 速览 / 编号芯片 / EPSS＋归档。点行进详情；
 // 全部筛选条件写入 URL query（§4：?q= 承接全局搜索）。数据一律 TanStack Query，
 // 列表 keepPreviousData；统计失败显示「—」并给重试，绝不显示成 0（§5.5）。
+// 管理员另有页内切换「情报列表｜原始记录」（?tab=raw）：原始记录复用旧 /vuln-intel
+// 页（IntelPage 内部保持原样，含设置弹窗与手动触发），非管理员隐藏切换并忽略 raw。
 
 const SEVERITY_OPTIONS = [
   { value: '', label: '全部' },
@@ -92,11 +95,18 @@ export default function IntelListPage() {
   const tier = (searchParams.get('tier') as IntelTier) || 'all'
   const severity = (searchParams.get('severity') || '') as IntelSeverity | ''
   const withoutCve = searchParams.get('without_cve') === '1'
-  const mineHit = searchParams.get('mine') === '1'
+  // mine 参数历史上写过 '1'（页内芯片）与 'true'（关注清单深链 /intel?mine=true）两种值，两者都认
+  const mineParam = searchParams.get('mine')
+  const mineHit = mineParam === '1' || mineParam === 'true'
   const year = searchParams.get('year') || ''
   const sort = (searchParams.get('sort') as IntelSort) || 'urgency'
   const urlQ = searchParams.get('q') || ''
   const page = Math.max(1, Number(searchParams.get('page')) || 1)
+
+  // 情报模块设置与「原始记录」切换仅管理员可见（写接口本身也是管理员限定）。
+  // ?tab=raw 渲染旧 /vuln-intel 原始情报页；非 admin 忽略 raw，一律落在情报列表。
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
+  const showRaw = isAdmin && searchParams.get('tab') === 'raw'
 
   const [rawQ, setRawQ] = useState(urlQ)
   const debouncedQ = useDebouncedValue(rawQ, 300)
@@ -126,7 +136,7 @@ export default function IntelListPage() {
     )
   }
 
-  // —— 列表查询（keepPreviousData：翻页/筛选项切换时不闪空） ——
+  // —— 列表查询（keepPreviousData：翻页/筛选项切换时不闪空；原始记录页签下不发请求） ——
   const listQuery = useQuery({
     queryKey: ['intelV2', 'list', { tier, severity, withoutCve, mineHit, year, sort, q: urlQ, page }],
     queryFn: () =>
@@ -142,12 +152,14 @@ export default function IntelListPage() {
         pageSize: 20,
       }),
     placeholderData: keepPreviousData,
+    enabled: !showRaw,
   })
 
   // —— KPI（一个端点出 6 张卡；失败显示 — ＋ 重试，不显示 0） ——
   const kpiQuery = useQuery({
     queryKey: ['intelV2', 'overview-kpis'],
     queryFn: () => intelV2Api.overviewKpis(),
+    enabled: !showRaw,
   })
   const kpis = kpiQuery.data
   const sevCount = (s: IntelSeverity) => kpis?.by_severity?.find((x) => x.severity === s)?.count
@@ -242,14 +254,33 @@ export default function IntelListPage() {
   const items = listQuery.data?.items ?? []
   const total = listQuery.data?.total ?? 0
 
-  // 情报模块设置（UI-DESIGN §6.5）：仅管理员可见，写接口本身也是管理员限定。
-  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
   const [showSettings, setShowSettings] = useState(false)
 
   return (
     <div className="space-y-3.5">
-      {/* 标题行：标题 ＋ 副标题；右侧分层 FilterChip 组 ＋ 导出 CSV */}
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+
+      {/* 管理员页内切换：情报列表｜原始记录（?tab=raw）；非 admin 不渲染 */}
+      {isAdmin && (
+        <div>
+          <SegmentedControl
+            ariaLabel="情报视图切换"
+            value={showRaw ? 'raw' : 'list'}
+            onChange={(v) => patchParams({ tab: v === 'raw' ? 'raw' : null })}
+            options={[
+              { value: 'list', label: '情报列表' },
+              { value: 'raw', label: '原始记录' },
+            ]}
+          />
+        </div>
+      )}
+
+      {showRaw ? (
+        // 原始记录：旧 /vuln-intel 页原样嵌入（自带设置弹窗与手动触发，内部不动）
+        <IntelPage />
+      ) : (
+        <>
+        {/* 标题行：标题 ＋ 副标题；右侧分层 FilterChip 组 ＋ 导出 CSV */}
+        <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold leading-7 text-ink-1">漏洞情报</h1>
           <p className="mt-1 text-xs text-ink-5">
@@ -367,6 +398,33 @@ export default function IntelListPage() {
           valueClassName="text-primary"
           value={kpis?.kev}
         />
+      </div>
+
+      {/* 预设视图（可直链，§6.2）：三枚芯片只操作既有 URL 参数——
+          高危待捕 = ?tier=hunting（服务端 ListHunting 口径＝严重/高危且成熟度 < T2）；
+          命中我方 = ?mine=1（词库或真实资产命中任一）；
+          投毒预警：GET /api/intel 无投毒过滤参数（repo.IntelFilter 无该字段），置灰占位。 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="shrink-0 text-xs text-ink-5">预设视图</span>
+        <FilterChip
+          icon={Clock}
+          active={tier === 'hunting'}
+          pressed={tier === 'hunting'}
+          onClick={() => patchParams({ tier: tier === 'hunting' ? null : 'hunting', page: null })}
+        >
+          高危待捕
+        </FilterChip>
+        <FilterChip
+          icon={Crosshair}
+          active={mineHit}
+          pressed={mineHit}
+          onClick={() => patchParams({ mine: mineHit ? null : '1', page: null })}
+        >
+          命中我方
+        </FilterChip>
+        <FilterChip icon={AlertTriangle} disabled title="列表接口暂不支持按投毒风险筛选，可先看详情页的疑似投毒标记">
+          投毒预警
+        </FilterChip>
       </div>
 
       {/* 筛选条：搜索（防抖 300ms）/ 严重度分段 / 仅无 CVE / 命中我方资产 / 年份 / 排序 / 总数 */}
@@ -489,6 +547,8 @@ export default function IntelListPage() {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   )
 }

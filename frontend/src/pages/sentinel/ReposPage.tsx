@@ -1,11 +1,21 @@
-import { useState } from 'react'
+/**
+ * 代码审计 · 仓库（合并原「分析任务」页，2026-12-25）
+ *
+ * 监控仓库的采集管理 + 全局运行指标 + 判定默认技能选择：
+ *   - 每条仓库按 interval_minutes 进调度，worker 执行 git fetch + rev-list + git show，
+ *     落库待判定的提交；
+ *   - 指标行来自 /api/sentinel/overview（原分析任务页吸收）；
+ *   - 审计技能：判定时注入的检查顺序（对话页可单独选，共用同一份技能库）。
+ */
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Card, Form, Input, InputNumber, Modal, Switch, Table, message } from 'antd'
+import { Button, Card, Form, Input, InputNumber, Modal, Select, Switch, Table, message } from 'antd'
 import type { TableProps } from 'antd'
-import { PlayCircle, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { PlayCircle, Plus, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react'
 import { sentinelApi, SentinelRepo, SentinelRepoPayload } from '@/api/sentinel'
 import { formatDate } from '@/lib/utils'
 import { getErrorMessage } from '@/lib/errors'
+import { ErrorPanel, Metric, fmtNumber } from './audit/shared'
 
 export default function SentinelReposPage() {
   const queryClient = useQueryClient()
@@ -17,9 +27,34 @@ export default function SentinelReposPage() {
   const reposQuery = useQuery({
     queryKey: ['sentinel-repos', search],
     queryFn: () => sentinelApi.listRepos(search || undefined),
+    refetchInterval: 30000,
   })
-  const repos = reposQuery.data?.items ?? []
+  // 引用稳定：裸 `?? []` 每次渲染都是新数组，会让下方 useMemo 依赖每次都变。
+  const repos = useMemo(() => reposQuery.data?.items ?? [], [reposQuery.data])
   const cloneHosts = reposQuery.data?.clone_hosts ?? ['github.com']
+
+  // 指标行（原分析任务页吸收）：与总览共用 ['sentinel-overview'] 缓存键
+  const overviewQuery = useQuery({
+    queryKey: ['sentinel-overview'],
+    queryFn: () => sentinelApi.overview(),
+    refetchInterval: 30000,
+  })
+  const overview = overviewQuery.data
+
+  // 审计技能：判定链路注入哪套检查项（原分析任务页吸收；对话页可单独选）
+  const skillsQuery = useQuery({
+    queryKey: ['sentinel', 'skills'],
+    queryFn: () => sentinelApi.skills(),
+    staleTime: 5 * 60_000,
+  })
+  const setDefaultSkill = useMutation({
+    mutationFn: (skillId: string) => sentinelApi.setDefaultSkill(skillId),
+    onSuccess: (_d, skillId) => {
+      message.success(skillId ? '已切换判定技能' : '已关闭技能注入')
+      queryClient.invalidateQueries({ queryKey: ['sentinel', 'skills'] })
+    },
+    onError: (err) => message.error(getErrorMessage(err)),
+  })
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['sentinel-repos'] })
@@ -64,6 +99,9 @@ export default function SentinelReposPage() {
     },
     onError: (err) => message.error(getErrorMessage(err)),
   })
+
+  const enabledCount = useMemo(() => repos.filter((r) => r.enabled).length, [repos])
+  const metricsLoading = overviewQuery.isLoading || reposQuery.isLoading
 
   const columns: TableProps<SentinelRepo>['columns'] = [
     {
@@ -156,6 +194,8 @@ export default function SentinelReposPage() {
     },
   ]
 
+  const pageError = reposQuery.error ?? overviewQuery.error
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -169,6 +209,71 @@ export default function SentinelReposPage() {
           新增仓库
         </Button>
       </header>
+
+      {pageError ? (
+        <ErrorPanel
+          error={pageError}
+          onRetry={() => {
+            reposQuery.refetch()
+            overviewQuery.refetch()
+          }}
+        />
+      ) : null}
+
+      {/* 审计技能：判定时把该技能的检查顺序注入系统提示 */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
+        <Sparkles size={13} className="text-accent-foreground" />
+        <span className="text-[12px] font-medium text-foreground">审计技能</span>
+        <Select
+          size="small"
+          className="w-[240px]"
+          value={skillsQuery.data?.default_id ?? ''}
+          loading={skillsQuery.isLoading}
+          onChange={(v) => setDefaultSkill.mutate(v)}
+          options={[
+            { value: '', label: '不注入技能' },
+            ...(skillsQuery.data?.items ?? []).map((s) => ({
+              value: s.id,
+              label: `${s.name} ${s.version}`,
+            })),
+          ]}
+        />
+        <span className="text-[10.5px] text-muted-foreground">
+          判定时把该技能的检查顺序注入系统提示；对话页可单独选，两者共用同一份技能库
+        </span>
+      </div>
+
+      {/* 运行指标（原分析任务页吸收） */}
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
+        <Metric
+          label="监控仓库"
+          value={metricsLoading ? '…' : fmtNumber(overview?.repo_count)}
+          hint={`${enabledCount} 个启用`}
+        />
+        <Metric
+          label="今日提交"
+          value={metricsLoading ? '…' : fmtNumber(overview?.today_commits)}
+          hint="committed_at 落在今天"
+        />
+        <Metric
+          label="累计安全修复"
+          value={metricsLoading ? '…' : fmtNumber(overview?.security_fixes)}
+          hint="judgment.is_security_fix"
+          tone="text-sky-700 dark:text-sky-400"
+        />
+        <Metric
+          label="待判定"
+          value={metricsLoading ? '…' : fmtNumber(overview?.pending_commits)}
+          hint="commit.status = pending"
+          tone={overview?.pending_commits ? 'text-amber-700 dark:text-amber-400' : undefined}
+        />
+        <Metric
+          label="队列积压"
+          value={metricsLoading ? '…' : fmtNumber(overview?.queue_backlog)}
+          hint="river_job 采集 + 判定"
+          tone={overview?.queue_backlog ? 'text-amber-700 dark:text-amber-400' : undefined}
+        />
+      </div>
 
       <Card className="border-border/60">
         <div className="mb-4 flex flex-wrap items-center gap-2">

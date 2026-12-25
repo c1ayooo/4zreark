@@ -18,7 +18,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -44,49 +43,29 @@ func (s *VerifySandbox) WritePoc(name, content string) error {
 	return osWriteFile(s.Workdir+"/"+name, []byte(content), 0o600)
 }
 
-// FindNucleiBinary 定位宿主上的 nuclei 二进制：PATH → 项目内 data/nuclei/bin
-// （vulnscan 运行时自动下载位置）→ 用户目录常见安装位。找不到返回空串。
-func FindNucleiBinary() string {
-	if p, err := exec.LookPath("nuclei"); err == nil {
-		return p
-	}
-	if st, err := os.Stat("data/nuclei/bin/nuclei"); err == nil && !st.IsDir() {
-		return "data/nuclei/bin/nuclei"
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		for _, p := range []string{
-			filepath.Join(home, "go", "bin", "nuclei"),
-			filepath.Join(home, ".local", "bin", "nuclei"),
-			"/usr/local/bin/nuclei",
-		} {
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
-			}
-		}
-	}
-	return ""
-}
-
-// EnsureNucleiBinary 把项目内部 nuclei 二进制复制进沙箱 workdir（容器内
-// /poc/nuclei 只读可见、宿主侧已 chmod 可执行）。安全模型不变：nuclei 与
-// PoC 同处只读 /poc，目标只有同内网的靶场容器；不为此拉取任何第三方镜像。
-func (s *VerifySandbox) EnsureNucleiBinary(src string) (string, error) {
+// EnsureRunnerBinary 把当前进程二进制复制进沙箱 workdir（容器内
+// /poc/neutron-runner 只读可见、宿主侧已 chmod 可执行）。它是一个 busybox
+// 式子命令宿主：容器里以 `<binary> neutron-runner …` 调用内置 neutron 引擎
+// 执行 nuclei 兼容模板（internal/pocengine.RunnerMain），取代被移除的 nuclei
+// 二进制。安全模型不变：runner 与 PoC 同处只读 /poc，目标只有同内网的靶场
+// 容器；不为此拉取任何第三方镜像。
+func (s *VerifySandbox) EnsureRunnerBinary(src string) (string, error) {
 	if src == "" {
-		return "", errors.New("未找到 nuclei 二进制（PATH 或 data/nuclei/bin/nuclei，可先运行一次 nuclei 扫描触发自动下载）")
+		return "", errors.New("未能定位平台二进制（os.Executable 为空）")
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return "", fmt.Errorf("读取 nuclei 二进制失败: %w", err)
+		return "", fmt.Errorf("读取平台二进制失败: %w", err)
 	}
 	defer in.Close()
-	dst := s.Workdir + "/nuclei"
+	dst := s.Workdir + "/neutron-runner"
 	out, err := os.Create(dst)
 	if err != nil {
-		return "", fmt.Errorf("写入沙箱 nuclei 失败: %w", err)
+		return "", fmt.Errorf("写入沙箱 runner 失败: %w", err)
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
-		return "", fmt.Errorf("复制 nuclei 二进制失败: %w", err)
+		return "", fmt.Errorf("复制平台二进制失败: %w", err)
 	}
 	if err := out.Close(); err != nil {
 		return "", err
@@ -94,7 +73,7 @@ func (s *VerifySandbox) EnsureNucleiBinary(src string) (string, error) {
 	if err := os.Chmod(dst, 0o755); err != nil {
 		return "", err
 	}
-	return "/poc/nuclei", nil
+	return "/poc/neutron-runner", nil
 }
 
 // Pull 拉取靶场镜像。镜像名合法性（白名单）由调用方校验。

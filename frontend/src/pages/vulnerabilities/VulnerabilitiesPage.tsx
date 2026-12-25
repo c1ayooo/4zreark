@@ -23,8 +23,35 @@ interface VulnRow {
   severity: string
   status: string
   target: string
-  cve?: string
+  // 后端 cve_id 是 text[]（models/vulnerability.go CVEID []string），
+  // api 层 transform 把它原样透传，运行时是 string[]，这里按数组归一处理。
+  cve?: string[] | string
   createdAt: string
+}
+
+/** CVE 归一：接受 string / string[]（后端 text[]），只保留 CVE- 前缀编号并去重。 */
+function normalizeCves(v: unknown): string[] {
+  const raw = Array.isArray(v) ? v : typeof v === 'string' ? [v] : []
+  const out: string[] = []
+  for (const x of raw) {
+    if (typeof x !== 'string') continue
+    const s = x.trim().toUpperCase()
+    if (/^CVE-\d{4}-\d{4,}$/.test(s) && !out.includes(s)) out.push(s)
+  }
+  return out
+}
+
+/** CVE 芯片：站内跳到威胁情报检索（/intel?q=<cve>），仅在有真实编号时渲染。 */
+function CveIntelLink({ cve }: { cve: string }) {
+  return (
+    <Link
+      to={`/intel?q=${encodeURIComponent(cve)}`}
+      title={`到威胁情报库检索 ${cve}`}
+      className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[11px] text-sky-700 hover:border-sky-300 hover:bg-sky-100 hover:underline dark:border-sky-900 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/50"
+    >
+      {cve}
+    </Link>
+  )
 }
 
 interface ListProps {
@@ -104,8 +131,18 @@ function VulnList(props: ListProps) {
       title: 'CVE',
       dataIndex: 'cve',
       key: 'cve',
-      width: 120,
-      render: (_, vuln) => vuln.cve || '-',
+      width: 150,
+      render: (_, vuln) => {
+        const cves = normalizeCves(vuln.cve)
+        if (!cves.length) return '-'
+        return (
+          <div className="flex flex-wrap gap-1">
+            {cves.map((c) => (
+              <CveIntelLink key={c} cve={c} />
+            ))}
+          </div>
+        )
+      },
     },
     {
       title: '发现时间',

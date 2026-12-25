@@ -11,6 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { Alert, Button, Input, Popconfirm, Select, Tag, Tooltip } from 'antd'
 import {
   AlertCircle,
@@ -28,10 +29,68 @@ import { chatApi, streamMessage, type ChatMsg, type Conversation, type UploadRes
 import { sentinelApi, type SentinelSkill } from '@/api/sentinel'
 import { useToast } from '@/components/ui/use-toast'
 import { MarkdownLite } from '@/components/chat/MarkdownLite'
+import SegmentedControl from '@/components/intel/SegmentedControl'
+import { SkillsPanel } from '@/pages/sentinel/skills/SkillsPage'
 
 const MAX_UPLOAD_FILES = 3
 
+/* ---------------- 页面壳：页内页签 对话｜技能库（2026-12-25 合并约定） ---------------- */
+
+type ChatTab = 'chat' | 'skills'
+
+const CHAT_TAB_DEFAULT: ChatTab = 'chat'
+
+function parseChatTab(raw: string | null): ChatTab {
+  return raw === 'skills' ? 'skills' : CHAT_TAB_DEFAULT
+}
+
+/**
+ * AI 对话页（/sentinel/chat）：页头下方工作区页签条 ＋ 对话/技能库页内页签。
+ * embedded=false 保留旧用法：不带页头整屏铺满，直接渲染对话核心。
+ */
 export default function ChatWorkspace({ embedded = false }: { embedded?: boolean }) {
+  if (!embedded) return <ChatWorkspaceCore embedded={false} />
+  return <ChatTabPage />
+}
+
+function ChatTabPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = parseChatTab(searchParams.get('tab'))
+
+  const setTab = (next: ChatTab) => {
+    setSearchParams(next === CHAT_TAB_DEFAULT ? {} : { tab: next }, { replace: true })
+  }
+
+  return (
+    <div className="space-y-4">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-semibold tracking-tight">AI 对话</h1>
+          <p className="text-sm text-muted-foreground">
+            会话落库、SSE 流式输出；对话按会话选技能，判定链路用默认技能，共用同一份技能库。
+          </p>
+        </div>
+        <SegmentedControl<ChatTab>
+          ariaLabel="对话视角"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'chat', label: '对话' },
+            { value: 'skills', label: '技能库' },
+          ]}
+        />
+      </header>
+      {/* 对话核心保持挂载（仅隐藏）：流式输出中途切「技能库」不丢状态，切回即恢复 */}
+      <div className={tab === 'chat' ? '' : 'hidden'}>
+        <ChatWorkspaceCore embedded />
+      </div>
+      {tab === 'skills' && <SkillsPanel />}
+    </div>
+  )
+}
+
+/** 对话核心：会话列表 + 流式消息区 + 输入区（不带页头，页面壳负责）。 */
+function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
   const { toast } = useToast()
   const qc = useQueryClient()
 
@@ -260,7 +319,8 @@ export default function ChatWorkspace({ embedded = false }: { embedded?: boolean
   const activeConv: Conversation | undefined = detailQuery.data?.conversation ??
     conversations.find((c) => c.id === activeId)
 
-  const shellHeight = embedded ? 'h-[calc(100vh-8.5rem)]' : 'h-screen'
+  // embedded（挂在页面壳下）：减去页头/工作区页签/页脚的固定高度；非 embedded 整屏铺满
+  const shellHeight = embedded ? 'h-[calc(100vh-16rem)] min-h-[480px]' : 'h-screen'
 
   return (
     <div className={`flex ${shellHeight} min-h-[560px] overflow-hidden rounded-xl border border-border bg-card text-foreground`}>

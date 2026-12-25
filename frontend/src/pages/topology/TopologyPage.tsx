@@ -6,6 +6,7 @@ import { Button, Card, Input, Select } from 'antd'
 
 import { assetApi, type AssetGraphData } from '@/api/assets'
 import { AssetGraphCanvas } from '@/components/assets/AssetGraphCanvas'
+import AssetGraphTabs from '@/components/assets/AssetGraphTabs'
 import { cn } from '@/lib/utils'
 
 export default function TopologyPage() {
@@ -103,6 +104,8 @@ export default function TopologyPage() {
 
   return (
     <div className="space-y-4">
+      {/* 资产图谱合并页的双视角入口：星图（本页）/ 关系（/relations），路由级切换 */}
+      <AssetGraphTabs />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">资产星图</h1>

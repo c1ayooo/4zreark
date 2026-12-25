@@ -41,7 +41,7 @@ const jobStatusLabel: Record<string, string> = {
   canceled_icp: '已取消',
 }
 
-// 任务日志：跨源聚合所有动作（task_logs / ICP 查询 / 企业采集），
+// 运行日志：跨源聚合所有动作（task_logs / ICP 查询 / 企业采集），
 // 按功能分类筛选，支持自动清空时段。
 export default function TaskLogsPage() {
   const { toast } = useToast()
@@ -169,7 +169,7 @@ export default function TaskLogsPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold">
-            <ScrollText className="h-6 w-6" /> 任务日志
+            <ScrollText className="h-6 w-6" /> 运行日志
           </h1>
           <p className="text-muted-foreground mt-1 text-sm">
             跨源聚合所有动作：扫描任务运行日志、ICP 查询、企业采集，按功能筛选
@@ -299,7 +299,7 @@ export default function TaskLogsPage() {
         title={
           <span className="flex items-center gap-2">
             <ScrollText className="h-4 w-4" />
-            任务日志详情
+            运行日志详情
             {detailRow && <Tag className={statusTagClass('outline')}>{detailRow.title}</Tag>}
           </span>
         }

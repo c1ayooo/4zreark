@@ -1,9 +1,9 @@
 /**
  * 判定依据卡：模型一级判定的依据（reasoning + hunk 证据 + 关键代码摘录），
- * 让高危漏洞页行展开即可看「凭什么判的」，不必跳「分析结果」页。
+ * 让发现页行展开即可看「凭什么判的」，不必跳「提交」页。
  *
  * 数据源 GET /sentinel/commits/:id → {commit, judgment, findings}。
- * 完整 diff / 交互操作仍在「分析结果」页（页内提供跳转链接）。
+ * 完整 diff / 交互操作仍在「提交」页（页内提供跳转链接）。
  */
 import { useQuery } from '@tanstack/react-query'
 import { Skeleton } from 'antd'
@@ -55,9 +55,9 @@ export default function JudgmentBasisCard({
         )}
         <a
           className="ml-auto inline-flex items-center gap-1 text-[11.5px] text-primary hover:underline"
-          onClick={() => navigate(`/sentinel/audit/results?commit=${commitId}`)}
+          onClick={() => navigate(`/sentinel/commits?commit=${commitId}`)}
         >
-          完整提交与 diff 在分析结果页
+          完整提交与 diff 在提交页
           <ExternalLink size={11} />
         </a>
       </div>
@@ -65,7 +65,7 @@ export default function JudgmentBasisCard({
       {detailQuery.isLoading ? (
         <Skeleton active paragraph={{ rows: 2 }} className="!mt-1" />
       ) : !detail ? (
-        <div className="py-1 text-[11.5px] text-muted-foreground">提交详情加载失败，可稍后重试或到分析结果页查看。</div>
+        <div className="py-1 text-[11.5px] text-muted-foreground">提交详情加载失败，可稍后重试或到提交页查看。</div>
       ) : (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -98,7 +98,7 @@ export default function JudgmentBasisCard({
                   </div>
                 ))}
                 {evidence.length > 6 && (
-                  <div className="text-[10.5px] text-muted-foreground/70">其余 {evidence.length - 6} 条见分析结果页</div>
+                  <div className="text-[10.5px] text-muted-foreground/70">其余 {evidence.length - 6} 条见提交页</div>
                 )}
               </div>
             </div>

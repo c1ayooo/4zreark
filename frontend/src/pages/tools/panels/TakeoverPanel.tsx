@@ -1,12 +1,11 @@
 import { useState } from 'react'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { takeoverApi, TakeoverFingerprint, TakeoverResult } from '@/api/takeover'
-import { Button, Card, Input, Progress, Table, Tabs, Tag } from 'antd'
+import { Button, Card, Input, Table, Tabs, Tag } from 'antd'
 import type { TableProps } from 'antd'
 import { useToast } from '@/components/ui/use-toast'
 import RecordDetailDrawer from '@/components/common/RecordDetailDrawer'
 import {
-  Globe,
   Play,
   AlertTriangle,
   CheckCircle,
@@ -14,14 +13,18 @@ import {
   Target,
 } from 'lucide-react'
 
-export default function TakeoverPage() {
+// 接管检测（原独立页 /takeover 移植为工具箱页签）：指纹库展示 ＋ 单域/批量扫描 ＋
+// 结果抽屉。后端单次批量最多 1000 个域名为同步接口，没有逐域进度可报，
+// 原页的百分比进度条是假进度（开始置 0、结束置 100），已移除——
+// 进行中状态由按钮 loading 与「正在扫描 N 个域名…」提示承载，完成后看结果表统计。
+
+export default function TakeoverPanel() {
   const { toast } = useToast()
   const [activeTab, setActiveTab] = useState('single')
   const [singleDomain, setSingleDomain] = useState('')
   const [batchDomains, setBatchDomains] = useState('')
+  const [batchCount, setBatchCount] = useState(0)
   const [results, setResults] = useState<TakeoverResult[]>([])
-  const [scanning, setScanning] = useState(false)
-  const [progress, setProgress] = useState(0)
   // 历史记录表与扫描结果表共用一个详情抽屉，行点击打开
   const [detail, setDetail] = useState<TakeoverResult | null>(null)
 
@@ -54,14 +57,8 @@ export default function TakeoverPage() {
   // 批量扫描
   const batchMutation = useMutation({
     mutationFn: takeoverApi.batchCheck,
-    onMutate: () => {
-      setScanning(true)
-      setProgress(0)
-    },
     onSuccess: (res) => {
       setResults(res.data.results)
-      setScanning(false)
-      setProgress(100)
       if (res.data.vulnerable > 0) {
         toast({
           title: `发现 ${res.data.vulnerable} 个可接管域名!`,
@@ -72,7 +69,6 @@ export default function TakeoverPage() {
       }
     },
     onError: () => {
-      setScanning(false)
       toast({ title: '扫描失败', variant: 'destructive' })
     },
   })
@@ -93,12 +89,13 @@ export default function TakeoverPage() {
       .split('\n')
       .map((d) => d.trim())
       .filter((d) => d)
-    
+
     if (domains.length === 0) {
       toast({ title: '请输入至少一个域名', variant: 'destructive' })
       return
     }
     setResults([])
+    setBatchCount(domains.length)
     batchMutation.mutate(domains)
   }
 
@@ -176,15 +173,7 @@ export default function TakeoverPage() {
   ]
 
   return (
-    <div className="space-y-6">
-      {/* 页面头部 */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Globe className="h-6 w-6 text-primary" />
-          <h1 className="text-2xl font-bold">子域名接管检测</h1>
-        </div>
-      </div>
-
+    <div className="space-y-4">
       {/* 指纹库概览 */}
       <Card title={<span className="text-sm font-medium">接管指纹库</span>}>
         <p className="text-sm text-muted-foreground">
@@ -198,7 +187,7 @@ export default function TakeoverPage() {
         </div>
       </Card>
 
-      {/* 标签页 */}
+      {/* 单域 / 批量 */}
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}
@@ -220,7 +209,7 @@ export default function TakeoverPage() {
                   <Button
                     type="primary"
                     onClick={handleSingleScan}
-                    disabled={singleMutation.isPending}
+                    loading={singleMutation.isPending}
                   >
                     <Target className="h-4 w-4 mr-2" />
                     开始扫描
@@ -236,7 +225,7 @@ export default function TakeoverPage() {
               <Card>
                 <div className="space-y-4">
                   <div className="space-y-2">
-                    <label className="text-sm font-medium">域名列表 (每行一个)</label>
+                    <label className="text-sm font-medium">域名列表 (每行一个，单次最多 1000 个)</label>
                     <Input.TextArea
                       placeholder="sub1.example.com&#10;sub2.example.com&#10;sub3.example.com"
                       rows={8}
@@ -244,19 +233,15 @@ export default function TakeoverPage() {
                       onChange={(e) => setBatchDomains(e.target.value)}
                     />
                   </div>
-                  {scanning && (
-                    <div className="space-y-2">
-                      <div className="flex justify-between text-sm">
-                        <span>扫描进度</span>
-                        <span>{progress}%</span>
-                      </div>
-                      <Progress percent={progress} showInfo={false} />
-                    </div>
+                  {batchMutation.isPending && (
+                    <p className="text-sm text-muted-foreground">
+                      正在扫描 {batchCount} 个域名，完成后在下方展示结果…
+                    </p>
                   )}
                   <Button
                     type="primary"
                     onClick={handleBatchScan}
-                    disabled={batchMutation.isPending}
+                    loading={batchMutation.isPending}
                     className="w-full"
                   >
                     <Play className="h-4 w-4 mr-2" />

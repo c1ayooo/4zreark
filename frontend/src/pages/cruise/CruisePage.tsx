@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { cruiseApi, CruiseTask, CruiseCreateRequest, CruiseTargetPreview } from '@/api/cruise'
 import { enterpriseApi, type EnterpriseProvider } from '@/api/enterprise'
 import { projectApi } from '@/api/projects'
@@ -27,6 +27,17 @@ import {
   Pause,
 } from 'lucide-react'
 import CruiseLogsDialog from './CruiseLogsDialog'
+import PlanRunsPanel from './PlanRunsPanel'
+
+// 页内页签：巡航任务 | 发现与巡检 | 计划批次（?tab= 写入 URL，默认巡航任务；
+// 计划批次即原 /runs 页面并入的 PlanRunsPanel）。
+type CruiseTab = 'cruise' | 'inspect' | 'batches'
+
+const TAB_DEFAULT: CruiseTab = 'cruise'
+
+function parseTab(raw: string | null): CruiseTab {
+  return raw === 'inspect' || raw === 'batches' ? raw : TAB_DEFAULT
+}
 
 // 常用的 Cron 表达式预设
 const CRON_PRESETS = [
@@ -140,15 +151,21 @@ export default function CruisePage() {
   const projectName = (id?: number) =>
     projectList.find((p) => p.id === id)?.name || (id ? `项目 #${id}` : '-')
 
-  // tab 划分：巡航任务（CRUD 与执行）与发现巡检总览（v2 被动发现+巡检汇总）是两套数据源。
-  const [activeTab, setActiveTab] = useState('tasks')
+  // tab 划分：巡航任务（CRUD 与执行）、发现与巡检总览（v2 被动发现+巡检汇总）、计划批次是三套数据源。
+  // 页签状态写入 URL ?tab=（刷新与分享后停在原页签），默认巡航任务。
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = parseTab(searchParams.get('tab'))
+  const setActiveTab = (next: string) => {
+    const t = parseTab(next)
+    setSearchParams(t === TAB_DEFAULT ? {} : { tab: t }, { replace: true })
+  }
 
-  // 资产巡航 v2 总览：被动发现 + 站点内容巡检（60s 自动刷新；仅在总览 tab 拉取）
+  // 资产巡航 v2 总览：被动发现 + 站点内容巡检（60s 自动刷新；仅在发现与巡检 tab 拉取）
   const { data: overview, isLoading: overviewLoading } = useQuery({
     queryKey: ['cruise-v2-overview'],
     queryFn: () => seedCollectionApi.overview(),
     refetchInterval: 60000,
-    enabled: activeTab === 'overview',
+    enabled: activeTab === 'inspect',
   })
   const overviewRows = overview?.data ?? []
   const queryClient = useQueryClient()
@@ -671,12 +688,18 @@ export default function CruisePage() {
 
   return (
     <div className="space-y-6">
+      <header>
+        <h1 className="text-2xl font-bold">自动巡航</h1>
+        <p className="text-muted-foreground mt-1 text-sm">
+          定时巡航任务、被动发现与站点巡检总览、治理计划执行批次
+        </p>
+      </header>
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}
         items={[
           {
-            key: 'tasks',
+            key: 'cruise',
             label: '巡航任务',
             children: (
               <div className="space-y-4">
@@ -738,8 +761,8 @@ export default function CruisePage() {
             ),
           },
           {
-            key: 'overview',
-            label: '发现与巡检总览',
+            key: 'inspect',
+            label: '发现与巡检',
             children: (
               <div className="space-y-4">
                 {/* 资产巡航 v2 总览 */}
@@ -766,6 +789,11 @@ export default function CruisePage() {
                 </Card>
               </div>
             ),
+          },
+          {
+            key: 'batches',
+            label: '计划批次',
+            children: <PlanRunsPanel />,
           },
         ]}
       />

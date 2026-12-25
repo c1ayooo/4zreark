@@ -1,10 +1,11 @@
 /**
- * 代码审计 · 产物中心
+ * 代码审计 · 产物与发布（原「分析产物」页内容，2026-12-25 抽成面板）
  *
+ * 挂在发现页（/sentinel/high-risk）的第二页签「产物与发布」下：
  * 产物 = 发现的证据链：poc / nuclei / report / patch / repro_log。
  * 状态机：draft → pending_review → verified / rejected → deprecated；
  * 铁律沿用文档：非 verified 产物不可下载、不可发布到 PoC 库；
- * nuclei 模板由模型草拟（分析结果页触发），人工 verified 后才进扫描分发链。
+ * nuclei 模板由模型草拟（提交页触发），人工 verified 后才进扫描分发链。
  *
  * 真实接口：
  *   GET  /api/sentinel/findings?status=&page=&size=
@@ -16,7 +17,7 @@
  */
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Button, Drawer, Input, Popconfirm, Select, Table, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { Download, Package, Upload } from 'lucide-react'
@@ -36,10 +37,9 @@ import {
   ErrorPanel,
   FindingGradeTag,
   FindingStatusTag,
-  PageHeader,
   SeverityTag,
   fmtTime,
-} from './shared'
+} from './audit/shared'
 
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
@@ -237,6 +237,7 @@ function ReproGuideView({ content }: { content: string }) {
 function FindingArtifacts({ finding }: { finding: SentinelFinding }) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [form, setForm] = useState(CREATE_FORM_INIT)
 
   const artifactsQuery = useQuery({
@@ -268,7 +269,24 @@ function FindingArtifacts({ finding }: { finding: SentinelFinding }) {
   const publishMutation = useMutation({
     mutationFn: (id: number) => sentinelApi.publishArtifact(id),
     onSuccess: (res) => {
-      toast({ title: `已发布到 PoC 库（模板 #${res.template_id}）`, duration: 6 })
+      // toast 内容渲染在 antd message holder（BrowserRouter 之外的 React 子树）里，
+      // <Link> 拿不到 Router 上下文会直接抛错，所以用 navigate 闭包做站内跳转。
+      toast({
+        title: `已发布到 PoC 库（模板 #${res.template_id}）`,
+        description: (
+          <span>
+            模板已入 POC/模板库：
+            <button
+              type="button"
+              className="ml-1 font-medium text-primary underline"
+              onClick={() => navigate('/pocs')}
+            >
+              查看 POC/模板库
+            </button>
+          </span>
+        ),
+        duration: 8,
+      })
       invalidateArtifacts()
     },
     onError: (e: Error) =>
@@ -329,7 +347,7 @@ function FindingArtifacts({ finding }: { finding: SentinelFinding }) {
 
         {artifacts.length === 0 && !artifactsQuery.isLoading && !artifactsQuery.error ? (
           <EmptyBlock>
-            还没有产物：可在「分析结果」让模型依据修复 diff 草拟 nuclei 模板，或在下方手工提交。
+            还没有产物：可在「提交」页让模型依据修复 diff 草拟 nuclei 模板，或在下方手工提交。
           </EmptyBlock>
         ) : null}
 
@@ -434,7 +452,7 @@ function FindingArtifacts({ finding }: { finding: SentinelFinding }) {
   )
 }
 
-export default function AnalysisArtifactsPage() {
+export default function ArtifactsPanel() {
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(20)
@@ -531,21 +549,6 @@ export default function AnalysisArtifactsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader
-        title="分析产物"
-        desc="发现的证据链：PoC / nuclei / 报告 / 补丁，verified 前不可下载与发布"
-        actions={
-          <Button
-            size="small"
-            icon={<Package size={13} />}
-            onClick={() => findingsQuery.refetch()}
-            loading={findingsQuery.isFetching}
-          >
-            刷新
-          </Button>
-        }
-      />
-
       {findingsQuery.error ? (
         <ErrorPanel error={findingsQuery.error} onRetry={() => findingsQuery.refetch()} />
       ) : null}
@@ -560,6 +563,14 @@ export default function AnalysisArtifactsPage() {
           className="w-[132px]"
           options={STATUS_OPTIONS}
         />
+        <Button
+          size="small"
+          icon={<Package size={13} />}
+          onClick={() => findingsQuery.refetch()}
+          loading={findingsQuery.isFetching}
+        >
+          刷新
+        </Button>
         <span className="ml-auto text-[10.5px] text-muted-foreground">
           点行打开产物抽屉 · 共 {total} 条发现
         </span>
@@ -569,7 +580,7 @@ export default function AnalysisArtifactsPage() {
         {!findingsQuery.isLoading && items.length === 0 && !findingsQuery.error ? (
           <div className="p-3">
             <EmptyBlock>
-              还没有发现。发现由判定命中产生：先在「分析结果」里让提交跑出安全修复。
+              还没有发现。发现由判定命中产生：先在「提交」页让提交跑出安全修复。
             </EmptyBlock>
           </div>
         ) : (

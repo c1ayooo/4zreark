@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Input, InputNumber, Modal, Space, Switch, Table, Tag, Tooltip } from 'antd'
-import { CheckCircle2, History, RefreshCw, Save } from 'lucide-react'
+import { CheckCircle2, Gauge, History, Loader2, RefreshCw, Save } from 'lucide-react'
 import { useToast } from '@/components/ui/use-toast'
 import {
   toolRuntimeApi,
@@ -16,7 +17,8 @@ import InstalledToolsCard from '@/components/tools/InstalledToolsCard'
 
 // 更新策略面板：gogo/spray/katana/rem 托管工具的自动更新开关 / 检查间隔 /
 // 版本锁定，以及检查/更新/回滚/历史操作。PoC 引擎为内置 neutron 进程内引擎，
-// 只展示状态（模板数量与来源），没有安装/更新动作；自带浏览器单独更新。
+// 只展示状态（模板数量与来源），没有安装/更新动作；自带浏览器单独更新；
+// 底部附测绘引擎每日额度（原设置页运行时区的能力，撤下后收进本页签）。
 // 后端语义：auto_update 默认开、间隔默认 24h；pin 非空时 Update 固定装该版本。
 
 interface StrategyDraft {
@@ -35,6 +37,93 @@ const STATUS_META: Record<ToolRuntimeStatus['status'], { color: string; label: s
 // rem 的反向转发依赖 fork 补丁（官方 release 数据面不通），自动升到官方版会断隧道
 const TOOL_HINTS: Record<string, string> = {
   rem: 'rem 当前为 fork 构建（官方版本反向转发不通）。建议关闭自动更新，或把版本锁定在 0.3.0，待官方修复后再放开。',
+}
+
+// 测绘引擎每日限额卡：GET /governance/engine-usage 读当日用量与限额，
+// PUT /governance/engine-usage/limits 保存（实现对照 components/settings/ToolRuntimePanel
+// 的 EngineUsageCard——设置页的运行时页签撤下后，能力由工具箱「更新策略」页签承载）。
+// 与参考实现的差异：限额输入框在数据加载后就地初始化，保存时提交全部引擎的当前值，
+// 避免未编辑过的引擎以缺省 60 覆盖线上值。
+function EngineLimitsCard() {
+  const { toast } = useToast()
+  const queryClient = useQueryClient()
+  const [limits, setLimits] = useState<Record<string, number>>({})
+  const usage = useQuery({ queryKey: ['engine-usage'], queryFn: toolRuntimeApi.engineUsage })
+
+  // 用量返回后就地灌入当前限额，输入框全部受控
+  useEffect(() => {
+    if (usage.data?.limits) setLimits(usage.data.limits)
+  }, [usage.data?.limits])
+
+  const save = useMutation({
+    mutationFn: () => toolRuntimeApi.setEngineLimits(limits),
+    onSuccess: () => {
+      toast({ title: '限额已保存' })
+      queryClient.invalidateQueries({ queryKey: ['engine-usage'] })
+    },
+    onError: (e: Error) => {
+      toast({ title: e?.message || '保存失败', variant: 'destructive' })
+    },
+  })
+
+  if (usage.isLoading) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="h-3 w-3 animate-spin" /> 加载引擎额度…
+      </p>
+    )
+  }
+  if (!usage.data?.available) {
+    return <p className="text-sm text-muted-foreground">引擎额度记账需要在控制面（master）上查询。</p>
+  }
+
+  const engines = Object.keys(usage.data.limits ?? {})
+  const today = usage.data.today ?? {}
+
+  return (
+    <div className="grid gap-3">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+        {engines.map((e) => {
+          const limit = usage.data?.limits?.[e] ?? 0
+          const used = today[e] ?? 0
+          const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0
+          return (
+            <div key={e} className="rounded-md border p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium">{e}</span>
+                <span className="text-xs text-muted-foreground">{used}/{limit > 0 ? limit : '∞'}</span>
+              </div>
+              {limit > 0 && (
+                <div className="mt-2 h-1.5 rounded-full bg-muted">
+                  <div
+                    className={`h-1.5 rounded-full ${pct >= 90 ? 'bg-destructive' : pct >= 60 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        {engines.map((e) => (
+          <label key={e} className="flex items-center gap-1 text-xs">
+            {e}
+            <Input
+              className="h-7 w-20 text-xs"
+              type="number"
+              min={0}
+              value={limits[e] ?? 0}
+              onChange={(ev) => setLimits((prev) => ({ ...prev, [e]: Math.max(0, Number(ev.target.value) || 0) }))}
+            />
+          </label>
+        ))}
+        <Button size="small" loading={save.isPending} onClick={() => save.mutate()}>
+          保存限额
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 export default function ToolUpdatePanel() {
@@ -358,6 +447,23 @@ export default function ToolUpdatePanel() {
         onUpdate={updateBrowser}
         note={browser?.note}
       />
+
+      {/* 测绘引擎每日额度：设置页运行时页签撤下后，限额能力收进本页签 */}
+      <Card
+        title={
+          <span className="flex items-center gap-2">
+            <Gauge className="h-4 w-4" /> 测绘引擎每日额度
+          </span>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            按天记账：任务创建时按余额收紧单任务上限，master 侧种子反查查询前查余额，worker 实际消耗随任务完成上报。
+            worker 崩溃会少记——这是防超烧的保护性记账，不是审计。0 或负数表示不限。
+          </p>
+          <EngineLimitsCard />
+        </div>
+      </Card>
 
       <Modal
         title={`${historyTool} 更新历史`}

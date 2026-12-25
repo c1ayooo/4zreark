@@ -11,7 +11,7 @@ import { FlaskConical, Play, RotateCcw, ShieldCheck } from 'lucide-react'
 import { sentinelApi, type PocVerifyStatus } from '@/api/sentinel'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
-import { fmtTime } from './shared'
+import { IntelSearchChip, fmtTime } from './shared'
 
 const VERDICT_META: Record<string, { label: string; cls: string }> = {
   vulnerable: { label: 'VULNERABLE', cls: 'bg-primary text-white' },
@@ -86,7 +86,7 @@ export default function PocVerifyCard({ findingId }: { findingId: number }) {
         )}
         <span className="ml-auto flex items-center gap-1.5">
           {!status?.has_poc && !status?.has_nuclei && !status?.verified && (
-            <Tooltip title="自动模式下高危命中会由 LLM 草拟 PoC 并自动排队验证（一次一个）；也可在「分析产物」人工新增/审核 PoC">
+            <Tooltip title="自动模式下高危命中会由 LLM 草拟 PoC 并自动排队验证（一次一个）；也可在「发现」页的「产物与发布」页签人工新增/审核 PoC">
               <span className="text-[11px] text-muted-foreground">暂无可用 PoC / nuclei 模板，等待自动生成</span>
             </Tooltip>
           )}
@@ -152,6 +152,17 @@ export default function PocVerifyCard({ findingId }: { findingId: number }) {
                     : '未解析到 Markdown 利用文档'
                 }
               />
+              {(status.exploit?.cves?.length ?? 0) > 0 && (
+                <div className="flex text-[11.5px]">
+                  <span className="w-16 flex-shrink-0 text-muted-foreground">关联CVE</span>
+                  <span className="flex flex-1 flex-wrap items-center gap-1">
+                    {/* exploit.cves 由后端从利用文档解析而来（api/sentinel.ts ExploitGuide），有数据支撑才展示 */}
+                    {status.exploit!.cves!.slice(0, 3).map((c) => (
+                      <IntelSearchChip key={c} cve={c} />
+                    ))}
+                  </span>
+                </div>
+              )}
               <KV
                 k="隔离边界"
                 v="docker --internal 无外网出口 · 镜像白名单 · AI 仅出声明式方案"

@@ -5,6 +5,7 @@ import { Button, Card, Segmented, Select } from 'antd'
 
 import { projectApi } from '@/api/projects'
 import { relationApi, relationTypeLabel, type RelationIndexStatus } from '@/api/relations'
+import AssetGraphTabs from '@/components/assets/AssetGraphTabs'
 import { EdgeTable } from './components/EdgeTable'
 import { RelationTreeCanvas } from './components/RelationTreeCanvas'
 import { useToast } from '@/components/ui/use-toast'
@@ -65,6 +66,10 @@ export default function RelationsPage() {
 
   return (
     <div className="space-y-5 p-6">
+      {/* 关系视图归「资产图谱」工作区（不占独立页签）；页签是否渲染由
+          nav.ts 的注册与角色过滤决定，页面无需自行判断 */}
+      {/* 资产图谱合并页的双视角入口：关系（本页）/ 星图（/topology），路由级切换 */}
+      <AssetGraphTabs />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">关系图谱</h1>

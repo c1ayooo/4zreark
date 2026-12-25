@@ -1,14 +1,15 @@
 /**
- * 代码审计 · 三页共用展示单元
+ * 代码审计 · 各页共用展示单元
  *
- * 数据全部来自 /api/sentinel/*（api/sentinel.ts），不再有 mock 分支：
- *   分析任务 = 监控仓库 + 采集调度（repo 表）
- *   分析结果 = 提交判定（commit + judgment）
- *   分析产物 = 判定落地的发现（finding）
+ * 数据全部来自 /api/sentinel/*（api/sentinel.ts），不再有 mock 分支（2026-12-25 合并后的口径）：
+ *   仓库 = 监控仓库 + 采集调度（repo 表）
+ *   提交 = 提交判定（commit + judgment）
+ *   发现 = 判定落地的发现（finding）＋ 产物治理（原「分析产物」并入产物与发布页签）
  */
 import type { ReactNode } from 'react'
 import { Button, Dropdown } from 'antd'
-import { AlertTriangle, ChevronDown, Loader2, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Loader2, RefreshCw, Search } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import type {
   SentinelArtifactStatus,
   SentinelFindingStatus,
@@ -443,5 +444,42 @@ export function FindingGradeTag({ grade }: { grade: string }) {
     <span className={`inline-flex shrink-0 rounded-full border px-1.5 py-0.5 text-[11px] font-medium ${m.cls}`}>
       {m.label}
     </span>
+  )
+}
+
+/* ---------------- 发现 ↔ 情报互链 ---------------- */
+
+/**
+ * 从发现的自由文本（title / detail / 提交 subject 等）里提取 CVE 编号。
+ * 发现接口本身没有 cve 字段，编号只出现在文本里，所以「查情报」只在真提取到时展示；
+ * 去重保序、上限 3 个，避免噪声文本刷屏。
+ */
+export function extractCves(...texts: (string | null | undefined)[]): string[] {
+  const joined = texts.filter(Boolean).join(' ')
+  const out: string[] = []
+  const re = /CVE-\d{4}-\d{4,}/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(joined)) !== null) {
+    const id = m[0].toUpperCase()
+    if (!out.includes(id)) out.push(id)
+    if (out.length >= 3) break
+  }
+  return out
+}
+
+/**
+ * 「查情报」芯片：站内 Link 跳 /intel?q=<cve>（漏洞情报列表的 q 参数已承接关键词检索）。
+ * 只用于有数据支撑的 CVE；没有编号就不要渲染。
+ */
+export function IntelSearchChip({ cve }: { cve: string }) {
+  return (
+    <Link
+      to={`/intel?q=${encodeURIComponent(cve)}`}
+      title={`到漏洞情报库检索 ${cve}`}
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 hover:underline dark:border-sky-900 dark:bg-sky-950/50 dark:text-sky-300"
+    >
+      <Search size={10} />
+      {cve}
+    </Link>
   )
 }

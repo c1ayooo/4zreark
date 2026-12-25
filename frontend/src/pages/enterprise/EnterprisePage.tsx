@@ -552,6 +552,7 @@ export default function EnterprisePage() {
   return (
     // MainLayout 已带页内边距，这里不再叠 p-6
     <div className="space-y-5">
+      {/* 工作区页内页签：项目工作区（项目列表 / 种子 / 企业身份 / 数字资产 / 本地文档） */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold">

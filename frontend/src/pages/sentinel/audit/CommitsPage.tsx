@@ -1,21 +1,32 @@
 /**
- * 代码审计 · 分析结果
+ * 代码审计 · 提交（合并原「提交」列表页，2026-12-25）
  *
  * 只回答两件事：这条提交被判成了什么、凭什么（reasoning + hunk 证据）。
  * 判定幂等：同一 (commit, model) 只有一条，已判定过的不会重判。
+ * 另含原提交页吸收的两块实时能力：
+ *   - 判定批次卡（judge run 实时刷新）与批次事件抽屉；
+ *   - /api/ws 的 sentinel_run_event 推送：收到即失效相关查询，轮询只做兜底。
  *
  * 真实接口：
  *   GET  /api/sentinel/commits?repo_id=&status=&security_fix=&sha=&page=&size=
  *   GET  /api/sentinel/commits/{id}   → {commit, judgment, findings}
  *   POST /api/sentinel/commits/{id}/judge
+ *   GET  /api/sentinel/runs?run_type=judge  ＋  /api/sentinel/runs/{id}/events
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { Button, Drawer, Dropdown, Input, Popconfirm, Select, Table, Tooltip } from 'antd'
+import { Button, Card, Drawer, Dropdown, Input, Popconfirm, Select, Table, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
-import { Download, FileText, Play, Search, Sparkles } from 'lucide-react'
-import { sentinelApi, type SentinelCommit, type SentinelFindingStatus } from '@/api/sentinel'
+import { Download, FileText, History, Play, Search, Sparkles } from 'lucide-react'
+import {
+  sentinelApi,
+  type SentinelCommit,
+  type SentinelFindingStatus,
+  type SentinelRun,
+  type SentinelRunEvent,
+} from '@/api/sentinel'
+import { useWebSocket } from '@/hooks/useWebSocket'
 import AIEventsCard from './AIEventsCard'
 import PocVerifyCard from './PocVerifyCard'
 import { useToast } from '@/components/ui/use-toast'
@@ -33,6 +44,7 @@ import {
   VULN_CLASS_OPTIONS,
   VulnClassTag,
   fmtNumber,
+  fmtRelative,
   fmtTime,
   FindingGradeTag,
 } from './shared'
@@ -63,7 +75,124 @@ function evidenceList(ev: unknown): string[] {
   return ev.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
 }
 
-export default function AnalysisResultsPage() {
+/* ---------------- 原提交列表页吸收：判定批次卡与批次事件抽屉 ---------------- */
+
+const runStatusMeta: Record<string, { label: string; color: string }> = {
+  running: { label: '判定中', color: 'processing' },
+  completed: { label: '已完成', color: 'success' },
+  failed: { label: '失败', color: 'error' },
+  cancelled: { label: '已取消', color: 'default' },
+  pending: { label: '排队中', color: 'default' },
+}
+
+const eventKindMeta: Record<string, { label: string; color: string }> = {
+  judge_start: { label: '开始', color: 'blue' },
+  judge_done: { label: '完成', color: 'green' },
+  judge_skipped: { label: '跳过', color: 'default' },
+  judge_failed: { label: '失败', color: 'red' },
+}
+
+const drawerSeverityColor: Record<string, string> = {
+  critical: 'magenta',
+  high: 'red',
+  medium: 'orange',
+  low: 'gold',
+  info: 'default',
+}
+
+/** 判定批次卡：实时展示判定过程（judge_start → judge_done/skipped/failed）。 */
+function JudgeRunsCard({ onOpenEvents }: { onOpenEvents: (run: SentinelRun) => void }) {
+  const runsQuery = useQuery({
+    queryKey: ['sentinel-runs', 'judge'],
+    queryFn: () => sentinelApi.runs({ run_type: 'judge', limit: 8 }),
+    refetchInterval: 5000,
+  })
+  const runs = runsQuery.data ?? []
+  if (runs.length === 0) return null
+
+  return (
+    <Card
+      size="small"
+      className="border-border/60"
+      title={
+        <span className="flex items-center gap-2 text-sm">
+          <History className="h-4 w-4" /> 判定批次
+          <span className="text-xs font-normal text-muted-foreground">实时刷新</span>
+        </span>
+      }
+    >
+      <div className="space-y-2">
+        {runs.map((run) => {
+          const meta = runStatusMeta[run.status] ?? runStatusMeta.pending
+          return (
+            <div key={run.id} className="flex items-center gap-3 rounded-md border border-border/40 px-3 py-2 text-sm">
+              <Tag color={meta.color}>{meta.label}</Tag>
+              <span className="font-mono text-xs text-muted-foreground">#{run.id}</span>
+              <span className="text-xs text-muted-foreground">
+                处理 {run.processed}/{run.total}
+                {run.failed > 0 ? ` · 失败 ${run.failed}` : ''}
+              </span>
+              <span className="ml-auto text-xs text-muted-foreground">{fmtRelative(run.created_at)}</span>
+              <Button size="small" type="link" onClick={() => onOpenEvents(run)}>
+                过程
+              </Button>
+            </div>
+          )
+        })}
+      </div>
+    </Card>
+  )
+}
+
+/** 批次事件抽屉：run 进行中时 3s 轮询事件流。 */
+function RunEventsDrawer({ run, onClose }: { run: SentinelRun | null; onClose: () => void }) {
+  const eventsQuery = useQuery({
+    queryKey: ['sentinel-run-events', run?.id],
+    queryFn: () => sentinelApi.runEvents(run!.id, 0, 100),
+    enabled: !!run,
+    refetchInterval: run && (run.status === 'running' || run.status === 'pending') ? 3000 : false,
+  })
+
+  const payloadOf = (ev: SentinelRunEvent): Record<string, unknown> =>
+    typeof ev.payload === 'object' && ev.payload !== null ? (ev.payload as Record<string, unknown>) : {}
+
+  return (
+    <Drawer title={`判定批次 #${run?.id ?? ''} 事件流`} open={!!run} onClose={onClose} width={520}>
+      <div className="space-y-3">
+        {(eventsQuery.data ?? []).map((ev) => {
+          const meta = eventKindMeta[ev.kind]
+          const payload = payloadOf(ev)
+          return (
+            <div key={ev.id} className="rounded-md border border-border/40 px-3 py-2">
+              <div className="flex items-center gap-2">
+                {meta ? <Tag color={meta.color}>{meta.label}</Tag> : <Tag>{ev.kind}</Tag>}
+                <span className="text-xs text-muted-foreground">{fmtTime(ev.created_at)}</span>
+              </div>
+              <div className="mt-1 text-sm">{ev.message}</div>
+              {ev.kind === 'judge_done' && typeof payload.confidence === 'number' && (
+                <div className="mt-1 flex flex-wrap gap-2 text-xs">
+                  <Tag color={payload.is_security_fix ? 'red' : 'default'}>
+                    {payload.is_security_fix ? '安全修复' : '非安全修复'}
+                  </Tag>
+                  <Tag>{String(payload.vuln_class ?? '')}</Tag>
+                  <Tag color={drawerSeverityColor[String(payload.severity)] ?? 'default'}>
+                    {String(payload.severity ?? '')}
+                  </Tag>
+                  <span className="text-muted-foreground">
+                    置信度 {Math.round((payload.confidence as number) * 100)}%
+                  </span>
+                </div>
+              )}
+            </div>
+          )
+        })}
+        {eventsQuery.isLoading && <div className="text-sm text-muted-foreground">加载事件…</div>}
+      </div>
+    </Drawer>
+  )
+}
+
+export default function CommitsPage() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -76,6 +205,7 @@ export default function AnalysisResultsPage() {
   const [sha, setSha] = useState('')
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(20)
+  const [eventsRun, setEventsRun] = useState<SentinelRun | null>(null)
 
   const commitParam = Number(searchParams.get('commit') || 0)
   const [activeId, setActiveId] = useState<number | null>(commitParam || null)
@@ -83,6 +213,17 @@ export default function AnalysisResultsPage() {
   useEffect(() => {
     if (commitParam > 0) setActiveId(commitParam)
   }, [commitParam])
+
+  // 采集/判定批次事件实时推送：收到即失效相关查询，下面的 30s 轮询只做兜底
+  // （原提交列表页吸收；queryKey 对齐本页的 ['sentinel', 'commits', …] 前缀）
+  useWebSocket('/api/ws', {
+    onMessage: (message) => {
+      if (message.type === 'sentinel_run_event') {
+        queryClient.invalidateQueries({ queryKey: ['sentinel-runs'] })
+        queryClient.invalidateQueries({ queryKey: ['sentinel', 'commits'] })
+      }
+    },
+  })
 
   const reposQuery = useQuery({
     queryKey: ['sentinel', 'repos', ''],
@@ -143,7 +284,7 @@ export default function AnalysisResultsPage() {
     onSuccess: (a) => {
       toast({
         title: `nuclei 模板已生成（draft，#${a.id}）`,
-        description: '生成物是候选而非结论，到「分析产物」审核 verified 后才可发布。',
+        description: '生成物是候选而非结论，到「发现」页的「产物与发布」页签审核 verified 后才可发布。',
         duration: 6,
       })
       queryClient.invalidateQueries({ queryKey: ['sentinel', 'finding-artifacts'] })
@@ -313,8 +454,8 @@ export default function AnalysisResultsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="分析结果"
-        desc="每条提交的判定结论、置信度与 hunk 证据；判定幂等，失败可重入队"
+        title="提交"
+        desc="每条提交的判定结论、置信度与 hunk 证据；判定幂等，失败可重入队；判定批次实时刷新"
         actions={
           <Button
             size="small"
@@ -330,6 +471,10 @@ export default function AnalysisResultsPage() {
       {commitsQuery.error ? (
         <ErrorPanel error={commitsQuery.error} onRetry={() => commitsQuery.refetch()} />
       ) : null}
+
+      {/* 判定批次（原提交列表页吸收）：实时展示判定过程，点「过程」看事件流 */}
+      <JudgeRunsCard onOpenEvents={setEventsRun} />
+      <RunEventsDrawer run={eventsRun} onClose={() => setEventsRun(null)} />
 
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
         <Metric label="提交总数" value={fmtNumber(total)} hint="当前筛选条件" />
@@ -451,7 +596,7 @@ export default function AnalysisResultsPage() {
         {!commitsQuery.isLoading && items.length === 0 && !commitsQuery.error ? (
           <div className="p-3">
             <EmptyBlock>
-              没有匹配的提交。先去「分析任务」加一个监控仓库并点一次采集。
+              没有匹配的提交。先去「仓库」页加一个监控仓库并点一次采集。
             </EmptyBlock>
           </div>
         ) : (
@@ -728,7 +873,7 @@ export default function AnalysisResultsPage() {
                                   </Tooltip>
                                 )}
                                 {e.nuclei && (
-                                  <Tooltip title="已有 nuclei 模板草稿，到「分析产物」审核 verified 后可发布 PoC 库">
+                                  <Tooltip title="已有 nuclei 模板草稿，到「发现」页的「产物与发布」页签审核 verified 后可发布 PoC 库">
                                     <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[9.5px] text-secondary-foreground">
                                       nuclei 草稿
                                     </span>

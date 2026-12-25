@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -287,8 +288,19 @@ func (s *PocVerifyService) Verify(ctx context.Context, findingID int64, force bo
 	var res *sentinelsandbox.ExecResult
 	var verdict *PocVerifyVerdict
 	if engine == "nuclei" {
-		// nuclei 用项目内部二进制（只读挂载进网络内容器），目标环境才是 docker。
-		nucleiBin, err := s.sandbox.EnsureNucleiBinary(sentinelsandbox.FindNucleiBinary())
+		// nuclei 模板兜底：目标 pocverify-target 在 --internal 网络里，宿主
+		// 进程内的引擎路由不可达，因此把「自带内置 neutron 引擎的本平台二进制」
+		// 复制进网络内容器执行（busybox 子命令 neutron-runner，见
+		// internal/pocengine.RunnerMain）——取代被移除的 nuclei 二进制，隔离
+		// 模型不变：只读挂载 /poc、网络仅达同内网靶场容器、512m/1cpu、容器
+		// 5 分钟墙钟。三层安全在 RunnerMain/Engine.Run 内保持。
+		selfBin, err := os.Executable()
+		if err != nil {
+			emit("error", "poc_verify_failed", "定位平台二进制失败: "+err.Error(), nil)
+			finishRun("failed", err.Error())
+			return errSentinelPocVerifyInput
+		}
+		runnerBin, err := s.sandbox.EnsureRunnerBinary(selfBin)
 		if err != nil {
 			emit("error", "poc_verify_failed", err.Error(), nil)
 			finishRun("failed", err.Error())
@@ -299,16 +311,16 @@ func (s *PocVerifyService) Verify(ctx context.Context, findingID int64, force bo
 			finishRun("failed", err.Error())
 			return errSentinelPocVerifyInput
 		}
-		emit("info", "poc_verify_run", "执行 nuclei（项目内部二进制）: -t /poc/poc_verify.yaml -u "+plan.TargetURL, nil)
+		emit("info", "poc_verify_run", "执行 neutron runner（内置引擎）: -t /poc/poc_verify.yaml -u "+plan.TargetURL, nil)
 		res, err = s.sandbox.RunPoC(ctx, network, cfg.PythonImage,
-			[]string{nucleiBin, "-u", plan.TargetURL, "-t", "/poc/poc_verify.yaml", "-json", "-silent", "-duc"},
+			[]string{runnerBin, "neutron-runner", "-u", plan.TargetURL, "-t", "/poc/poc_verify.yaml", "-timeout", "240"},
 			[]string{"TARGET=" + plan.TargetURL})
 		if err != nil {
 			emit("error", "poc_verify_failed", err.Error(), nil)
 			finishRun("failed", err.Error())
 			return err
 		}
-		verdict = classifyNucleiVerdict(res)
+		verdict = classifyNeutronVerdict(res)
 	} else {
 		if err := s.sandbox.WritePoc("poc_verify.py", pocInput); err != nil {
 			emit("error", "poc_verify_failed", "写入 PoC 失败: "+err.Error(), nil)
@@ -469,24 +481,33 @@ func validateEnvPlan(plan *pocVerifyEnvPlan, cfg config.SentinelPocVerifyConfig)
 // prompt：脚本结尾必须输出 VULNERABLE / NOT VULNERABLE / ERROR。
 // classifyNucleiVerdict 按 nuclei -json 输出判定：JSONL 里出现
 // matcher-status=true 即命中。退出码非 0 且无任何 JSON 行视为执行失败。
-func classifyNucleiVerdict(res *sentinelsandbox.ExecResult) *PocVerifyVerdict {
-	matched := strings.Contains(res.Log, `"matcher-status":true`) ||
-		strings.Contains(res.Log, `"matcher-status": true`)
+// classifyNeutronVerdict 解析 neutron-runner 的输出协议（internal/pocengine
+// RunnerMain）：命中行是含 "template_id" 的 Result JSON，收尾固定
+// {"summary":true,...}；退出码 0=完成（0 命中也是完成）、2=模板加载失败、
+// 1=引擎错误；TimedOut 是沙箱容器墙钟。
+func classifyNeutronVerdict(res *sentinelsandbox.ExecResult) *PocVerifyVerdict {
+	hits := strings.Count(res.Log, `"template_id"`)
+	ran := strings.Contains(res.Log, `"summary":true`)
 	switch {
-	case matched:
+	case hits > 0 && ran:
 		return &PocVerifyVerdict{
 			Verdict: "vulnerable", Passed: true,
-			Reason: "nuclei 模板在靶场上命中（matcher-status=true）",
+			Reason: fmt.Sprintf("neutron 模板在靶场上命中（命中 %d 处）", hits),
 		}
-	case res.ExitCode == 0 && strings.TrimSpace(res.Log) != "":
+	case ran && res.ExitCode == 0:
 		return &PocVerifyVerdict{
 			Verdict: "not_vulnerable", Passed: false,
-			Reason: "nuclei 执行完成但无匹配（靶场版本可能不受影响或模板条件不满足）",
+			Reason: "neutron 执行完成但无匹配（靶场版本可能不受影响或模板条件不满足）",
+		}
+	case res.TimedOut:
+		return &PocVerifyVerdict{
+			Verdict: "error", Passed: false,
+			Reason: "neutron 执行超时（沙箱容器 5 分钟墙钟内未完成）",
 		}
 	default:
 		return &PocVerifyVerdict{
 			Verdict: "error", Passed: false,
-			Reason: fmt.Sprintf("nuclei 执行异常（退出码 %d，无有效输出）", res.ExitCode),
+			Reason: fmt.Sprintf("neutron 执行异常（退出码 %d，无有效输出）", res.ExitCode),
 		}
 	}
 }

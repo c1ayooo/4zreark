@@ -31,7 +31,7 @@ export default function LoginPage() {
             description: '当前使用默认口令，修改前无法使用其他功能。',
             variant: 'destructive',
           })
-          navigate('/settings?must_change_password=1')
+          navigate('/account?tab=password')
           return
         }
         navigate('/')

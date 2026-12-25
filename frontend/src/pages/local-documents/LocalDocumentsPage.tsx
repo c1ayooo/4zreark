@@ -82,6 +82,7 @@ export default function LocalDocumentsPage() {
 
   return (
     <div className="space-y-5 p-6">
+      {/* 工作区页内页签：项目工作区（项目列表 / 种子 / 企业身份 / 数字资产 / 本地文档） */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">本地文档</h1>

@@ -29,6 +29,7 @@ import (
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/kernel"
 	"github.com/c1ayooo/4zreark/internal/outbound"
+	"github.com/c1ayooo/4zreark/internal/pocengine"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/router"
@@ -46,6 +47,14 @@ func init() {
 }
 
 func main() {
+	// busybox 子命令：靶场验证沙箱把本二进制复制进隔离容器，以
+	// `<self> neutron-runner` 在容器内用内置 neutron 引擎执行 nuclei 兼容
+	// 模板（internal/pocengine.RunnerMain，取代旧 nuclei 二进制）。详见
+	// service/sentinel_pocverify.go 与 internal/pocengine/runner.go。
+	if len(os.Args) > 1 && os.Args[1] == "neutron-runner" {
+		os.Exit(pocengine.RunnerMain(os.Args[2:], os.Stdout))
+	}
+
 	// 分布式部署时用命令行覆盖节点身份；配置文件/service 环境变量同样生效。
 	roleFlag := flag.String("role", "", "节点角色: all|master|worker（覆盖配置）")
 	nameFlag := flag.String("node-name", "", "节点展示名（覆盖配置）")

@@ -1,10 +1,11 @@
 /**
- * 哨兵 · 高危漏洞工作台
+ * 哨兵 · 发现（合并原「分析产物」页，2026-12-25）
  *
- * 只收 severity ∈ {high, critical} 的发现，视角是「验证与产物」：
- *   - 列表直接展示验证产物状态（python-poc / nuclei / poc-verify）；
- *   - 行展开即方案 B 验证卡（环境事实 + 时间线 + verdict 横幅），不跳页；
- *   - 「判定依据」跳分析结果页（那是判定视角：reasoning + hunk 证据）。
+ * 只收 severity ∈ {high, critical} 的发现，页内两页签（?tab=，默认列表）：
+ *   - 发现列表：验证视角——列表直接展示验证产物状态（python-poc / nuclei / poc-verify），
+ *     行展开即方案 B 验证卡（环境事实 + 时间线 + verdict 横幅），不跳页；
+ *   - 产物与发布：原「分析产物」页的产物治理（状态流转 / 下载 / 发布 PoC 库）。
+ *   判定依据（reasoning + hunk 证据）在「提交」页。
  *
  * 真实接口：
  *   GET /api/sentinel/findings/summary              → 统计卡
@@ -12,14 +13,25 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { Table, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { CheckCircle2, Flame, ListChecks, ShieldCheck } from 'lucide-react'
 import { sentinelApi, type SentinelArtifactStatus, type SentinelFinding } from '@/api/sentinel'
+import SegmentedControl from '@/components/intel/SegmentedControl'
 import PocVerifyCard from './audit/PocVerifyCard'
 import JudgmentBasisCard from './audit/JudgmentBasisCard'
 import FindingArtifactsCard from './audit/FindingArtifactsCard'
-import { PageHeader, SeverityTag, VulnClassTag, FindingGradeTag, FindingStatusTag, fmtNumber, fmtTime } from './audit/shared'
+import ArtifactsPanel from './ArtifactsPanel'
+import { PageHeader, SeverityTag, VulnClassTag, FindingGradeTag, FindingStatusTag, extractCves, IntelSearchChip, fmtNumber, fmtTime } from './audit/shared'
+
+type FindingsTab = 'list' | 'artifacts'
+
+const TAB_DEFAULT: FindingsTab = 'list'
+
+function parseTab(raw: string | null): FindingsTab {
+  return raw === 'artifacts' ? 'artifacts' : TAB_DEFAULT
+}
 
 type ArtifactSummary = NonNullable<SentinelFinding['artifacts']>[number]
 
@@ -84,6 +96,37 @@ function ArtifactCell({ finding }: { finding: SentinelFinding }) {
 }
 
 export default function HighRiskFindingsPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = parseTab(searchParams.get('tab'))
+
+  const setTab = (next: FindingsTab) => {
+    setSearchParams(next === TAB_DEFAULT ? {} : { tab: next }, { replace: true })
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="发现"
+        desc="只收 severity ∈ {high, critical} 的发现：列表页签看验证产物与靶场验证卡，产物与发布页签做产物治理（verified 前不可下载、不可发布）。判定依据（reasoning / hunk 证据）在「提交」页。"
+        actions={
+          <SegmentedControl<FindingsTab>
+            ariaLabel="发现视角"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'list', label: '发现列表' },
+              { value: 'artifacts', label: '产物与发布' },
+            ]}
+          />
+        }
+      />
+      {tab === 'list' ? <FindingsListTab /> : <ArtifactsPanel />}
+    </div>
+  )
+}
+
+/** 发现列表页签：统计卡即筛选 + 行展开验证卡（原高危漏洞工作台主体）。 */
+function FindingsListTab() {
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(20)
   const [expandedKeys, setExpandedKeys] = useState<readonly React.Key[]>([])
@@ -128,14 +171,25 @@ export default function HighRiskFindingsPage() {
       title: '发现',
       dataIndex: 'title',
       ellipsis: true,
-      render: (_, row) => (
-        <div className="space-y-0.5">
-          <div className="text-[13px] font-medium">{row.title}</div>
-          <div className="font-mono text-[10.5px] text-muted-foreground">
-            {row.repo_full_name} · {row.sha.slice(0, 8)} · {fmtTime(row.created_at)}
+      render: (_, row) => {
+        // 发现接口没有结构化 cve 字段；title/detail 文本里真出现 CVE 编号才给「查情报」芯片
+        const cves = extractCves(row.title, row.detail)
+        return (
+          <div className="space-y-0.5">
+            <div className="text-[13px] font-medium">{row.title}</div>
+            <div className="font-mono text-[10.5px] text-muted-foreground">
+              {row.repo_full_name} · {row.sha.slice(0, 8)} · {fmtTime(row.created_at)}
+            </div>
+            {cves.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {cves.map((c) => (
+                  <IntelSearchChip key={c} cve={c} />
+                ))}
+              </div>
+            )}
           </div>
-        </div>
-      ),
+        )
+      },
     },
     {
       title: '类别',
@@ -206,11 +260,6 @@ export default function HighRiskFindingsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="高危漏洞"
-        desc="验证视角：只收 severity ∈ {high, critical} 的发现，验证产物（python-poc / nuclei / poc-verify）状态直接在列，行展开即靶场验证卡（AI 选靶场 → 隔离内网 → PoC 三态判定）。判定依据（reasoning / hunk 证据）在「分析结果」页。"
-      />
-
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {cards.map((c) => {
           const active = filter === c.key

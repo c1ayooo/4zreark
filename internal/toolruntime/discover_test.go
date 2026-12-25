@@ -19,17 +19,16 @@ func writeDiscoverToolFile(t *testing.T, path, content string, mode os.FileMode)
 
 // 只检索项目内部目录：隐藏文件、备份、文本、空文件、子目录都不算工具，
 // 同名工具按 managed > vendored 去重，系统 PATH 不参与发现。
+// （nuclei 已不在工具清单：扫描与靶场验证的 PoC 执行全部走内置 neutron。）
 func TestDiscoverInstalledOnlyProjectDirs(t *testing.T) {
 	root := t.TempDir()
 	managed := filepath.Join(root, "data", "bin", "tools", OSDir(runtime.GOOS))
 	vendored := filepath.Join(root, "tools", OSDir(runtime.GOOS))
-	nucleiBin := filepath.Join(root, "data", "bin", "nuclei", "bin", "nuclei")
 	for _, p := range []string{
 		filepath.Join(managed, "gogo"),
 		filepath.Join(managed, "katana"),
 		filepath.Join(vendored, "rem"),
 		filepath.Join(vendored, "gogo"), // 与托管同名，应被托管版本压过
-		nucleiBin,
 	} {
 		writeDiscoverToolFile(t, p, "binary", 0o755)
 	}
@@ -42,10 +41,10 @@ func TestDiscoverInstalledOnlyProjectDirs(t *testing.T) {
 	}
 
 	res := DiscoverInstalled(DiscoverOptions{
-		ManagedDir: managed, VendoredDirs: []string{vendored}, NucleiBin: nucleiBin,
+		ManagedDir: managed, VendoredDirs: []string{vendored},
 	})
-	if len(res.Items) != 4 {
-		t.Fatalf("应发现 4 个项目内工具，实际 %d: %+v", len(res.Items), res.Items)
+	if len(res.Items) != 3 {
+		t.Fatalf("应发现 3 个项目内工具，实际 %d: %+v", len(res.Items), res.Items)
 	}
 	byName := map[string]InstalledTool{}
 	for _, it := range res.Items {
@@ -60,11 +59,11 @@ func TestDiscoverInstalledOnlyProjectDirs(t *testing.T) {
 	if byName["rem"].Source != SourceVendored {
 		t.Errorf("rem 应来自 vendored 目录: %s", byName["rem"].Source)
 	}
-	if byName["nuclei"].Source != SourceNuclei {
-		t.Errorf("nuclei 应来自独立运行时: %s", byName["nuclei"].Source)
+	if _, ok := byName["nuclei"]; ok {
+		t.Errorf("nuclei 不应再出现在工具清单: %+v", byName["nuclei"])
 	}
-	if len(res.Roots) != 3 {
-		t.Errorf("应报告 3 个检索目录: %v", res.Roots)
+	if len(res.Roots) != 2 {
+		t.Errorf("应报告 2 个检索目录: %v", res.Roots)
 	}
 
 	if got := FilterInstalled(res.Items, InstalledFilter{Query: "kata"}); len(got) != 1 || got[0].Name != "katana" {

@@ -103,19 +103,6 @@ export default function QueuePage() {
     },
   })
 
-  // 取消任务
-  const cancelMutation = useMutation({
-    mutationFn: queueApi.cancelTask,
-    onSuccess: () => {
-      toast({ title: '任务已取消' })
-      queryClient.invalidateQueries({ queryKey: ['queue-pending'] })
-      queryClient.invalidateQueries({ queryKey: ['queue-stats'] })
-    },
-    onError: (e) => {
-      toast({ title: getErrorMessage(e, '取消失败'), variant: 'destructive' })
-    },
-  })
-
   const stats = statsData?.data
   const processing = processingData?.data || []
   const pending = pendingData?.data?.list || []
@@ -298,8 +285,6 @@ export default function QueuePage() {
                 tasks={pending}
                 loading={pendingLoading}
                 emptyText="队列为空"
-                showCancel
-                onCancel={(id) => cancelMutation.mutate(id)}
                 pagination={{
                   current: pendingPage,
                   pageSize: 10,
@@ -423,18 +408,14 @@ function TaskTable({
   tasks,
   loading,
   emptyText,
-  showCancel,
   showRetry,
-  onCancel,
   onRetry,
   pagination,
 }: {
   tasks: QueueTask[]
   loading: boolean
   emptyText: string
-  showCancel?: boolean
   showRetry?: boolean
-  onCancel?: (id: string) => void
   onRetry?: (id: string) => void
   pagination?: TableProps<QueueTask>['pagination']
 }) {
@@ -507,37 +488,22 @@ function TaskTable({
       render: (v: string) => formatDate(v),
     },
   ]
-  if (showCancel || showRetry) {
+  if (showRetry) {
     columns.push({
       title: '操作',
       key: 'actions',
       render: (_, t) => (
         <div className="flex gap-1">
-          {showRetry && (
-            <Button
-              type="text"
-              size="small"
-              title="重试"
-              icon={<RotateCcw className="h-4 w-4" />}
-              onClick={(e) => {
-                e.stopPropagation()
-                onRetry?.(t.id)
-              }}
-            />
-          )}
-          {showCancel && (
-            <Button
-              type="text"
-              size="small"
-              danger
-              title="取消"
-              icon={<Trash2 className="h-4 w-4" />}
-              onClick={(e) => {
-                e.stopPropagation()
-                onCancel?.(t.id)
-              }}
-            />
-          )}
+          <Button
+            type="text"
+            size="small"
+            title="重试"
+            icon={<RotateCcw className="h-4 w-4" />}
+            onClick={(e) => {
+              e.stopPropagation()
+              onRetry?.(t.id)
+            }}
+          />
         </div>
       ),
     })

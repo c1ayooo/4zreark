@@ -22,7 +22,7 @@ export default function RuntimePanel() {
       title={
         <span className="flex flex-wrap items-center gap-3">
           自动验证统计（近 30 天）
-          <span className="text-xs font-normal text-muted-foreground">nuclei 运行时与更新策略见「更新策略」标签页</span>
+          <span className="text-xs font-normal text-muted-foreground">PoC 引擎（neutron）状态与更新策略见「更新策略」标签页</span>
         </span>
       }
       extra={<Button onClick={load} loading={busy}>刷新</Button>}

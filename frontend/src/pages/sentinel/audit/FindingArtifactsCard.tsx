@@ -144,7 +144,7 @@ export default function FindingArtifactsCard({ findingId }: { findingId: number 
         <Skeleton active paragraph={{ rows: 2 }} className="!mt-1" />
       ) : !arts.length ? (
         <div className="py-1 text-[11.5px] text-muted-foreground">
-          尚无产物。高危命中后会自动触发 LLM 产物流水线；旧数据可到「分析结果」页对该发现手动触发。
+          尚无产物。高危命中后会自动触发 LLM 产物流水线；旧数据可到「提交」页对该发现手动触发。
         </div>
       ) : (
         <div className="space-y-3">

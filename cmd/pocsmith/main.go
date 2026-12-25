@@ -27,12 +27,20 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/config"
+	"github.com/c1ayooo/4zreark/internal/pocengine"
 	"github.com/c1ayooo/4zreark/internal/sentinelsandbox"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/service"
 )
 
 func main() {
+	// busybox 子命令：靶场验证沙箱把本二进制复制进隔离容器，以
+	// `<self> neutron-runner` 在容器内执行 nuclei 兼容模板（取代旧 nuclei
+	// 二进制）。必须先于 flag 解析，避免子命令参数与本进程 flag 混淆。
+	if len(os.Args) > 1 && os.Args[1] == "neutron-runner" {
+		os.Exit(pocengine.RunnerMain(os.Args[2:], os.Stdout))
+	}
+
 	workdir := flag.String("workdir", "data/pocsmith", "PoC 文件沙箱目录（挂载进容器 /poc）")
 	timeout := flag.Int("timeout", 30, "单次 PoC 执行超时秒数")
 	mountSource := flag.String("mount-source", "", "docker -v 挂载源（DooD 部署填命名卷名；宿主机直跑留空）")

@@ -6,6 +6,8 @@
 import { lazy, useEffect, useState } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { ConfirmProvider } from '@/components/common/confirm-provider'
+import RoleRoute from '@/components/common/RoleRoute'
+import { ROLE_ALL, ROLE_ADMIN, ROLE_OPS } from '@/components/layout/nav'
 import { useAuthStore } from '@/store/auth'
 import { authApi } from '@/api/auth'
 import MainLayout from '@/layouts/MainLayout'
@@ -28,15 +30,14 @@ const POCsPage = lazy(() => import('@/pages/pocs/POCsPage'))
 const ToolkitPage = lazy(() => import('@/pages/tools/ToolkitPage'))
 const GitHubLeakMonitorPage = lazy(() => import('@/pages/github-leak/GitHubLeakMonitorPage'))
 const NodesPage = lazy(() => import('@/pages/nodes/NodesPage'))
-const PluginsPage = lazy(() => import('@/pages/plugins/PluginsPage'))
 const UsersPage = lazy(() => import('@/pages/users/UsersPage'))
 const SettingsPage = lazy(() => import('@/pages/settings/SettingsPage'))
-const NotifyPage = lazy(() => import('@/pages/notify/NotifyPage'))
+// 个人设置（外观/资料/密码）：从头像菜单进，不占侧栏（UI-DESIGN §6.5）
+const AccountPage = lazy(() => import('@/pages/account/AccountPage'))
 const SentinelHighRiskFindingsPage = lazy(() => import('@/pages/sentinel/HighRiskFindingsPage'))
 const SentinelReposPage = lazy(() => import('@/pages/sentinel/ReposPage'))
-const SentinelCommitsPage = lazy(() => import('@/pages/sentinel/CommitsPage'))
+const SentinelCommitsPage = lazy(() => import('@/pages/sentinel/audit/CommitsPage'))
 const SentinelCommitDetailPage = lazy(() => import('@/pages/sentinel/CommitDetailPage'))
-const TakeoverPage = lazy(() => import('@/pages/takeover/TakeoverPage'))
 const QueuePage = lazy(() => import('@/pages/queue/QueuePage'))
 const CruisePage = lazy(() =>
   import('@/pages/cruise').then((m) => ({ default: m.CruisePage }))
@@ -48,14 +49,12 @@ const AssetsPage = lazy(() => import('@/pages/assets/AssetsPage'))
 const FingerprintScorePage = lazy(() => import('@/pages/assets/FingerprintScorePage'))
 const SeedsPage = lazy(() => import('@/pages/seeds/SeedsPage'))
 const AssetDetailPage = lazy(() => import('@/pages/assets/AssetDetailPage'))
-const IntelPage = lazy(() => import('@/pages/intel/IntelPage'))
 // 首页「漏洞」视角由 HomePage 直接懒加载（pages/intel/OverviewPage），不再单独占路由
 const IntelListPage = lazy(() => import('@/pages/intel/IntelListPage'))
 const IntelDetailPage = lazy(() => import('@/pages/intel/IntelDetailPage'))
 const WatchPage = lazy(() => import('@/pages/watch/WatchPage'))
 const EventsPage = lazy(() => import('@/pages/events/EventsPage'))
 const RelationsPage = lazy(() => import('@/pages/relations/RelationsPage'))
-const RunsPage = lazy(() => import('@/pages/runs/RunsPage'))
 const VerificationsPage = lazy(() => import('@/pages/verifications/VerificationsPage'))
 const DigitalAssetsPage = lazy(() => import('@/pages/digital-assets/DigitalAssetsPage'))
 const EnterprisePage = lazy(() => import('@/pages/enterprise/EnterprisePage'))
@@ -67,11 +66,6 @@ const DictionariesPage = lazy(() => import('@/pages/dictionaries/DictionariesPag
 // CommitSentinel 工作台：对话 + 代码审计三页，共用主布局侧栏
 const SentinelChatPage = lazy(() => import('@/pages/sentinel/chat/ChatWorkspace'))
 const SentinelSkillsPage = lazy(() => import('@/pages/sentinel/skills/SkillsPage'))
-const SentinelAnalysisTasksPage = lazy(() => import('@/pages/sentinel/audit/AnalysisTasksPage'))
-const SentinelAnalysisResultsPage = lazy(() => import('@/pages/sentinel/audit/AnalysisResultsPage'))
-const SentinelAnalysisArtifactsPage = lazy(
-  () => import('@/pages/sentinel/audit/AnalysisArtifactsPage')
-)
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuthStore()
@@ -152,64 +146,81 @@ function App() {
                 </ProtectedRoute>
               }
             >
-              {/* 统一首页（UI-DESIGN §6.1）：漏洞/资产/代码审计三视角 ＋ 需要处理条 */}
-              <Route path="/" element={<HomePage />} />
+              {/* 统一首页（UI-DESIGN §6.1）：信息收集/代码审计/威胁情报三视角 ＋ 需要处理条 */}
+              <Route path="/" element={<RoleRoute roles={ROLE_ALL}><HomePage /></RoleRoute>} />
               {/* 旧仪表盘地址保留跳转，通知 / MCP / 收藏里的深链不断 */}
               <Route path="/dashboard" element={<Navigate to="/?view=assets" replace />} />
               <Route path="/asset-overview" element={<Navigate to="/?view=assets" replace />} />
-            {/* CommitSentinel 工作台：数据来自 /api/sentinel/*，必须登录（JWT） */}
-            <Route path="/sentinel/chat" element={<SentinelChatPage embedded />} />
-            <Route path="/sentinel/skills" element={<SentinelSkillsPage />} />
-            <Route path="/sentinel/audit/tasks" element={<SentinelAnalysisTasksPage />} />
-            <Route path="/sentinel/audit/results" element={<SentinelAnalysisResultsPage />} />
-            <Route path="/sentinel/audit/artifacts" element={<SentinelAnalysisArtifactsPage />} />
-            <Route path="/topology" element={<TopologyPage />} />
-            <Route path="/projects" element={<ProjectsPage />} />
-            <Route path="/projects/:id" element={<ProjectDetailPage />} />
-            <Route path="/assets" element={<AssetsPage />} />
-            <Route path="/seeds" element={<SeedsPage />} />
-            <Route path="/assets/:id" element={<AssetDetailPage />} />
-            <Route path="/assets/fingerprint-scores" element={<FingerprintScorePage />} />
-            <Route path="/events" element={<EventsPage />} />
-            <Route path="/relations" element={<RelationsPage />} />
-            <Route path="/runs" element={<RunsPage />} />
-            <Route path="/verifications" element={<VerificationsPage />} />
-            <Route path="/digital-assets" element={<DigitalAssetsPage />} />
-            <Route path="/enterprise" element={<EnterprisePage />} />
-            <Route path="/local-documents" element={<LocalDocumentsPage />} />
-            <Route path="/fingerprints" element={<FingerprintsPage />} />
-            <Route path="/audit" element={<AuditPage />} />
-            <Route path="/sources" element={<SourcesPage />} />
-            <Route path="/dictionaries" element={<DictionariesPage />} />
-            <Route path="/tasks" element={<TasksPage />} />
-            <Route path="/tasklogs" element={<TaskLogsPage />} />
-            <Route path="/tasks/new" element={<TaskCreatePage />} />
-            <Route path="/tasks/:id" element={<TaskDetailPage />} />
-            <Route path="/cruise" element={<CruisePage />} />
-            <Route path="/vulnerabilities" element={<VulnerabilitiesPage />} />
-            <Route path="/vuln-intel" element={<IntelPage />} />
-            {/* 洞脉情报（所有角色登录即可用，§10 已定决策 4） */}
-            <Route path="/intel" element={<IntelListPage />} />
-            <Route path="/intel/:vpId" element={<IntelDetailPage />} />
-            <Route path="/watch" element={<WatchPage />} />
-            <Route path="/vulnerabilities/:id" element={<VulnerabilityDetailPage />} />
-            <Route path="/pocs" element={<POCsPage />} />
-            <Route path="/tools" element={<ToolkitPage />} />
-            <Route path="/github-leaks" element={<GitHubLeakMonitorPage />} />
-            <Route path="/takeover" element={<TakeoverPage />} />
-                        {/* 哨兵总览并入统一首页「代码审计」视角；/sentinel/* 子路由不受影响 */}
-            <Route path="/sentinel" element={<Navigate to="/?view=sentinel" replace />} />
-            <Route path="/sentinel/high-risk" element={<SentinelHighRiskFindingsPage />} />
-            <Route path="/sentinel/repos" element={<SentinelReposPage />} />
-            <Route path="/sentinel/commits" element={<SentinelCommitsPage />} />
-            <Route path="/sentinel/commits/:id" element={<SentinelCommitDetailPage />} />
-            <Route path="/queue" element={<QueuePage />} />
-            <Route path="/nodes" element={<NodesPage />} />
-            <Route path="/plugins" element={<PluginsPage />} />
-            <Route path="/notify" element={<NotifyPage />} />
-            <Route path="/users" element={<UsersPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-          </Route>
+
+              {/* —— 角色档 ALL（登录即可）：信息收集·项目/资产页签，代码审计·提交/发现，威胁情报全部 —— */}
+              <Route path="/projects" element={<RoleRoute roles={ROLE_ALL}><ProjectsPage /></RoleRoute>} />
+              <Route path="/projects/:id" element={<RoleRoute roles={ROLE_ALL}><ProjectDetailPage /></RoleRoute>} />
+              <Route path="/assets" element={<RoleRoute roles={ROLE_ALL}><AssetsPage /></RoleRoute>} />
+              <Route path="/assets/:id" element={<RoleRoute roles={ROLE_ALL}><AssetDetailPage /></RoleRoute>} />
+              <Route path="/assets/fingerprint-scores" element={<RoleRoute roles={ROLE_ALL}><FingerprintScorePage /></RoleRoute>} />
+              <Route path="/topology" element={<RoleRoute roles={ROLE_ALL}><TopologyPage /></RoleRoute>} />
+              <Route path="/relations" element={<RoleRoute roles={ROLE_ALL}><RelationsPage /></RoleRoute>} />
+              <Route path="/events" element={<RoleRoute roles={ROLE_ALL}><EventsPage /></RoleRoute>} />
+              <Route path="/verifications" element={<RoleRoute roles={ROLE_ALL}><VerificationsPage /></RoleRoute>} />
+              <Route path="/seeds" element={<RoleRoute roles={ROLE_ALL}><SeedsPage /></RoleRoute>} />
+              {/* 威胁情报（所有角色登录即可用，§10 已定决策 4） */}
+              <Route path="/intel" element={<RoleRoute roles={ROLE_ALL}><IntelListPage /></RoleRoute>} />
+              <Route path="/intel/:vpId" element={<RoleRoute roles={ROLE_ALL}><IntelDetailPage /></RoleRoute>} />
+              <Route path="/watch" element={<RoleRoute roles={ROLE_ALL}><WatchPage /></RoleRoute>} />
+              <Route path="/pocs" element={<RoleRoute roles={ROLE_ALL}><POCsPage /></RoleRoute>} />
+              {/* 代码审计·提交/发现（原分析结果/分析产物并入：ALL） */}
+              <Route path="/sentinel/commits" element={<RoleRoute roles={ROLE_ALL}><SentinelCommitsPage /></RoleRoute>} />
+              <Route path="/sentinel/commits/:id" element={<RoleRoute roles={ROLE_ALL}><SentinelCommitDetailPage /></RoleRoute>} />
+              <Route path="/sentinel/high-risk" element={<RoleRoute roles={ROLE_ALL}><SentinelHighRiskFindingsPage /></RoleRoute>} />
+              {/* 原分析结果/分析产物并入提交列表与发现页：旧深链重定向 */}
+              <Route path="/sentinel/audit/results" element={<Navigate to="/sentinel/commits" replace />} />
+              <Route path="/sentinel/audit/artifacts" element={<Navigate to="/sentinel/high-risk?tab=artifacts" replace />} />
+              {/* 通知中心并入 /watch「通知中心」页签：旧 /notify 深链重定向 */}
+              <Route path="/notify" element={<Navigate to="/watch?tab=center" replace />} />
+
+              {/* —— 角色档 OPS（admin/operator）：信息收集·任务/发现/配置页签与企业身份等，代码审计·仓库/AI 对话 —— */}
+              <Route path="/tasks" element={<RoleRoute roles={ROLE_OPS}><TasksPage /></RoleRoute>} />
+              <Route path="/tasks/new" element={<RoleRoute roles={ROLE_OPS}><TaskCreatePage /></RoleRoute>} />
+              <Route path="/tasks/:id" element={<RoleRoute roles={ROLE_OPS}><TaskDetailPage /></RoleRoute>} />
+              <Route path="/tasklogs" element={<RoleRoute roles={ROLE_OPS}><TaskLogsPage /></RoleRoute>} />
+              <Route path="/cruise" element={<RoleRoute roles={ROLE_OPS}><CruisePage /></RoleRoute>} />
+              {/* 原任务批次列表并入自动巡航「批次」页签；接管探测并入工具箱「接管」页签：旧深链重定向 */}
+              <Route path="/runs" element={<Navigate to="/cruise?tab=batches" replace />} />
+              <Route path="/takeover" element={<Navigate to="/tools?tab=takeover" replace />} />
+              <Route path="/vulnerabilities" element={<RoleRoute roles={ROLE_OPS}><VulnerabilitiesPage /></RoleRoute>} />
+              <Route path="/vulnerabilities/:id" element={<RoleRoute roles={ROLE_OPS}><VulnerabilityDetailPage /></RoleRoute>} />
+              <Route path="/github-leaks" element={<RoleRoute roles={ROLE_OPS}><GitHubLeakMonitorPage /></RoleRoute>} />
+              <Route path="/digital-assets" element={<RoleRoute roles={ROLE_OPS}><DigitalAssetsPage /></RoleRoute>} />
+              <Route path="/enterprise" element={<RoleRoute roles={ROLE_OPS}><EnterprisePage /></RoleRoute>} />
+              <Route path="/local-documents" element={<RoleRoute roles={ROLE_OPS}><LocalDocumentsPage /></RoleRoute>} />
+              <Route path="/fingerprints" element={<RoleRoute roles={ROLE_OPS}><FingerprintsPage /></RoleRoute>} />
+              <Route path="/dictionaries" element={<RoleRoute roles={ROLE_OPS}><DictionariesPage /></RoleRoute>} />
+              <Route path="/sources" element={<RoleRoute roles={ROLE_OPS}><SourcesPage /></RoleRoute>} />
+              {/* CommitSentinel 工作台：数据来自 /api/sentinel/*，必须登录（JWT）；仓库/AI 对话为 OPS */}
+              <Route path="/sentinel/repos" element={<RoleRoute roles={ROLE_OPS}><SentinelReposPage /></RoleRoute>} />
+              <Route path="/sentinel/chat" element={<RoleRoute roles={ROLE_OPS}><SentinelChatPage embedded /></RoleRoute>} />
+              <Route path="/sentinel/skills" element={<RoleRoute roles={ROLE_OPS}><SentinelSkillsPage /></RoleRoute>} />
+              {/* 原分析任务并入仓库工作区：旧深链重定向 */}
+              <Route path="/sentinel/audit/tasks" element={<Navigate to="/sentinel/repos" replace />} />
+
+              {/* —— 角色档 ADMIN：系统模块全部 —— */}
+              <Route path="/nodes" element={<RoleRoute roles={ROLE_ADMIN}><NodesPage /></RoleRoute>} />
+              <Route path="/queue" element={<RoleRoute roles={ROLE_ADMIN}><QueuePage /></RoleRoute>} />
+              <Route path="/tools" element={<RoleRoute roles={ROLE_ADMIN}><ToolkitPage /></RoleRoute>} />
+              {/* 插件管理并入工具箱：旧深链重定向 */}
+              <Route path="/plugins" element={<Navigate to="/tools" replace />} />
+              <Route path="/settings" element={<RoleRoute roles={ROLE_ADMIN}><SettingsPage /></RoleRoute>} />
+              <Route path="/users" element={<RoleRoute roles={ROLE_ADMIN}><UsersPage /></RoleRoute>} />
+              <Route path="/audit" element={<RoleRoute roles={ROLE_ADMIN}><AuditPage /></RoleRoute>} />
+              {/* 原始漏洞情报记录并入统一情报列表（管理员页内切换 raw）：旧深链重定向 */}
+              <Route path="/vuln-intel" element={<Navigate to="/intel?tab=raw" replace />} />
+
+              {/* —— 个人设置：外观/资料/密码，所有角色，从头像菜单进（不占侧栏） —— */}
+              <Route path="/account" element={<RoleRoute roles={ROLE_ALL}><AccountPage /></RoleRoute>} />
+
+              {/* 哨兵总览并入统一首页「代码审计」视角；/sentinel/* 子路由不受影响 */}
+              <Route path="/sentinel" element={<Navigate to="/?view=sentinel" replace />} />
+            </Route>
         </Routes>
         </BootstrapGate>
         </ConfirmProvider>

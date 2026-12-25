@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Copy,
+  Crosshair,
   Download,
   File as FileIcon,
 
@@ -22,6 +23,8 @@ import {
   Sparkles,
   Columns,
   AlertTriangle,
+  UploadCloud,
+  type LucideIcon,
 } from 'lucide-react'
 import { Select } from 'antd'
 import {
@@ -55,6 +58,8 @@ import {
   type IntelItem,
   type IntelKvPanel,
 } from '@/api/intelV2'
+import { useAuthStore } from '@/store/auth'
+import { useConfirm } from '@/components/common/confirm-provider'
 import SegmentedControl from './components/SegmentedControl'
 import { fmtBytes, fmtCvss, fmtDate, fmtDateTime, fmtEpss, fmtRelative, idTypeLabel, VERIFY_FORM_LABELS } from './components/time'
 
@@ -162,6 +167,144 @@ export default function IntelDetailPage() {
     }
   }
 
+  // —— 管理员动作（硬规则 4：真实出网 / AI 用量 / 对外推送默认关，管理员显式触发）。
+  // 入口仅 admin 可见；动作前 useConfirm 二次确认；成功 toast 并失效相关 query；失败中文报错。
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
+  const confirm = useConfirm()
+  const queryClient = useQueryClient()
+  const [busyAction, setBusyAction] = useState('')
+
+  async function runAdminAction(
+    key: string,
+    opts: {
+      title: string
+      description?: string
+      confirmText?: string
+      destructive?: boolean
+      action: () => Promise<unknown>
+      success: (res: unknown) => string
+      invalidate: string[][]
+    }
+  ) {
+    const ok = await confirm({
+      title: opts.title,
+      description: opts.description,
+      confirmText: opts.confirmText,
+      destructive: opts.destructive,
+    })
+    if (!ok) return
+    setBusyAction(key)
+    try {
+      const res = await opts.action()
+      toast({ title: opts.success(res) })
+      for (const k of opts.invalidate) queryClient.invalidateQueries({ queryKey: k })
+    } catch (e) {
+      toast({ title: getErrorMessage(e, '操作失败'), variant: 'destructive' })
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const adminActions = {
+    /** AI 深度研判（overview 报告卡工具行） */
+      analyze: () =>
+        runAdminAction('analyze', {
+          title: '运行 AI 深度研判？',
+          description: '将调用大模型生成研判报告并逐字校验证据引用，计入 AI 用量与成本。',
+          confirmText: '开始研判',
+          action: () => intelV2Api.analyze(vpId),
+          success: (res) => {
+            const a = res as IntelAnalysis | null
+            return a?.quality_score != null ? `研判完成，质量分 ${a.quality_score}/100` : '研判完成'
+          },
+          invalidate: [
+            ['intelV2', 'analysis', vpId],
+            ['intelV2', 'entity', vpId],
+          ],
+        }),
+      /** 生成 FOFA / 鹰图排查指纹（overview 排查指纹卡工具行） */
+      generateExposure: () =>
+        runAdminAction('exposure', {
+          title: '生成资产暴露面排查指纹？',
+          description: 'AI 生成 FOFA / 鹰图排查语句并通过本地语法校验（不走发包检测），计入 AI 用量。',
+          confirmText: '生成',
+          action: () => intelV2Api.generateExposure(vpId),
+          success: (res) => `已生成 ${(res as unknown[]).length} 条排查语句`,
+          invalidate: [['intelV2', 'exposure', vpId]],
+        }),
+      /** 静态推演 HTTP 报文（http Tab 工具行；不发包） */
+      deriveHttpPairs: () =>
+        runAdminAction('derive', {
+          title: '静态推演 HTTP 请求/响应报文？',
+          description: '从已归档载体静态推演报文与匹配特征，平台不发送任何网络请求。',
+          confirmText: '开始推演',
+          action: () => intelV2Api.deriveHttpPairs(vpId),
+          success: (res) => `已推演 ${(res as { derived: number }).derived} 条报文`,
+          invalidate: [['intelV2', 'http-pairs', vpId]],
+        }),
+      /** 批量归档实体公开载体（detect Tab 工具行；真实出网） */
+      archiveEntity: () =>
+        runAdminAction('archive-entity', {
+          title: '归档该实体的公开载体？',
+          description: '将真实出网抓取 GitHub 仓库快照并本地归档（仅处理尚无快照的仓库载体）。',
+          confirmText: '开始归档',
+          action: () => intelV2Api.archiveEntity(vpId),
+          success: (res) => `已归档 ${(res as { archived: number }).archived} 份载体`,
+          invalidate: [
+            ['intelV2', 'artifacts', vpId],
+            ['intelV2', 'entity', vpId],
+            ['intelV2', 'audits', vpId],
+          ],
+        }),
+      /** 归档单个载体（detect Tab 选中载体动作；真实出网） */
+      archiveArtifact: (id: number) =>
+        runAdminAction(`archive-artifact-${id}`, {
+          title: '归档此载体？',
+          description: '将真实出网抓取该仓库快照，过结构/语法校验与 L1 静态审计后本地归档。',
+          confirmText: '开始归档',
+          action: () => intelV2Api.archiveArtifact(id),
+          success: () => '载体已归档',
+          invalidate: [
+            ['intelV2', 'artifacts', vpId],
+            ['intelV2', 'artifact-detail'],
+            ['intelV2', 'snapshots'],
+            ['intelV2', 'entity', vpId],
+          ],
+        }),
+      /** 防投毒审计（detect Tab 工具行；L1 恒跑，L2 按模块开关计 AI 用量） */
+      runAudit: () =>
+        runAdminAction('audit', {
+          title: '运行防投毒审计？',
+          description: '对该实体全部载体跑静态审计；L2 AI 审计按模块开关执行并计入用量。',
+          confirmText: '开始审计',
+          action: () => intelV2Api.runAudit(vpId),
+          success: (res) => `已审计 ${(res as { audited: number }).audited} 份载体`,
+          invalidate: [
+            ['intelV2', 'audits', vpId],
+            ['intelV2', 'artifacts', vpId],
+            ['intelV2', 'entity', vpId],
+          ],
+        }),
+      /** 发布已归档且审计通过的 nuclei 模板到模板仓（source Tab；对外推送） */
+      publish: (pocId: number) =>
+        runAdminAction(`publish-${pocId}`, {
+          title: '发布该载体到模板仓？',
+          description: '将把这份已归档、审计通过的 nuclei 模板推送到模板仓（对外推送动作）。',
+          confirmText: '发布',
+          destructive: true,
+          action: () => intelV2Api.publish(vpId, pocId),
+          success: (res) => {
+            const r = res as { published?: boolean; skipped?: string; path?: string }
+            if (r?.skipped) return `已跳过：${r.skipped}`
+            return r?.path ? `已发布到模板仓：${r.path}` : '已提交发布'
+          },
+          invalidate: [
+            ['intelV2', 'artifacts', vpId],
+            ['intelV2', 'entity', vpId],
+          ],
+        }),
+  }
+
   if (entityQuery.isPending) {
     return (
       <div className="space-y-3.5">
@@ -235,6 +378,18 @@ export default function IntelDetailPage() {
         {(entity.vp_id || vpId) && <IdChip value={entity.vp_id ?? vpId} muted />}
         <SeverityPill severity={entity.severity} variant="outline" />
         {entity.maturity && <MaturityPill tier={entity.maturity} />}
+        {/* 命中我方资产（词库或真实资产命中任一；点击回列表看全部命中，?mine=1 可直链） */}
+        {entity.mine_hit && (
+          <button
+            type="button"
+            onClick={() => navigate('/intel?mine=1')}
+            title="命中我方资产：关注词库或项目内真实资产命中，点击查看全部命中情报"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-ctl border border-warn bg-transparent px-2 text-xs leading-none text-warn-text transition-colors hover:bg-s2"
+          >
+            <Crosshair className="h-3.5 w-3.5" aria-hidden />
+            命中我方资产
+          </button>
+        )}
         <button
           type="button"
           onClick={onExportCase}
@@ -256,9 +411,22 @@ export default function IntelDetailPage() {
           exposureQuery={exposureQuery}
           onOpenSource={(url) => openExternal(url, toast)}
           onToast={toast}
+          admin={isAdmin}
+          busy={busyAction}
+          onAnalyze={adminActions.analyze}
+          onGenerateExposure={adminActions.generateExposure}
         />
       )}
-      {tab === 'http' && <HttpTab pairs={httpPairs} loading={httpPairsQuery.isPending} onToast={toast} />}
+      {tab === 'http' && (
+        <HttpTab
+          pairs={httpPairs}
+          loading={httpPairsQuery.isPending}
+          onToast={toast}
+          admin={isAdmin}
+          busy={busyAction}
+          onDerive={adminActions.deriveHttpPairs}
+        />
+      )}
       {tab === 'detect' && (
         <DetectTab
           artifacts={artifacts}
@@ -266,6 +434,11 @@ export default function IntelDetailPage() {
           audits={auditsQuery.data ?? []}
           onToast={toast}
           onGoSource={() => switchTab('source')}
+          admin={isAdmin}
+          busy={busyAction}
+          onArchiveEntity={adminActions.archiveEntity}
+          onRunAudit={adminActions.runAudit}
+          onArchiveArtifact={adminActions.archiveArtifact}
         />
       )}
       {tab === 'source' && (
@@ -275,6 +448,9 @@ export default function IntelDetailPage() {
           artifacts={artifacts}
           loading={artifactsQuery.isPending}
           audits={auditsQuery.data ?? []}
+          admin={isAdmin}
+          busy={busyAction}
+          onPublish={adminActions.publish}
         />
       )}
     </div>
@@ -372,6 +548,10 @@ function OverviewTab({
   exposureQuery,
   onOpenSource,
   onToast,
+  admin,
+  busy,
+  onAnalyze,
+  onGenerateExposure,
 }: {
   entity: IntelItem
   kv: IntelKvPanel
@@ -379,6 +559,11 @@ function OverviewTab({
   exposureQuery: { data: { engine: 'fofa' | 'hunter'; query: string }[] | undefined; isPending: boolean; isError: boolean; error: unknown; refetch: () => void }
   onOpenSource: (url?: string) => void
   onToast: ToastFn
+  /** 管理员动作入口（仅 admin 可见，硬规则 4） */
+  admin: boolean
+  busy: string
+  onAnalyze: () => void
+  onGenerateExposure: () => void
 }) {
   const aliases = entity.alias_ids ?? (entity.cve ? [{ id_type: 'cve', id_value: entity.cve }] : [])
   const analysis = analysisQuery.data
@@ -435,10 +620,24 @@ function OverviewTab({
           )}
         </SectionCard>
 
-        {/* 资产暴露面排查指纹卡（防御自查参考） */}
+        {/* 资产暴露面排查指纹卡（防御自查参考；管理员可手动触发生成） */}
         <SectionCard
           title="资产暴露面排查指纹（防御自查参考）"
-          extra={<span className="text-xs text-ink-4">已通过 FOFA / 鹰图严格安全语法校验</span>}
+          extra={
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-ink-4">已通过 FOFA / 鹰图严格安全语法校验</span>
+              {admin && (
+                <AdminToolButton
+                  icon={Crosshair}
+                  label="生成排查指纹"
+                  loading={busy === 'exposure'}
+                  disabled={busy !== ''}
+                  onClick={onGenerateExposure}
+                  title="AI 生成 FOFA / 鹰图排查语句并通过本地语法校验（计入 AI 用量）"
+                />
+              )}
+            </div>
+          }
         >
           {exposureQuery.isError ? (
             <InlineError message="排查指纹加载失败" onRetry={() => exposureQuery.refetch()} />
@@ -456,7 +655,16 @@ function OverviewTab({
         </SectionCard>
 
         {/* AI 深度研判与防投毒审计报告卡 */}
-        <ReportCard analysis={analysis} loading={analysisQuery.isPending} error={analysisQuery.isError} onRetry={() => analysisQuery.refetch()} onToast={onToast} />
+        <ReportCard
+          analysis={analysis}
+          loading={analysisQuery.isPending}
+          error={analysisQuery.isError}
+          onRetry={() => analysisQuery.refetch()}
+          onToast={onToast}
+          admin={admin}
+          busy={busy}
+          onAnalyze={onAnalyze}
+        />
       </div>
       <KvAside entity={entity} kv={kv} />
     </div>
@@ -524,19 +732,25 @@ function scoreGrade(score: number): string {
   return 'C'
 }
 
-/** AI 深度研判与防投毒审计报告卡（MarkdownLite 渲染，禁原始 HTML，§9.2） */
+/** AI 深度研判与防投毒审计报告卡（MarkdownLite 渲染，禁原始 HTML，§9.2；管理员可手动触发研判） */
 function ReportCard({
   analysis,
   loading,
   error,
   onRetry,
   onToast,
+  admin,
+  busy,
+  onAnalyze,
 }: {
   analysis?: IntelAnalysis | null
   loading: boolean
   error: boolean
   onRetry: () => void
   onToast: ToastFn
+  admin: boolean
+  busy: string
+  onAnalyze: () => void
 }) {
   const score = analysis?.quality_score ?? null
   const poison = analysis?.poison_risk ?? 0
@@ -564,6 +778,16 @@ function ReportCard({
             <span className="inline-flex h-5 items-center rounded-chip border border-cvss-border bg-cvss-bg px-1.5 font-mono text-[11px] leading-none text-ink-4">
               投毒风险 {poison}%
             </span>
+          )}
+          {admin && (
+            <AdminToolButton
+              icon={Sparkles}
+              label="运行研判"
+              loading={busy === 'analyze'}
+              disabled={busy !== ''}
+              onClick={onAnalyze}
+              title="调用大模型生成研判报告（计入 AI 用量与成本）"
+            />
           )}
         </div>
       }
@@ -598,7 +822,22 @@ function ReportCard({
 
 // —— HTTP 请求/响应（P04） ——
 
-function HttpTab({ pairs, loading, onToast }: { pairs: IntelHttpPair[]; loading: boolean; onToast: ToastFn }) {
+function HttpTab({
+  pairs,
+  loading,
+  onToast,
+  admin,
+  busy,
+  onDerive,
+}: {
+  pairs: IntelHttpPair[]
+  loading: boolean
+  onToast: ToastFn
+  /** 管理员动作入口（仅 admin 可见；推演本身不发包，后端登录即可，入口按约定收窄到管理员） */
+  admin: boolean
+  busy: string
+  onDerive: () => void
+}) {
   const [pairIndex, setPairIndex] = useState(0)
   const [mode, setMode] = useState<'ready' | 'template'>('ready')
   const [targetHost, setTargetHost] = useState('')
@@ -626,6 +865,18 @@ function HttpTab({ pairs, loading, onToast }: { pairs: IntelHttpPair[]; loading:
         title="暂无 HTTP 报文"
         description="载体静态推演（不发包）生成请求/预期响应后，这里展示实战报文与命中判定特征。"
         hints={['平台不发送任何复现请求；复制内容仅做变量代入（§9）']}
+        actions={
+          admin ? (
+            <AdminToolButton
+              icon={RefreshCw}
+              label="推演 HTTP 报文"
+              loading={busy === 'derive'}
+              disabled={busy !== ''}
+              onClick={onDerive}
+              title="从已归档载体静态推演请求/预期响应（不发包）"
+            />
+          ) : undefined
+        }
       />
     )
   }
@@ -730,6 +981,16 @@ function HttpTab({ pairs, loading, onToast }: { pairs: IntelHttpPair[]; loading:
           <ArrowUpRight className="h-3.5 w-3.5 rotate-45" aria-hidden />
           复制 cURL
         </button>
+        {admin && (
+          <AdminToolButton
+            icon={RefreshCw}
+            label="重新推演报文"
+            loading={busy === 'derive'}
+            disabled={busy !== ''}
+            onClick={onDerive}
+            title="从已归档载体静态推演请求/预期响应（不发包）"
+          />
+        )}
         {pairs.length > 1 && (
           <div className="ml-auto flex items-center gap-2">
             <span className="text-xs text-ink-5">报文</span>
@@ -884,12 +1145,23 @@ function DetectTab({
   audits,
   onToast,
   onGoSource,
+  admin,
+  busy,
+  onArchiveEntity,
+  onRunAudit,
+  onArchiveArtifact,
 }: {
   artifacts: IntelArtifact[]
   loading: boolean
   audits: { poc_id: number; hits: { file: string; line: number; rule: string }[] }[]
   onToast: ToastFn
   onGoSource: () => void
+  /** 管理员动作入口（仅 admin 可见，硬规则 4：归档真实出网、审计计 AI 用量） */
+  admin: boolean
+  busy: string
+  onArchiveEntity: () => void
+  onRunAudit: () => void
+  onArchiveArtifact: (id: number) => void
 }) {
   const [kindFilter, setKindFilter] = useState<'' | 'nuclei_yaml' | 'script'>('')
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -956,12 +1228,57 @@ function DetectTab({
         icon={ShieldCheck}
         title="暂无精选检测载体"
         description="GitHub 雷达与哨兵产物归档后，这里按质量分与审计结论列出检测模板与验证脚本。"
+        actions={
+          admin ? (
+            <>
+              <AdminToolButton
+                icon={Archive}
+                label="归档公开载体"
+                loading={busy === 'archive-entity'}
+                disabled={busy !== ''}
+                onClick={onArchiveEntity}
+                title="真实出网抓取尚无快照的 GitHub 仓库载体并本地归档"
+              />
+              <AdminToolButton
+                icon={ShieldCheck}
+                label="运行防投毒审计"
+                loading={busy === 'audit'}
+                disabled={busy !== ''}
+                onClick={onRunAudit}
+                title="对实体全部载体跑 L1 静态审计；L2 按模块开关执行"
+              />
+            </>
+          ) : undefined
+        }
       />
     )
   }
 
   return (
-    <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start">
+    <div className="flex flex-col gap-3.5">
+      {/* 管理员工具行（硬规则 4：真实出网 / AI 用量动作显式触发；仅 admin 可见） */}
+      {admin && (
+        <div className="flex flex-wrap items-center gap-2 rounded-card border border-line bg-s1 px-3 py-2">
+          <span className="text-xs text-ink-5">管理员动作</span>
+          <AdminToolButton
+            icon={Archive}
+            label="归档公开载体"
+            loading={busy === 'archive-entity'}
+            disabled={busy !== ''}
+            onClick={onArchiveEntity}
+            title="真实出网抓取尚无快照的 GitHub 仓库载体并本地归档"
+          />
+          <AdminToolButton
+            icon={ShieldCheck}
+            label="运行防投毒审计"
+            loading={busy === 'audit'}
+            disabled={busy !== ''}
+            onClick={onRunAudit}
+            title="对实体全部载体跑 L1 静态审计；L2 按模块开关执行"
+          />
+        </div>
+      )}
+      <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start">
       {/* 左：精选检测载体列表（336px，可滚动） */}
       <aside className="w-full shrink-0 rounded-card border border-line bg-s1 lg:sticky lg:top-6 lg:w-[336px]">
         <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2.5">
@@ -1031,6 +1348,16 @@ function DetectTab({
                   <FileIcon className="h-3.5 w-3.5" aria-hidden />
                   完整源码
                 </button>
+                {admin && (
+                  <AdminToolButton
+                    icon={Archive}
+                    label="归档此载体"
+                    loading={busy.startsWith('archive-artifact-')}
+                    disabled={busy !== ''}
+                    onClick={() => onArchiveArtifact(selected.id)}
+                    title="真实出网抓取该仓库快照并本地归档（过 L1 静态审计）"
+                  />
+                )}
               </>
             }
             meta={
@@ -1073,6 +1400,7 @@ function DetectTab({
             </ul>
           </div>
         )}
+      </div>
       </div>
     </div>
   )
@@ -1153,12 +1481,19 @@ function SourceTab({
   artifacts,
   loading,
   audits,
+  admin,
+  busy,
+  onPublish,
 }: {
   entity: IntelItem
   kv: IntelKvPanel
   artifacts: IntelArtifact[]
   loading: boolean
   audits: { poc_id: number; hits: { file: string; line: number; rule: string }[] }[]
+  /** 管理员动作入口（仅 admin 可见；发布是对外推送，硬规则 4） */
+  admin: boolean
+  busy: string
+  onPublish: (pocId: number) => void
 }) {
   const archived = useMemo(
     () => artifacts.filter((a) => (a.snapshot_count ?? 0) > 0),
@@ -1218,6 +1553,9 @@ function SourceTab({
     (h) => !filePath || h.file === filePath || filePath.endsWith(h.file) || h.file.endsWith(filePath)
   )
   const currentSnapshot = snapshots.find((s) => s.id === versionId)
+  // 发布资格与后端同口径：仅 nuclei 模板且审计通过（service/template_publisher.go T2 证据闸门）
+  const selectedArtifact = pool.find((a) => a.id === selectedId) ?? null
+  const publishable = admin && selectedArtifact?.kind === 'nuclei_yaml' && selectedArtifact?.audit_state === 'pass'
 
   if (loading) {
     return (
@@ -1309,17 +1647,29 @@ function SourceTab({
                 </>
               }
               actions={
-                auditForSelected == null ? undefined : fileHits.length === 0 ? (
-                  <span className="inline-flex items-center gap-1 text-xs text-ok">
-                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
-                    未发现可疑后门行
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-xs text-poison-text" title={fileHits.map((h) => `${h.file}:${h.line} ${h.rule}`).join('\n')}>
-                    <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
-                    可疑命中 {fileHits.length} 处
-                  </span>
-                )
+                <>
+                  {auditForSelected == null ? null : fileHits.length === 0 ? (
+                    <span className="inline-flex items-center gap-1 text-xs text-ok">
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
+                      未发现可疑后门行
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs text-poison-text" title={fileHits.map((h) => `${h.file}:${h.line} ${h.rule}`).join('\n')}>
+                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
+                      可疑命中 {fileHits.length} 处
+                    </span>
+                  )}
+                  {publishable && selectedId != null && (
+                    <AdminToolButton
+                      icon={UploadCloud}
+                      label="发布到模板仓"
+                      loading={busy === `publish-${selectedId}`}
+                      disabled={busy !== ''}
+                      onClick={() => onPublish(selectedId)}
+                      title="把该 nuclei 模板推送到模板仓 pocs/ 目录（对外推送动作）"
+                    />
+                  )}
+                </>
               }
               code={contentQuery.data?.content ?? ''}
               maxHeight={640}
@@ -1342,6 +1692,42 @@ function guessLang(path: string): 'yaml' | 'python' | 'json' | 'shell' | 'text' 
 }
 
 // —— 复用小组件 ——
+
+/** 管理员工具行按钮：描边小按钮；busy 期间互斥禁用（同一时间只允许一个管理动作在跑） */
+function AdminToolButton({
+  icon: Icon,
+  label,
+  loading,
+  disabled,
+  onClick,
+  title,
+  className,
+}: {
+  icon: LucideIcon
+  label: string
+  loading?: boolean
+  disabled?: boolean
+  onClick: () => void
+  title?: string
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled || loading}
+      title={title ?? label}
+      aria-label={title ?? label}
+      className={cn(
+        'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-ctl border border-line bg-s1 px-2.5 text-xs leading-none text-ink-3 transition-colors hover:bg-s4 disabled:cursor-not-allowed disabled:opacity-50',
+        className
+      )}
+    >
+      {loading ? <RefreshCw className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : <Icon className="h-3.5 w-3.5" aria-hidden />}
+      {loading ? '进行中…' : label}
+    </button>
+  )
+}
 
 function SkeletonLines({ rows }: { rows: number }) {
   return (

@@ -238,6 +238,7 @@ export default function FingerprintsPage() {
 
   return (
     <div className="space-y-5 p-6">
+      {/* 工作区页内页签：配置工作区（指纹库 / 字典 / 数据源） */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold">

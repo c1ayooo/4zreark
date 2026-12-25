@@ -32,7 +32,7 @@ api.interceptors.response.use(
     if (body && typeof body === 'object' && !Array.isArray(body) && 'code' in body && body.code !== 0) {
       // 1013 = 强制改密：默认口令未改，除改密闭环外全部拒绝。
       if (body.code === 1013 && !window.location.pathname.startsWith('/settings')) {
-        window.location.href = '/settings?must_change_password=1'
+        window.location.href = '/account?tab=password'
       }
       return Promise.reject(body)
     }
@@ -49,7 +49,7 @@ api.interceptors.response.use(
     // 统一重定向到设置页的改密表单，避免每个调用点各自处理。
     if (error.response?.data?.code === 1013) {
       if (!window.location.pathname.startsWith('/settings')) {
-        window.location.href = '/settings?must_change_password=1'
+        window.location.href = '/account?tab=password'
       }
     }
     return Promise.reject(error.response?.data || error)

@@ -162,6 +162,44 @@ func (e *Engine) LoadTemplateDir(dir string, filter FilterOptions) error {
 	return nil
 }
 
+// LoadTemplateFile 加载单个模板文件（neutron-runner 用：靶场验证每次只带一个
+// 模板进沙箱）。语义与 LoadTemplateDir 一致：解析/编译失败原样返回错误（neutron
+// 不支持的块在此暴露），成功后引擎模板集就是这一个模板，返回其 ID 供 Run 的
+// Templates 选择器使用。
+func (e *Engine) LoadTemplateFile(path string, filter FilterOptions) (string, error) {
+	data, rerr := os.ReadFile(path)
+	if rerr != nil {
+		return "", fmt.Errorf("读取模板失败: %w", rerr)
+	}
+	tpl, lerr := neuttemplates.Load(data)
+	if lerr != nil {
+		return "", fmt.Errorf("模板解析失败: %w", lerr)
+	}
+	if !filter.allows(tpl) {
+		return "", fmt.Errorf("模板被过滤条件排除（severity/tags/type）")
+	}
+	timeout := filter.TimeoutSeconds
+	if timeout <= 0 {
+		timeout = 10
+	}
+	opts := &neutprotocols.ExecuterOptions{
+		Options: &neutprotocols.Options{
+			Timeout:  timeout,
+			ProxyURL: filter.Proxy,
+		},
+	}
+	if cerr := tpl.Compile(opts); cerr != nil {
+		return "", fmt.Errorf("模板编译失败（neutron 不支持的块或语法）: %w", cerr)
+	}
+	e.mu.Lock()
+	e.timeoutSec = timeout
+	e.proxy = filter.Proxy
+	e.loadErrors = nil
+	e.tpls = []*neuttemplates.Template{tpl}
+	e.mu.Unlock()
+	return tpl.Id, nil
+}
+
 // FilterOptions 加载期过滤与编译参数。
 type FilterOptions struct {
 	Severity       []string // 小写精确匹配 Info.Severity；空 = 不过滤

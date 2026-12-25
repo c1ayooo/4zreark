@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, Button, Dropdown, Popover } from 'antd'
@@ -6,14 +6,16 @@ import type { MenuProps } from 'antd'
 import { useAuthStore } from '@/store/auth'
 import { notifyApi, type InAppNotification } from '@/api/notify'
 import { cn, formatDate } from '@/lib/utils'
-import { Bell, CheckCheck, User, LogOut, Settings, Search, Menu, ChevronRight } from 'lucide-react'
+import { Bell, CheckCheck, User, LogOut, Settings, Menu, ChevronRight } from 'lucide-react'
 import { SystemUpdateButton } from '@/components/system/SystemUpdateDialog'
 import { notificationLink } from '@/lib/notifyLink'
-import { NAV_DOMAINS, domainForPath, domainHasContent } from './nav'
+import { headerWorkspacesFor } from './nav'
+import CommandPalette from './CommandPalette'
 
-// 页头域 Tab（docs/UI-DESIGN.md §3，2026-12-24 修订）：四个域级入口，点击跳域
-// 落地页，侧栏分组随之切换；当前角色下无可见内容的域自动隐藏（如非管理员的「系统」）。
-// 「总览」只在根路径时激活。
+// 页头工作区页签（docs/UI-DESIGN.md §3，2026-12-25 三层定案）：侧栏选模块，这里显示
+// 该模块下的工作区（≥2 个才显示），点击跳工作区落地页；样式同 §5.2 分段控件，
+// 激活 Tab 底 surface.4。工作区内的成员页面是页内页签（WorkspaceTabs，MainLayout 固定渲染在页头下方）。
+// 总览没有工作区，页头不留页签。全局搜索升级为 ⌘K 命令面板（§10）。
 
 const levelDot: Record<string, string> = {
   critical: 'bg-destructive',
@@ -28,32 +30,6 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
   const role = user?.role ?? 'viewer'
   const queryClient = useQueryClient()
   const [notifyOpen, setNotifyOpen] = useState(false)
-  const [query, setQuery] = useState('')
-  const searchRef = useRef<HTMLInputElement>(null)
-
-  // 全局搜索（§3 顶栏 / §4）：v1 命令面板未建，回车跳漏洞情报列表带 q。
-  const submitSearch = (e: React.FormEvent) => {
-    e.preventDefault()
-    const q = query.trim()
-    if (!q) return
-    navigate(`/intel?q=${encodeURIComponent(q)}`)
-  }
-
-  // ⌘K / Ctrl+K 聚焦搜索（§10）；Esc 失焦。
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        searchRef.current?.focus()
-        searchRef.current?.select()
-      }
-      if (e.key === 'Escape' && document.activeElement === searchRef.current) {
-        searchRef.current?.blur()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
 
   const handleLogout = () => {
     logout()
@@ -93,11 +69,22 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
     { key: 'label', label: '我的账户', disabled: true },
     { type: 'divider' },
     {
-      key: 'settings',
-      icon: <Settings className="h-4 w-4" />,
-      label: '设置',
-      onClick: () => navigate('/settings'),
+      key: 'account',
+      icon: <User className="h-4 w-4" />,
+      label: '个人设置',
+      onClick: () => navigate('/account'),
     },
+    // 系统设置走管理员角色档（RoleRoute），非管理员不给入口
+    ...(user?.role === 'admin'
+      ? [
+          {
+            key: 'settings',
+            icon: <Settings className="h-4 w-4" />,
+            label: '系统设置',
+            onClick: () => navigate('/settings'),
+          },
+        ]
+      : []),
     { type: 'divider' },
     {
       key: 'logout',
@@ -120,45 +107,34 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
           icon={<Menu className="h-5 w-5" />}
         />
 
-        {/* 页头域 Tab：<1024px 隐藏（侧栏收为抽屉，§3），抽屉导航兜底 */}
-        <nav className="hidden items-center gap-1 lg:flex" aria-label="域导航">
-          {NAV_DOMAINS.map((domain) => {
-            if (!domainHasContent(domain.id, role)) return null
-            const active = domainForPath(location.pathname) === domain.id
-            return (
-              <button
-                key={domain.id}
-                type="button"
-                onClick={() => navigate(domain.path)}
-                aria-current={active ? 'page' : undefined}
-                className={cn(
-                  'h-7 shrink-0 whitespace-nowrap rounded-ctl px-3 text-[13px] leading-none transition-colors',
-                  active ? 'bg-s4 text-ink-1' : 'text-ink-4 hover:bg-s4/60 hover:text-ink-2'
-                )}
-              >
-                {domain.label}
-              </button>
-            )
-          })}
+        {/* 页头工作区页签：当前模块下的工作区（≥2 个才显示）；<1024px 隐藏（侧栏收为抽屉，§3），抽屉导航兜底 */}
+        <nav className="hidden items-center gap-1 lg:flex" aria-label="工作区导航">
+          {(() => {
+            const hw = headerWorkspacesFor(location.pathname, role)
+            if (!hw || hw.workspaces.length < 2) return null
+            // 激活下标由 headerWorkspacesFor 按「工作区落地路径 / 成员页签路径」最长前缀算出
+            return hw.workspaces.map((workspace, index) => {
+              const active = index === hw.activeIndex
+              return (
+                <button
+                  key={workspace.path}
+                  type="button"
+                  onClick={() => navigate(workspace.path)}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    'h-7 shrink-0 whitespace-nowrap rounded-ctl px-3 text-[13px] leading-none transition-colors',
+                    active ? 'bg-s4 text-ink-1' : 'text-ink-4 hover:bg-s4/60 hover:text-ink-2'
+                  )}
+                >
+                  {workspace.label}
+                </button>
+              )
+            })
+          })()}
         </nav>
 
-        {/* 全局搜索：无外框输入 + ⌘K 键帽；回车跳 /intel?q=<关键词>（§4 v1 占位） */}
-        <form onSubmit={submitSearch} className="hidden w-full min-w-0 max-w-[420px] sm:block">
-          <div className="group flex h-8 items-center gap-2 rounded-ctl px-2 transition-colors focus-within:bg-s3 hover:bg-s3">
-            <Search className="h-4 w-4 shrink-0 text-ink-4" />
-            <input
-              ref={searchRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索 CVE、组件、接口路径或漏洞标题…"
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-ink-2 outline-none placeholder:text-[#787878]"
-              aria-label="全局搜索"
-            />
-            <kbd className="hidden shrink-0 rounded-chip border border-line bg-s2 px-1.5 text-[11px] leading-4 text-ink-5 sm:block">
-              ⌘K
-            </kbd>
-          </div>
-        </form>
+        {/* ⌘K 命令面板：无外框输入 + ⌘K 键帽；防抖 300ms 并行查情报/资产/任务/项目（§10） */}
+        <CommandPalette />
       </div>
 
       <div className="flex items-center gap-2">
@@ -241,7 +217,8 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
                 className="w-full cursor-pointer py-2.5 text-center text-sm text-primary transition-colors hover:bg-s2"
                 onClick={() => {
                   setNotifyOpen(false)
-                  navigate('/notify?tab=inbox')
+                  // 通知中心并入关注与订阅页（页签 通知中心|关注清单|订阅规则|推送渠道）
+                  navigate('/watch?tab=center')
                 }}
               >
                 查看全部

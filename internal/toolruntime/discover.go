@@ -9,12 +9,13 @@ import (
 	"time"
 )
 
-// 平台已安装工具的来源。只有 managed / vendored / nuclei / browser 属于
-// 「项目内部」；override / system 是环境里发现的外部候选，不算平台自身工具。
+// 平台已安装工具的来源。只有 managed / vendored / browser 属于「项目内部」；
+// override / system 是环境里发现的外部候选，不算平台自身工具。
+// （nuclei 来源已随二进制移除而删除：扫描与靶场验证的 PoC 执行全部走内置
+// neutron 进程引擎。）
 const (
 	SourceManaged  = "managed"
 	SourceVendored = "vendored"
-	SourceNuclei   = "nuclei"
 	SourceBrowser  = "browser"
 	SourceOverride = "override"
 	SourceSystem   = "system"
@@ -40,7 +41,6 @@ type InstalledTool struct {
 type DiscoverOptions struct {
 	ManagedDir   string   // 托管目录 <root>/<os>
 	VendoredDirs []string // vendored tools/<os> 候选
-	NucleiBin    string   // 项目内 nuclei 二进制的完整路径
 	BrowserBin   string   // 项目内自带浏览器的完整路径
 }
 
@@ -65,7 +65,7 @@ func DefaultDiscoverOptions() DiscoverOptions {
 }
 
 // DiscoverInstalled 只检索项目内部的工具安装，不查 PATH。
-// 同名工具按 managed > vendored > nuclei > browser 的优先级去重。
+// 同名工具按 managed > vendored > browser 的优先级去重。
 func DiscoverInstalled(opts DiscoverOptions) DiscoverResult {
 	res := DiscoverResult{Items: []InstalledTool{}, Roots: []string{}}
 	seenName := map[string]bool{}
@@ -119,7 +119,6 @@ func DiscoverInstalled(opts DiscoverOptions) DiscoverResult {
 		name   string
 		source string
 	}{
-		{opts.NucleiBin, "nuclei", SourceNuclei},
 		{opts.BrowserBin, "browser", SourceBrowser},
 	} {
 		if b.path == "" {
@@ -188,11 +187,6 @@ func newInstalledTool(name, path, source string, fi os.FileInfo) InstalledTool {
 		it.Description = spec.Description
 	}
 	switch name {
-	case "nuclei":
-		// 统一工具目录下的 nuclei 是独立运行时二进制的软链，来源仍标 nuclei，
-		// 与普通受管工具区分，但和其他工具一起出现在同一份检索清单里。
-		it.Source = SourceNuclei
-		it.Description = "漏洞模板执行 / 自动验证（独立运行时）"
 	case "browser":
 		it.Source = SourceBrowser
 		it.Description = "Chromium（报告渲染 / SPA 爬虫）"

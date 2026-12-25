@@ -134,6 +134,7 @@ export default function SourcesPage() {
 
   return (
     <div className="space-y-5 p-6">
+      {/* 工作区页内页签：配置工作区（指纹库 / 字典 / 数据源） */}
       <div className="flex items-start justify-between">
         <div>
           <h1 className="text-2xl font-semibold">数据源</h1>

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import {keepPreviousData, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Play, RefreshCw } from 'lucide-react'
 import { Button, Card, Select, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
@@ -18,6 +18,8 @@ import { formatDate } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth'
 import { statusTagClass } from '@/components/ui/StatusTag'
 
+// 计划批次（/cruise?tab=batches，原 /runs 页面去掉页面壳后并入）：
+// 治理计划到点生成的执行批次，主从布局——左批次列表、右批次详情 + 执行单元目标表。
 // stats.targets 可能是数字，也可能是按状态聚合的对象（{done:3, skipped:1}）。
 // 直接渲染对象会触发 React #31，这里统一折算成总数。
 function targetTotal(stats?: Record<string, unknown>): number | undefined {
@@ -45,7 +47,8 @@ const TARGET_STATES = [
 
 // shadcn Badge variant → antd Tag 的主题配色（沿用原 CSS 变量，保持视觉不变）
 const badgeCls = statusTagClass
-export default function RunsPage() {
+
+export default function PlanRunsPanel() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
@@ -166,14 +169,11 @@ export default function RunsPage() {
   ]
 
   return (
-    <div className="space-y-5 p-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">执行记录</h1>
-          <p className="text-sm text-muted-foreground">
-            治理计划到点后生成的批次；可查看执行单元状态，并对剩余目标手动推进
-          </p>
-        </div>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          治理计划到点后生成的批次；可查看执行单元状态，并对剩余目标手动推进
+        </p>
         <div className="flex items-center gap-2">
           <Select
             className="w-44"
