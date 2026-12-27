@@ -81,10 +81,10 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:  "create_task",
 				Title: "创建扫描任务",
-				Description: "创建扫描任务（pending 状态并入队，需再调用 start_task 才会执行）。写操作。targets 非空；type 建议使用 full / asset_discovery / port_scan / subdomain / fingerprint / vuln_scan / dir_scan / crawler / takeover。" +
+				Description: "创建扫描任务（落库后立即入队并自动开始执行，不需要再调用 start_task）。写操作。targets 非空；type 建议使用 full / asset_discovery / port_scan / subdomain / fingerprint / vuln_scan / dir_scan / crawler / takeover。" +
 					"幂等：10 分钟内同项目、同类型、同目标集合（忽略大小写、空白与顺序）的重复调用不新建、不入队，直接返回既有任务并带 duplicate=true——请求超时后原样重发即可；name / config / target_type 不参与判重。" +
 					"确需对同目标再建一个任务（换配置、重扫）传 force=true。" +
-					"推荐链路：create_task → start_task → wait_task（超时就再调）→ get_task_results。",
+					"推荐链路：create_task → wait_task（超时就再调）→ get_task_results。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id":  projectIDProp,
 					"name":        map[string]any{"type": "string"},
@@ -149,7 +149,7 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "start_task",
 				Title:       "启动任务",
-				Description: "把 pending/paused 任务置为 running 并交给后台 worker 执行。会发起真实扫描。启动后用 wait_task 等待终态。",
+				Description: "把 pending/paused 任务置为 running 并交给后台 worker 执行。会发起真实扫描。create_task 建的任务会自动执行，通常用不到本工具：只在 create_task / get_task 明确提示任务尚未启动、或要恢复 paused 任务时调用。启动后用 wait_task 等待终态。",
 				InputSchema: inputSchema(map[string]any{"task_id": taskIDProp}, "task_id"),
 				Annotations: writeAnnotations(false),
 			},
@@ -468,7 +468,7 @@ func (s *MCPService) createTask(ctx context.Context, key *repo.APIKey, raw json.
 	// id 是历史字段名，保留兼容；task_id 与其它任务工具的字段名对齐。
 	// 状态、归属、类型与目标数都取自落库后的任务行，不按入参写死：type=collection 走分阶段
 	// 计划时父任务落库即 running，回它 pending ＋「调 start_task」会让 agent 对已在跑的计划
-	// 再调一次。既有任务回查失败（res.task 为 nil）时 status 给 null（未知），提示用 get_task 查看。
+	// 再调一次；其它类型的任务落库后也已入队、会自动开跑，同样不该让 agent 再调 start_task。既有任务回查失败（res.task 为 nil）时 status 给 null（未知），提示用 get_task 查看。
 	task := res.task
 	out := map[string]any{
 		"task_id": res.taskID, "id": res.taskID, "duplicate": res.duplicate,

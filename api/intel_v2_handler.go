@@ -225,7 +225,7 @@ func (h *IntelV2Handler) List(c *gin.Context) {
 		Page:         page,
 		PageSize:     pageSize,
 	}
-	if uid := c.GetString("user_id"); uid != "" && c.Query("mine") == "true" {
+	if uid := c.GetString("user_id"); uid != "" && wantsMine(c.Query("mine")) {
 		f.MineOfUser = uid
 	}
 
@@ -1739,4 +1739,14 @@ func (h *IntelV2Handler) RunPipeline(c *gin.Context) {
 		return
 	}
 	utils.Success(c, res)
+}
+
+// wantsMine 认「命中我方」开关的两种写法 mine=true 与 mine=1：页面深链与 AGENTS.md 的
+// 入口说明写的是 ?mine=1，接口此前只认 true，Agent 照文档直连拿不到过滤结果。
+func wantsMine(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1":
+		return true
+	}
+	return false
 }

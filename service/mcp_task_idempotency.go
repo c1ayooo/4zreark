@@ -324,19 +324,19 @@ func taskCreateStatus(task *models.Task) any {
 	return task.Status
 }
 
-// taskCreatedNote 按落库后的状态告诉 agent 新建任务的下一步。type=collection 走分阶段计划时
-// 父任务一落库就是 running（CreatePlan 把父任务入队这步省了，阶段子任务自动推进），
-// 再回「pending、调 start_task」会让 agent 对已在跑的计划再调一次；状态未知时先让它用 get_task 看。
+// taskCreatedNote 按落库后的状态告诉 agent 新建任务的下一步。CreateTask 落库后立即入队，
+// 任务会自动开跑（type=collection 走分阶段计划时父任务一落库就是 running，阶段子任务自动推进），
+// 所以任何状态下都不该回「调用 start_task」——agent 照做只会多一次失败调用。状态未知时先让它用 get_task 看。
 func taskCreatedNote(task *models.Task) string {
 	switch {
 	case task == nil || strings.TrimSpace(string(task.Status)) == "":
-		return "任务已创建，但未能读回它当前的状态：先用 get_task 查看，pending 才需要调用 start_task"
+		return "任务已创建并入队，但未能读回它当前的状态：先用 get_task 查看，再用 wait_task 等待"
 	case task.Status == models.TaskStatusRunning:
 		return "任务已在执行（分阶段采集计划：父任务只承载计划状态、不入队，阶段子任务自动推进），用 wait_task 等待结束，不要再调用 start_task"
 	case task.Status == models.TaskStatusCompleted, task.Status == models.TaskStatusFailed, task.Status == models.TaskStatusCancelled:
 		return "任务已结束（" + string(task.Status) + "），用 get_task_results 读取结果"
 	default:
-		return "任务已入队但尚未启动，调用 start_task 后才会执行"
+		return "任务已创建并入队，会自动开始执行，用 wait_task 等待结束，不需要调用 start_task"
 	}
 }
 
@@ -348,7 +348,7 @@ func taskDuplicateNote(task *models.Task) string {
 	}
 	switch task.Status {
 	case models.TaskStatusPending:
-		return head + "；该任务尚未启动，调用 start_task 后才会执行"
+		return head + "；该任务在排队等待执行，用 wait_task 等待结束；长时间不动再调用 start_task"
 	case models.TaskStatusRunning:
 		return head + "；该任务正在执行，用 wait_task 等待结束"
 	case models.TaskStatusPaused:

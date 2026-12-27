@@ -817,3 +817,22 @@ func TestTaskCreateCacheForget(t *testing.T) {
 		t.Fatalf("作废后应可重新占位: %+v / %+v", again, hit)
 	}
 }
+
+// create_task 建完的任务已入队、会自动开跑（实例上实测：落库后一秒内 running）：任何状态下
+// 的提示都不能让 agent 再去调 start_task——任务已在跑时那样只会多一次失败调用。pending 是
+// 刚落库那一瞬的真实状态，提示应指向 wait_task。
+func TestTaskCreatedNoteNeverAsksForStart(t *testing.T) {
+	statuses := []models.TaskStatus{
+		models.TaskStatusPending, models.TaskStatusRunning, models.TaskStatusCompleted,
+		models.TaskStatusFailed, models.TaskStatusCancelled,
+	}
+	for _, st := range statuses {
+		if note := taskCreatedNote(&models.Task{Status: st}); strings.Contains(note, "调用 start_task 后才会执行") {
+			t.Errorf("status=%s 的提示不应让 agent 去调 start_task: %q", st, note)
+		}
+	}
+	note := taskCreatedNote(&models.Task{Status: models.TaskStatusPending})
+	if !strings.Contains(note, "自动开始执行") || !strings.Contains(note, "wait_task") {
+		t.Errorf("刚落库的 pending 任务提示应说明会自动执行并指向 wait_task: %q", note)
+	}
+}

@@ -136,6 +136,14 @@ func applyModuleNames(ms *ModuleSet, names []string, on bool) {
 	}
 }
 
+// AnyModule 报告集合里是否选了任何流水线模块。用来在创建任务时就拒绝「自定义组合但
+// 一个流水线模块都没选」的请求，而不是等任务启动后才失败。
+func (m ModuleSet) AnyModule() bool {
+	return m.Subdomain || m.Takeover || m.HTTPProbe || m.PortScan || m.Fingerprint || m.Crawler ||
+		m.JSAudit || m.APIProbe || m.DirScan || m.Sensitive || m.FileLeak || m.Vhost ||
+		m.VulnScan || m.GogoPOC || m.WeakCred
+}
+
 // ModuleSetFromScanTypes 把任务配置里的模块列表映射为集合。
 //
 // 兼容旧值：service_detect/exposure_scan/clue_hunt 是独立任务类型，不进入

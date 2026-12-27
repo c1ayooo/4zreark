@@ -9,7 +9,7 @@ import (
 )
 
 // scanTools 是直接扫描工具。它们同步返回结果、不落库；
-// 需要把结果并入资产域时，应改用 create_task + start_task 的任务链路。
+// 需要把结果并入资产域时，应改用 create_task 的任务链路（建完自动执行，再 wait_task 取结果）。
 func (s *MCPService) scanTools() []mcpToolHandler {
 	return []mcpToolHandler{
 		{

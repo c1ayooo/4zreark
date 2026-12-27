@@ -464,6 +464,10 @@ func (h *SentinelHandler) ExportFindings(c *gin.Context) {
 	}
 	name, mime, body, err := service.ExportSentinelFindings(c.Request.Context(), filter, c.Query("format"))
 	if err != nil {
+		if errors.Is(err, service.ErrUnsupportedExportFormat) {
+			utils.BadRequest(c, err.Error())
+			return
+		}
 		utils.InternalError(c, "导出失败: "+err.Error())
 		return
 	}
@@ -561,6 +565,11 @@ func (h *SentinelHandler) VerifyPoc(c *gin.Context) {
 	if err := service.TriggerPocVerify(c.Request.Context(), id, body.Force); err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
 			utils.NotFound(c, "发现不存在")
+			return
+		}
+		var unavailable *service.PocVerifyUnavailableError
+		if errors.As(err, &unavailable) {
+			utils.BadRequest(c, err.Error())
 			return
 		}
 		utils.InternalError(c, err.Error())

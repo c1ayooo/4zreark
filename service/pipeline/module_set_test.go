@@ -93,3 +93,19 @@ func TestModuleSetVulnPOCIsExplicit(t *testing.T) {
 		t.Fatal("gogo_poc 不应等同于漏洞扫描模块")
 	}
 }
+
+// AnyModule：空集合与只含不进流水线的类型（独立执行器 / 未知值）都算没有模块，
+// 创建任务时据此拒绝；任何一个流水线模块在就算有。
+func TestModuleSetAnyModule(t *testing.T) {
+	if (ModuleSet{}).AnyModule() || ModuleSetFromScanTypes(nil).AnyModule() {
+		t.Errorf("空集合不应算有模块")
+	}
+	if ModuleSetFromScanTypes([]string{"service_detect", "exposure_scan", "clue_hunt", "no-such-module"}).AnyModule() {
+		t.Errorf("独立执行器类型与未知值不进流水线，不应算有模块")
+	}
+	for _, st := range []string{"subdomain", "http_probe", "port_scan", "crawler", "file_leak"} {
+		if !ModuleSetFromScanTypes([]string{st}).AnyModule() {
+			t.Errorf("%s 是流水线模块，应算有模块", st)
+		}
+	}
+}

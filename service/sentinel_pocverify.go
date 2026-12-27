@@ -672,14 +672,23 @@ func GetPocVerifyStatus(ctx context.Context, findingID int64) (*PocVerifyStatus,
 	return st, nil
 }
 
+// PocVerifyUnavailableError 表示靶场验证的前置条件不满足（未开启 / 哨兵未启用）。
+// 这是业务拒绝而不是服务端故障：接口层据此回 400。靶场验证按硬规则 4 默认关闭，
+// 「没开」是常态，不该在监控里记成 500。
+type PocVerifyUnavailableError struct {
+	Reason string
+}
+
+func (e *PocVerifyUnavailableError) Error() string { return e.Reason }
+
 // TriggerPocVerify 把一条发现排入靶场验证队列（API 入口，与 MCP 工具同一闸）。
 func TriggerPocVerify(ctx context.Context, findingID int64, force bool) error {
 	if !pocVerifyEnabled() {
-		return errors.New("靶场验证未开启（sentinel.poc_verify.enabled=false）")
+		return &PocVerifyUnavailableError{Reason: "靶场验证未开启（sentinel.poc_verify.enabled=false）"}
 	}
 	q := DefaultSentinelQueue()
 	if q == nil {
-		return errors.New("提交哨兵未启用（sentinel.enabled=false）")
+		return &PocVerifyUnavailableError{Reason: "提交哨兵未启用（sentinel.enabled=false）"}
 	}
 	store := repo.Default().Sentinel()
 	if _, err := store.GetFinding(ctx, findingID); err != nil {

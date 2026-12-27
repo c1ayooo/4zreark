@@ -146,6 +146,9 @@ func stampEngineKeys(ctx context.Context, cfg *models.TaskConfig) {
 // 归属规则：一个任务必须属于且只属于一个项目；项目可以有多个任务。
 // project_id 是扫描结果自动并入资产域（sites/raw_records）的依据，不能为空。
 func (s *TaskService) CreateTask(task *models.Task) error {
+	if err := validateTaskModules(task); err != nil {
+		return err
+	}
 	ctx, cancel := dbCtx()
 	defer cancel()
 
@@ -291,6 +294,24 @@ func (s *TaskService) CreateTask(task *models.Task) error {
 		}
 	}
 	return nil
+}
+
+// validateTaskModules 在创建时拒绝起不来的任务。自定义组合（custom）按 scan_types 装配
+// 流水线：一个流水线模块都没有的任务建得出来但起不来，执行时才报
+// 「流水线启动失败: no entry module available」。服务识别 / 暴露面探测 / 存量线索是
+// 独立执行器类型，不进流水线，只勾它们的 custom 任务同样起不来。
+// 阶段子任务的模块由计划服务给定，不在这里重复检查。
+func validateTaskModules(task *models.Task) error {
+	if task == nil || task.Type != models.TaskTypeCustom || strings.TrimSpace(task.Stage) != "" {
+		return nil
+	}
+	if pipeline.ModuleSetFromScanTypes(task.Config.ScanTypes).AnyModule() {
+		return nil
+	}
+	if len(task.Config.ScanTypes) == 0 {
+		return errors.New("自定义组合任务至少要选择一个模块")
+	}
+	return errors.New("所选模块都不进入流水线（服务识别 / 暴露面探测 / 存量线索是独立执行器，请把任务类型选为对应类型）；请至少选择一个流水线模块")
 }
 
 // GetTaskByID retrieves task by ID
