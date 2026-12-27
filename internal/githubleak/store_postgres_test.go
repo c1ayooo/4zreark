@@ -14,6 +14,8 @@ import (
 )
 
 // openTestDB 直连 pgx stdlib（迁移自 4zreco 的 database.NewDB 包装：测试只需要裸 *sql.DB）。
+// NewStore 的存量回填 UPDATE 引用 projects（项目隔离），而隔离库从 template0 建出来是白板，
+// 没有这张表——每个 store 用例都先在这里预建，否则 NewStore 一律失败。
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("pgx", testpostgres.DSN(t))
@@ -21,6 +23,10 @@ func openTestDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(context.Background(),
+		`CREATE TABLE IF NOT EXISTS projects (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 
@@ -126,12 +132,7 @@ SELECT 'legacy-'||g,'new','"clientid" AND "vendor.example" in:file','owner/repo'
 // PurgeExpiredFindings 回归：只清处置完结且超期的行（曾引用不存在的
 // updated_at/seen_at 列导致永远清理失败）；未处置行必须保留。
 func TestStorePurgeExpiredFindingsKeepsActiveRows(t *testing.T) {
-	dsn := testpostgres.DSN(t)
-	sqlDB, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlDB.Close()
+	sqlDB := openTestDB(t)
 	store, err := NewStore(context.Background(), sqlDB)
 	if err != nil {
 		t.Fatal(err)
@@ -193,10 +194,6 @@ func TestStorePurgeExpiredFindingsKeepsActiveRows(t *testing.T) {
 func TestStoreUpdateFindingStatusGuardAndAudit(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
-	// NewStore 的存量回填 UPDATE 引用 projects（项目隔离），隔离库需先有这张表。
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS projects (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
 	store, err := NewStore(ctx, db)
 	if err != nil {
 		t.Fatal(err)
