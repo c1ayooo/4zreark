@@ -202,8 +202,8 @@ export default function TaskCreateForm({
     }
     if (!projectId) {
       toast({
-        title: '请选择归属项目',
-        description: '扫描结果会并入该项目的资产',
+        title: '请选择归属资产组',
+        description: '扫描结果会并入该资产组的资产',
         variant: 'destructive',
       })
       return
@@ -386,17 +386,17 @@ export default function TaskCreateForm({
       {/* 归属项目：扫描结果自动并入该项目资产 */}
       <div className="space-y-1.5">
         <label className="text-sm font-medium">
-          归属项目 <span className="text-destructive">*</span>
+          归属资产组 <span className="text-destructive">*</span>
         </label>
         <Select
           className="w-full"
           value={projectId ? String(projectId) : undefined}
           onChange={(v) => setProjectId(Number(v))}
-          placeholder="选择项目"
+          placeholder="选择资产组"
           options={projects.map((p) => ({ value: String(p.id), label: `${p.name}（${p.code}）` }))}
         />
         <p className="text-xs text-muted-foreground">
-          扫描发现的子域、服务会自动归并到该项目的资产里
+          扫描发现的子域、服务会自动归并到该资产组的资产里
         </p>
       </div>
 
@@ -490,7 +490,7 @@ export default function TaskCreateForm({
             <div
               key={type.id}
               className={cn(
-                'cursor-pointer rounded border px-2.5 py-1.5 text-center text-xs transition-all',
+                'cursor-pointer rounded border px-2.5 py-1.5 text-center text-xs transition-colors',
                 formData.config.scanTypes?.includes(type.id)
                   ? 'border-primary bg-primary/10 font-medium text-primary'
                   : 'hover:bg-muted',
@@ -794,8 +794,13 @@ export default function TaskCreateForm({
         </div>
       )}
 
-      {/* 底部操作：取消 + 创建（取消行为由外壳决定） */}
-      <div className="flex justify-end gap-2 border-t pt-4">
+      {/* 底部操作：取消 + 创建（取消行为由外壳决定）。对话框里弹窗主体内部滚动，操作区吸底 */}
+      <div
+        className={cn(
+          'flex justify-end gap-2 border-t pt-4',
+          variant === 'dialog' && 'sticky bottom-0 bg-s1 pb-1',
+        )}
+      >
         {onCancel && (
           <Button onClick={onCancel}>取消</Button>
         )}

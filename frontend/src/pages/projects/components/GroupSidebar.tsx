@@ -94,7 +94,7 @@ export default function GroupSidebar({
       <div className="space-y-0.5 p-2">
         <Row
           active={isActive({ kind: 'all' })}
-          label="全部项目"
+          label="全部资产组"
           count={totalProjects}
           onClick={() => onChange({ kind: 'all' })}
         />
@@ -126,7 +126,7 @@ export default function GroupSidebar({
           </div>
         ) : groups.length === 0 ? (
           <div className="text-ink-4 px-1 py-2 text-xs leading-relaxed">
-            还没有集团。建一个集团把项目按公司层级归集，资产搜索即可按集团筛选。
+            还没有集团。建一个集团把资产组按公司层级归集，资产搜索即可按集团筛选。
             <Button
               size="small"
               type="text"

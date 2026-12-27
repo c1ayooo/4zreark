@@ -113,7 +113,7 @@ export default function GroupManageModal({
       title: `删除集团「${g.name}」？`,
       description:
         g.project_count > 0
-          ? `该集团下有 ${g.project_count} 个项目，需先把它们改派到其他集团才能删除。`
+          ? `该集团下有 ${g.project_count} 个资产组，需先把它们改派到其他集团才能删除。`
           : '删除后不可恢复。',
       confirmText: '删除',
       destructive: true,
@@ -230,7 +230,7 @@ export default function GroupManageModal({
                   <div className="flex items-baseline gap-2">
                     <span className="text-ink-1 truncate text-sm font-medium">{g.name}</span>
                     <span className="text-ink-5 shrink-0 text-xs tabular-nums">
-                      {g.project_count} 个项目
+                      {g.project_count} 个资产组
                     </span>
                   </div>
                   {g.description && (

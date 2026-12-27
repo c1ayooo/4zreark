@@ -205,7 +205,7 @@ export default function AddSeedDialog({
             {triggerMode === 'interval'
               ? '按监控间隔到期跑。'
               : triggerMode === 'on_change'
-                ? '项目内出现新增/重现资产时才跑。'
+                ? '资产组内出现新增/重现资产时才跑。'
                 : '到期照跑；有资产变化也提前跑一次。'}
           </p>
         </div>

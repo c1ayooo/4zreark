@@ -47,10 +47,10 @@ export default function MoveGroupModal({ project, open, onClose }: MoveGroupModa
     onSuccess: (res) => {
       const failed = res.data?.failed ?? []
       toast({
-        title: res.message || '项目已改派',
+        title: res.message || '资产组已改派',
         description:
           failed.length > 0
-            ? `失败项目 ID：${failed.map((n) => `#${n}`).join('、')}`
+            ? `失败资产组 ID：${failed.map((n) => `#${n}`).join('、')}`
             : undefined,
         variant: failed.length > 0 ? 'destructive' : 'default',
       })
@@ -78,7 +78,7 @@ export default function MoveGroupModal({ project, open, onClose }: MoveGroupModa
       onOk={() => targetId != null && assignMutation.mutate(targetId)}
     >
       <p className="text-muted-foreground mb-3 text-sm">
-        把「{project?.name}」归集到集团。集团只做归集与汇总，不改变项目权限。
+        把「{project?.name}」归集到集团。集团只做归集与汇总，不改变资产组权限。
       </p>
 
       {groups.isError ? (

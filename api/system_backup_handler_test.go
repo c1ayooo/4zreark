@@ -24,7 +24,7 @@ import (
 )
 
 // 备份处理器的守卫单测：confirm 门、404/穿越、409 并发冲突、下载流式响应、
-// 上传入库。恢复链路因 config 未加载止步于 service 层的明确报错，不触库。
+// 上传入库。恢复链路止步于 service 层的前置条件报错（不触库、不装 pg_dump / pg_restore 也能跑）。
 
 func setupBackupRouter(t *testing.T) (*gin.Engine, *service.BackupService) {
 	t.Helper()
@@ -280,8 +280,12 @@ func TestBackupUploadStoreThenRestore(t *testing.T) {
 		t.Errorf("同名上传应 400，得到 %d：%s", w2.Code, w2.Body.String())
 	}
 
+	// 放行到 service 层的证据是「恢复失败:」开头的 400（handler 把 service 的前置条件错误
+	// 原样带上）。具体卡在哪一步取决于环境与执行顺序：全局配置没加载时是「数据库连接
+	// 信息缺失」，前面别的用例加载过配置（带库门禁会设 ZRE_PG_*）则走到下一步
+	//「未找到 pg_restore」。此前写死了前一种，整包跑时必挂、单跑才过。
 	w3 := upload("RESTORE", "zre-up2"+backup.Ext)
-	if w3.Code != http.StatusBadRequest || !strings.Contains(w3.Body.String(), "数据库连接信息缺失") {
-		t.Errorf("confirm=RESTORE 应放行到 service 层并报配置缺失，得到 %d：%s", w3.Code, w3.Body.String())
+	if w3.Code != http.StatusBadRequest || !strings.Contains(w3.Body.String(), `"message":"恢复失败: `) {
+		t.Errorf("confirm=RESTORE 应放行到 service 层并报前置条件错误，得到 %d：%s", w3.Code, w3.Body.String())
 	}
 }

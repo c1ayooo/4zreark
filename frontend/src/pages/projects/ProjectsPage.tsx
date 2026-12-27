@@ -91,7 +91,7 @@ function ProjectCard({
 
       {/* 描述压成一行 */}
       <p className="text-muted-foreground truncate pt-1.5 text-xs">
-        {project.description || '暂无项目说明'}
+        {project.description || '暂无资产组说明'}
       </p>
 
       {/* 元信息一行 + 统计一行；归属集团徽标（§6.12）：芯片形态、可点跳集团资产 */}
@@ -216,13 +216,13 @@ export default function ProjectsPage() {
   const createMutation = useMutation({
     mutationFn: (input: ProjectInput) => projectApi.create(input),
     onSuccess: (res) => {
-      toast({ title: res.message || '项目已创建' })
+      toast({ title: res.message || '资产组已创建' })
       queryClient.invalidateQueries({ queryKey: ['projects'] })
       queryClient.invalidateQueries({ queryKey: ['asset-projects'] })
     },
     onError: (e: any) => {
       toast({
-        title: '创建项目失败',
+        title: '创建资产组失败',
         description: e?.message || '请检查表单后重试',
         variant: 'destructive',
       })
@@ -254,7 +254,7 @@ export default function ProjectsPage() {
         <div>
           <h1 className="text-2xl font-bold">资产组</h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            项目是公司 / SRC 的资产边界，资产、种子与持续监控计划都挂在项目下。
+            资产组是公司 / SRC 的资产边界，资产、种子与持续监控计划都挂在资产组下。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -272,7 +272,7 @@ export default function ProjectsPage() {
           </Button>
           <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
             <Plus className="mr-2 h-4 w-4" />
-            新建项目
+            新建资产组
           </Button>
         </div>
       </div>
@@ -302,7 +302,7 @@ export default function ProjectsPage() {
             <Card>
               <div className="text-muted-foreground flex flex-col items-center gap-3 py-10 text-sm">
                 <AlertTriangle className="text-destructive h-8 w-8" />
-                项目列表加载失败
+                资产组列表加载失败
                 <Button size="small" onClick={() => projects.refetch()}>
                   重试
                 </Button>
@@ -316,27 +316,27 @@ export default function ProjectsPage() {
                   {filtering ? (
                     <>
                       <p className="text-foreground font-medium">
-                        {groupFilter.kind === 'none' ? '没有未归集的项目' : '该集团还没有项目'}
+                        {groupFilter.kind === 'none' ? '没有未归集的资产组' : '该集团还没有资产组'}
                       </p>
                       <p className="mt-1 text-sm">
-                        在项目卡片上点「移动到集团」，把项目归集进来。
+                        在资产组卡片上点「移动到集团」，把资产组归集进来。
                       </p>
                     </>
                   ) : (
                     <>
-                      <p className="text-foreground font-medium">还没有项目</p>
-                      <p className="mt-1 text-sm">先创建一个公司 / SRC 项目，再往项目里加种子和监控计划。</p>
+                      <p className="text-foreground font-medium">还没有资产组</p>
+                      <p className="mt-1 text-sm">先创建一个公司 / SRC 资产组，再往资产组里加种子和监控计划。</p>
                     </>
                   )}
                 </div>
                 {filtering ? (
                   <Button size="small" onClick={() => setGroupFilter({ kind: 'all' })}>
-                    查看全部项目
+                    查看全部资产组
                   </Button>
                 ) : (
                   <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
                     <FolderPlus className="mr-2 h-4 w-4" />
-                    新建项目
+                    新建资产组
                   </Button>
                 )}
               </div>

@@ -158,12 +158,12 @@ export default function CreateTaskFromAssetsDialog({
         </div>
 
         <div className="space-y-1">
-          <label className="text-sm font-medium">归属项目</label>
+          <label className="text-sm font-medium">归属资产组</label>
           <Select
             className="w-full"
             value={pid || undefined}
             onChange={(v) => setPid(v)}
-            placeholder="选择项目（任务必须归属一个项目）"
+            placeholder="选择资产组（任务必须归属一个资产组）"
             options={(projects.data?.data || []).map((p: any) => ({
               value: String(p.id),
               label: `${p.name}（${p.code || p.id}）`,

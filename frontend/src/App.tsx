@@ -13,6 +13,7 @@ import { authApi } from '@/api/auth'
 import MainLayout from '@/layouts/MainLayout'
 import AuthLayout from '@/layouts/AuthLayout'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import NotFoundPage from '@/pages/NotFoundPage'
 
 // 路由级分包：每个页面独立 chunk，首屏只加载登录/布局与当前路由。
 const LoginPage = lazy(() => import('@/pages/auth/LoginPage'))
@@ -234,6 +235,8 @@ function App() {
 
               {/* 哨兵总览并入统一首页「代码审计」视角；/sentinel/* 子路由不受影响 */}
               <Route path="/sentinel" element={<Navigate to="/?view=sentinel" replace />} />
+              {/* 兜底：未知地址给出说明与回总览的出口（此前是一片空白） */}
+              <Route path="*" element={<NotFoundPage />} />
             </Route>
         </Routes>
         </BootstrapGate>
