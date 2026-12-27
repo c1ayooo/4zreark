@@ -1558,6 +1558,25 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 	return ctx, cancel, cleanup, nil
 }
 
+// ingestAssetRecords 说明扫描执行器往资产域（assetRecords → assets.Ingest）里带什么、不带什么。
+//
+// 带的只有资产本身：子域（DNS 证据）、HTTP 站点（状态 / 标题 / 证书 / Cookie / 框架）。
+// 下面三类刻意不带，各自有专门的去处：
+//   - 开放端口与非 HTTP 服务：只落任务结果。资产域的入口来自 HTTP 资产与服务识别
+//     （UpsertEndpointService）；需要把历史端口的存量补进资产域走「结果回灌」
+//     （POST /api/governance/replay-results）。
+//   - 爬虫 / 目录扫描的 URL：进 site_routes（SaveRoutes），不逐条写 raw_records。
+//   - 指纹与图标：由探活复核（VerifyService.ApplyToSite / IconService.Save）写
+//     fingerprint_hits、sites.tech 与 asset_icons。
+//
+// 这里曾有四个从未赋值的布尔开关（ingestPorts / ingestURLs / ingestFingerprints / ingestIcons），
+// 读起来像可以打开，实际从基座起就是关的。不能直接打开：ImportRecords 按「站点记录」
+// 合并——非 HTTP 端口会先于 HTTP 资产建出协议为 tcp 的站点，之后 HTTP 资产到了也不改
+//（合并规则只在 https 时覆盖协议），HTTP 站点地址会停在 host:port；爬虫的每条 https
+// 深链接都会把站点地址与状态码覆盖成最后一条 URL 的值；tcp 站点还会进探活复核被标成失联。
+// 要让端口 / URL 实时进资产域，得先给这两类记录单独的入库路径。模型层的
+// TaskConfig.WantsPorts / WantsURLs / WantsFingerprints 因此只对结果回灌生效。
+
 // streamRun 是一次流式流水线执行的全部共享状态（P1-1 拆分）：原
 // executeStreamingPipeline 的 700+ 行里，这些变量被 5 个 flush 闭包、结果
 // switch 与两个 ticker 协程共同捕获，函数无法拆分。收拢后各阶段是普通方法。
@@ -1572,11 +1591,6 @@ type streamRun struct {
 
 	scanPipe  *pipeline.StreamingPipeline
 	taskScope *scope.Scope
-
-	ingestPorts        bool
-	ingestURLs         bool
-	ingestFingerprints bool
-	ingestIcons        bool
 
 	cdnInfo       map[string]string
 	crawledRoutes []CrawledEndpoint
@@ -1740,9 +1754,9 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				// 改了会让同一 URL 被多引擎发现时裂成多行证据。
 				rec.Evidence["discovered_by"] = r.Source
 			}
-			if !s.ingestFingerprints {
-				rec.Tech = nil
-			}
+			// 技术栈不从这条记录进资产域：规则命中由探活复核（VerifyService.ApplyToSite）
+			// 写 fingerprint_hits 与 sites.tech，这里再带一份就是重复写。见 ingestAssetRecords。
+			rec.Tech = nil
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		// 更新进度追踪器
@@ -1777,14 +1791,7 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				},
 				CreatedAt: time.Now(),
 			}
-			// 端口结果同时并入资产域：站点仍是 host 粒度，端口写 site_endpoints。
-			if s.ingestPorts {
-				if port, perr := strconv.Atoi(strings.TrimSpace(r.Port)); perr == nil {
-					if rec, ok := rawRecordFromPort(r.Host, port, r.Service, r.IP); ok && s.taskScope.AllowsHost(rec.Host) {
-						s.assetRecords = append(s.assetRecords, rec)
-					}
-				}
-			}
+			// 开放端口只落任务结果，不进资产域（见 ingestAssetRecords）。
 		}
 
 	case pipeline.AssetHttp:
@@ -1796,18 +1803,10 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			rec.CookieNames = r.CookieNames
 			rec.JSFrameworks = r.JSFrameworks
 			rec.APIHosts = r.APIHosts
-			if s.ingestFingerprints {
-				rec.Tech = r.Technologies
-				rec.Fingerprints = r.Fingerprints
-			} else {
-				rec.Tech = nil
-			}
-			if s.ingestIcons {
-				rec.IconSHA256 = r.IconSHA256
-				rec.IconMMH3 = r.IconMMH3
-				rec.IconContentType = r.IconContentType
-				rec.IconData = r.IconData
-			}
+			// 指纹与图标不随 HTTP 资产进资产域：探活复核（VerifyService）按规则命中写
+			// fingerprint_hits / sites.tech，按图标哈希写 asset_icons，这里再带一份就是重复写。
+			// 见 ingestAssetRecords。
+			rec.Tech = nil
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		scanResult = &models.ScanResult{
@@ -1898,12 +1897,8 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 		s.crawledRoutes = append(s.crawledRoutes, CrawledEndpoint{
 			URL: r.Output, Method: r.Method, StatusCode: r.StatusCode,
 		})
-		// 爬虫/目录扫描发现的 URL 也进资产：站点仍按 host 归并，路径作为原始记录。
-		if s.ingestURLs {
-			if rec, ok := rawRecordFromCrawl(r); ok && s.taskScope.AllowsHost(rec.Host) {
-				s.assetRecords = append(s.assetRecords, rec)
-			}
-		}
+		// 爬虫 / 目录扫描发现的 URL 只进 site_routes（上方 crawledRoutes → SaveRoutes），
+		// 不逐条写 raw_records（见 ingestAssetRecords）。
 		// 根据 Source 区分结果类型
 		var resultType models.ResultType
 		switch r.Source {
@@ -2398,43 +2393,6 @@ func rawRecordFromScan(rawURL, host, defaultProto string, status int, title, ip 
 		Tech:       tech,
 		Evidence:   evidence,
 	}, true
-}
-
-// rawRecordFromCrawl 在原始 URL 记录上补采集来源（方法/标签/内容类型/上级页面），
-// 并给出接口候选标记。接口判定不要求 /api 前缀，历史记录也能靠查询串/路径段命中。
-func rawRecordFromCrawl(r pipeline.UrlResult) (repo.RawRecord, bool) {
-	rec, ok := rawRecordFromScan(r.Output, "", "https", r.StatusCode, "", "", nil)
-	if !ok {
-		return repo.RawRecord{}, false
-	}
-	if rec.Evidence == nil {
-		rec.Evidence = map[string]any{}
-	}
-	// collector 记录发现这条 URL 的采集器（katana/dirscan/wih/...）：
-	// 资产探索的爬虫视图与 source= DSL 条件都靠它区分，采集侧不写就只能去任务结果里翻。
-	if src := strings.ToLower(strings.TrimSpace(r.Source)); src != "" {
-		rec.Evidence["collector"] = src
-	}
-	if method := strings.ToUpper(strings.TrimSpace(r.Method)); method != "" {
-		rec.Evidence["method"] = method
-	}
-	if r.ContentType != "" {
-		rec.Evidence["content_type"] = r.ContentType
-	}
-	if r.Tag != "" {
-		rec.Evidence["tag"] = r.Tag
-	}
-	if r.Attribute != "" {
-		rec.Evidence["attribute"] = r.Attribute
-	}
-	if r.Referrer != "" {
-		rec.Evidence["referrer"] = r.Referrer
-	}
-	if reason := scope.InterfaceReason(r.Output, r.Method, r.ContentType, r.Attribute); reason != "" {
-		rec.Evidence["is_interface"] = true
-		rec.Evidence["interface_reason"] = reason
-	}
-	return rec, true
 }
 
 // rawRecordFromPort 把开放端口转成资产原始记录。
