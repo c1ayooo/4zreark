@@ -1,18 +1,33 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Card, Drawer, Form, Input, Popconfirm, Select, Switch, Tag, Upload as AntUpload } from 'antd'
-import { Pencil, Plus, Sparkles, Star, Trash2, Upload } from 'lucide-react'
+import {
+  Button,
+  Card,
+  Drawer,
+  Form,
+  Input,
+  Popconfirm,
+  Select,
+  Skeleton,
+  Switch,
+  Tag,
+  Upload as AntUpload,
+} from 'antd'
+import { Pencil, Plus, Sparkles, Trash2, Upload } from 'lucide-react'
 import { chatApi, type SkillInput, type SkillItem } from '@/api/chat'
-import { sentinelApi } from '@/api/sentinel'
+import ErrorPanel from '@/components/common/ErrorPanel'
+import { asStringList, normalizeSignals, validateSignals } from './skillSignals'
 import { useToast } from '@/components/ui/use-toast'
 
 /**
- * 设置 → 审计技能。
+ * 审计技能库：技能库页（/sentinel/skills）与 AI 对话页「技能库」页内页签共用。
  *
- * 技能 = 一段检查清单 + 检索顺序，注入两处：
- *   - 对话：本轮选中的技能（会话级）
- *   - 判定：默认技能（分析任务页选择，或这里设默认）
- * 没有技能时模型照样能答，只是缺少固定的检查顺序。
+ * 技能 = 一段检查清单 + 检索顺序 + 一组信号，注入时只影响「看什么、按什么顺序看」，
+ * 不改变工具权限。按需调用、没有默认技能：
+ *   - 技能自带的信号是确定性选择器的唯一依据：词信号命中代码文本、路径信号命中变更文件路径，
+ *     至少命中两个信号才会自动注入；没有信号的技能只能手动指定；
+ *   - 对话按会话绑定 / 请求点名 / 消息信号命中注入，提交判定按代码内容做信号匹配，两条路都没有兜底。
+ * 编辑抽屉里的信号在提交前按后端口径整理（去空白 / 小写 / 去重）并校验上限，错误就地显示。
  */
 export function SkillLibraryPanel() {
   const { toast } = useToast()
@@ -25,17 +40,15 @@ export function SkillLibraryPanel() {
     queryKey: ['chat', 'skills', 'manage'],
     queryFn: chatApi.listSkillsManage,
   })
-  const catalogQuery = useQuery({
-    queryKey: ['chat', 'skills'],
-    queryFn: () => sentinelApi.skills(),
-    staleTime: 30_000,
+
+  // 技能卡上的调用次数：取自调用记录（skill_usage）的按技能汇总。只要汇总，明细不分页，page_size 取 1。
+  const usageQuery = useQuery({
+    queryKey: ['chat', 'skills', 'usage', 'summary'],
+    queryFn: () => chatApi.skillUsage({ page: 1, page_size: 1 }),
   })
 
-  const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['chat', 'skills'] })
-    qc.invalidateQueries({ queryKey: ['chat', 'skills', 'manage'] })
-    qc.invalidateQueries({ queryKey: ['sentinel', 'skills'] })
-  }
+  // 一次失效覆盖技能目录、管理视图与调用记录：三者的 queryKey 都以 ['chat','skills'] 开头
+  const invalidate = () => qc.invalidateQueries({ queryKey: ['chat', 'skills'] })
 
   const save = useMutation({
     mutationFn: (body: SkillInput) => chatApi.saveSkill(body),
@@ -71,15 +84,6 @@ export function SkillLibraryPanel() {
     onError: (e: Error) => toast({ title: '导入失败', description: e.message, variant: 'destructive' }),
   })
 
-  const setDefault = useMutation({
-    mutationFn: (id: string) => sentinelApi.setDefaultSkill(id),
-    onSuccess: () => {
-      toast({ title: '已设为判定默认技能' })
-      invalidate()
-    },
-    onError: (e: Error) => toast({ title: '设置失败', description: e.message, variant: 'destructive' }),
-  })
-
   useEffect(() => {
     if (!open) return
     if (editing) {
@@ -93,15 +97,23 @@ export function SkillLibraryPanel() {
         vuln_classes: editing.vuln_classes,
         enabled: editing.enabled,
         sort: editing.sort,
+        signals: asStringList(editing.signals),
+        path_signals: asStringList(editing.path_signals),
       })
     } else {
       form.resetFields()
-      form.setFieldsValue({ version: 'v1.0', enabled: true, checks: 0, sort: 99 })
+      form.setFieldsValue({
+        version: 'v1.0',
+        enabled: true,
+        checks: 0,
+        sort: 99,
+        signals: [],
+        path_signals: [],
+      })
     }
   }, [open, editing, form])
 
   const items = listQuery.data ?? []
-  const defaultId = catalogQuery.data?.default_id ?? ''
 
   const openCreate = () => {
     setEditing(null)
@@ -110,6 +122,20 @@ export function SkillLibraryPanel() {
   const openEdit = (s: SkillItem) => {
     setEditing(s)
     setOpen(true)
+  }
+
+  const summary = usageQuery.data?.summary
+  const callsBySkill = new Map((summary?.by_skill ?? []).map((b) => [b.skill_id, b.calls]))
+  // by_skill 只列调用最多的前 10 个技能：榜外的技能在这里查不到，不能当成 0 次。
+  // 只有「各技能调用数之和 ≥ 总调用数」时榜单才完整，这时查不到才真的是 0。
+  const rankedAll =
+    !!summary && summary.by_skill.reduce((n, b) => n + b.calls, 0) >= summary.total
+  const callsText = (id: string) => {
+    if (usageQuery.isLoading) return '…'
+    if (usageQuery.isError || !summary) return '—'
+    const calls = callsBySkill.get(id)
+    if (calls !== undefined) return String(calls)
+    return rankedAll ? '0' : '—'
   }
 
   return (
@@ -122,8 +148,8 @@ export function SkillLibraryPanel() {
               <Tag className="border-border bg-muted text-[10px]">{items.length} 个</Tag>
             </span>
             <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-              技能是注入给模型的检查清单与顺序，不改变工具权限。对话里按会话选，判定用「默认技能」。
-              内置技能可以改检查项，但不能删除（可停用）。
+              技能是注入给模型的检查清单与顺序，不改变工具权限；按内容信号自动匹配或手动指定，没有默认技能。
+              内置技能可改不可删（可停用）。
             </span>
           </div>
         }
@@ -147,14 +173,23 @@ export function SkillLibraryPanel() {
           </div>
         }
       >
-        {listQuery.isLoading ? (
-          <p className="text-[12px] text-muted-foreground">加载中…</p>
+        {usageQuery.isError && (
+          <div className="mb-3">
+            <ErrorPanel error={usageQuery.error} onRetry={() => usageQuery.refetch()} title="调用次数加载失败" />
+          </div>
+        )}
+
+        {listQuery.isError ? (
+          <ErrorPanel error={listQuery.error} onRetry={() => listQuery.refetch()} title="技能库加载失败" />
+        ) : listQuery.isLoading ? (
+          <Skeleton active paragraph={{ rows: 6 }} title={false} />
         ) : items.length === 0 ? (
-          <p className="text-[12px] text-muted-foreground">还没有技能，点右上角新建。</p>
+          <p className="text-[12px] text-muted-foreground">还没有技能，点右上角新建或导入。</p>
         ) : (
           <div className="divide-y divide-border">
             {items.map((s) => {
-              const isDefault = s.id === defaultId
+              // 没有任何信号的技能永远不会被自动选中，只能靠点名或会话绑定注入
+              const noSignal = asStringList(s.signals).length === 0 && asStringList(s.path_signals).length === 0
               return (
                 <div key={s.id} className="flex flex-wrap items-center gap-2 py-2.5">
                   <div className="min-w-0 flex-1">
@@ -164,9 +199,12 @@ export function SkillLibraryPanel() {
                       {s.builtin && (
                         <Tag className="m-0 border-border bg-muted text-[9.5px] text-muted-foreground">内置</Tag>
                       )}
-                      {isDefault && (
-                        <Tag className="m-0 inline-flex items-center gap-0.5 border-transparent bg-emerald-600 text-[9.5px] text-white">
-                          <Star size={9} /> 判定默认
+                      {noSignal && (
+                        <Tag
+                          className="m-0 border-border bg-muted text-[9.5px] text-muted-foreground"
+                          title="没有声明信号，不会被自动选中"
+                        >
+                          仅手动指定
                         </Tag>
                       )}
                       {!s.enabled && (
@@ -178,6 +216,12 @@ export function SkillLibraryPanel() {
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1">
                       <span className="text-[10px] text-muted-foreground">{s.checks} 项检查</span>
+                      <span
+                        className="text-[11px] text-muted-foreground"
+                        title="取自调用记录：对话与提交判定每次注入该技能，各记一条"
+                      >
+                        调用 {callsText(s.id)} 次
+                      </span>
                       {s.vuln_classes?.slice(0, 4).map((v) => (
                         <Tag key={v} className="m-0 border-border bg-background font-mono text-[9px]">
                           {v}
@@ -187,12 +231,13 @@ export function SkillLibraryPanel() {
                   </div>
 
                   <div className="flex items-center gap-1">
-                    {!isDefault && s.enabled && (
-                      <Button size="small" type="text" onClick={() => setDefault.mutate(s.id)}>
-                        设为默认
-                      </Button>
-                    )}
-                    <Button size="small" type="text" icon={<Pencil size={12} />} onClick={() => openEdit(s)} />
+                    <Button
+                      size="small"
+                      type="text"
+                      aria-label={`编辑 ${s.name}`}
+                      icon={<Pencil size={12} />}
+                      onClick={() => openEdit(s)}
+                    />
                     <Popconfirm
                       title="删除这个技能？"
                       disabled={s.builtin}
@@ -204,6 +249,7 @@ export function SkillLibraryPanel() {
                         size="small"
                         type="text"
                         danger
+                        aria-label={`删除 ${s.name}`}
                         disabled={s.builtin}
                         icon={<Trash2 size={12} />}
                       />
@@ -230,7 +276,13 @@ export function SkillLibraryPanel() {
           </Button>
         }
       >
-        <Form form={form} layout="vertical" onFinish={(v) => save.mutate(v)}>
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={(v) =>
+            save.mutate({ ...v, signals: normalizeSignals(v.signals), path_signals: normalizeSignals(v.path_signals) })
+          }
+        >
           <Form.Item name="id" hidden>
             <Input />
           </Form.Item>
@@ -248,6 +300,31 @@ export function SkillLibraryPanel() {
           </div>
           <Form.Item name="desc" label="一句话描述">
             <Input placeholder="readObject / XMLDecoder / gadget 链检索顺序" />
+          </Form.Item>
+          <Form.Item
+            name="signals"
+            label="词信号（命中提交内容与代码文本）"
+            rules={[{ validator: (_rule, value) => signalValidator(value, '词信号') }]}
+          >
+            <Select
+              mode="tags"
+              tokenSeparators={[',', '，']}
+              notFoundContent={null}
+              placeholder="如 readObject、反序列化、unserialize"
+            />
+          </Form.Item>
+          <Form.Item
+            name="path_signals"
+            label="路径信号（命中变更文件路径）"
+            rules={[{ validator: (_rule, value) => signalValidator(value, '路径信号') }]}
+            extra="至少命中两个信号才会自动选中；没有信号的技能只能手动指定"
+          >
+            <Select
+              mode="tags"
+              tokenSeparators={[',', '，']}
+              notFoundContent={null}
+              placeholder="如 *.java、pom.xml、/controller/"
+            />
           </Form.Item>
           <Form.Item
             name="prompt"
@@ -283,4 +360,10 @@ export function SkillLibraryPanel() {
       </Drawer>
     </div>
   )
+}
+
+/** 表单校验：按后端同口径整理后查上限。抽屉里空格、大小写的差异在提交时统一，不在这里报错。 */
+function signalValidator(value: unknown, label: string): Promise<void> {
+  const err = validateSignals(normalizeSignals(value), label)
+  return err ? Promise.reject(new Error(err)) : Promise.resolve()
 }

@@ -1,17 +1,18 @@
 /**
  * 代码审计 · 仓库（合并原「分析任务」页，2026-12-25）
  *
- * 监控仓库的采集管理 + 全局运行指标 + 判定默认技能选择：
+ * 监控仓库的采集管理 + 全局运行指标：
  *   - 每条仓库按 interval_minutes 进调度，worker 执行 git fetch + rev-list + git show，
  *     落库待判定的提交；
- *   - 指标行来自 /api/sentinel/overview（原分析任务页吸收）；
- *   - 审计技能：判定时注入的检查顺序（对话页可单独选，共用同一份技能库）。
+ *   - 指标行来自 /api/sentinel/overview（原分析任务页吸收）。
+ * 判定注入哪些审计技能由提交内容按信号匹配决定，不在这里选（没有默认技能）；
+ * 技能与信号的维护在 /sentinel/skills。
  */
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Card, Form, Input, InputNumber, Modal, Select, Switch, Table } from 'antd'
+import { Button, Card, Form, Input, InputNumber, Modal, Switch, Table } from 'antd'
 import type { TableProps } from 'antd'
-import { PlayCircle, Plus, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react'
+import { PlayCircle, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { sentinelApi, SentinelRepo, SentinelRepoPayload } from '@/api/sentinel'
 import { formatDate } from '@/lib/utils'
 import { getErrorMessage } from '@/lib/errors'
@@ -45,21 +46,6 @@ export default function SentinelReposPage() {
     refetchInterval: 30000,
   })
   const overview = overviewQuery.data
-
-  // 审计技能：判定链路注入哪套检查项（原分析任务页吸收；对话页可单独选）
-  const skillsQuery = useQuery({
-    queryKey: ['sentinel', 'skills'],
-    queryFn: () => sentinelApi.skills(),
-    staleTime: 5 * 60_000,
-  })
-  const setDefaultSkill = useMutation({
-    mutationFn: (skillId: string) => sentinelApi.setDefaultSkill(skillId),
-    onSuccess: (_d, skillId) => {
-      toast({ title: skillId ? '已切换判定技能' : '已关闭技能注入' })
-      queryClient.invalidateQueries({ queryKey: ['sentinel', 'skills'] })
-    },
-    onError: (err) => toast({ title: getErrorMessage(err), variant: 'destructive' }),
-  })
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['sentinel-repos'] })
@@ -224,29 +210,6 @@ export default function SentinelReposPage() {
           }}
         />
       ) : null}
-
-      {/* 审计技能：判定时把该技能的检查顺序注入系统提示 */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
-        <Sparkles size={13} className="text-accent-foreground" />
-        <span className="text-[12px] font-medium text-foreground">审计技能</span>
-        <Select
-          size="small"
-          className="w-[240px]"
-          value={skillsQuery.data?.default_id ?? ''}
-          loading={skillsQuery.isLoading}
-          onChange={(v) => setDefaultSkill.mutate(v)}
-          options={[
-            { value: '', label: '不注入技能' },
-            ...(skillsQuery.data?.items ?? []).map((s) => ({
-              value: s.id,
-              label: `${s.name} ${s.version}`,
-            })),
-          ]}
-        />
-        <span className="text-[10.5px] text-muted-foreground">
-          判定时把该技能的检查顺序注入系统提示；对话页可单独选，两者共用同一份技能库
-        </span>
-      </div>
 
       {/* 运行指标（原分析任务页吸收） */}
       <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">

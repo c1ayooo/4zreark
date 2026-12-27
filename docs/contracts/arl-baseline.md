@@ -130,7 +130,7 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 | **P2 资产域** | 集团层（`project_groups` ＋ `projects.group_id`）；维度页签补齐（服务/证书/文件泄露/C段/指纹统计/WIH）＋ `site_endpoints` 加 `service`/`product`/`version`（现表无这三列，`docs/sql/migration_site_endpoints_reconcile.sql:26-37`）；四档范围检索；画像抽屉；站点时间线笔记；站点截图（默认关，rod 实现）；多工作表 XLSX 导出 | 资产页签集合与 ARL 12 维一一对应【核注 2026-12-27：现落地 11 档——「风险」「Nuclei」推迟（数据出口与独立/合并形态待设计稿），规格外保留「记录」档（接口/爬虫视图的承载粒度），端点暂不带「(URL)」后缀；每档计数徽标推迟（需新增一次聚合取回的计数端点），徽标落地前页签不带计数、不显示 0——这四项是本出口标准的在途偏离，收敛于本阶段出口复核；偏离明细登记在 UI-DESIGN §6.10】 |
 | **P3 测绘与武器库** | 企业测绘向导（企业名 → 候选 → 自动建组）；GitHub 泄露研判工作台（状态流转 / 噪音仓库屏蔽 / 代码阅读器 / 导出）；自建 nuclei 模板工作台（受限协议拦截 ＋ 在线单目标调试 ＋ 元数据守卫）；弱口令扫描器补实（SSH/MySQL/Redis 原生实现，默认关）；12-16 报告 §3.3 仍开着的流水线判定点（catch-all 去噪接线、418/421 空体准入、错误态统一响应早退、基础设施指纹特赦、fileLeak 动态备份字典、泛解析父域探测、上游 DNS 熔断、证书 SAN 回灌、WIH chunk 瀑布） | 企业名进、资产组出，全程一个入口 |
 | **P4 系统域** | 设置五域重组 ＋ 脏状态 ＋ 斜杠检索；代理节点池与三域策略 ＋ 探活（本仓模块→三域归组映射待 P4 设计稿定义——§2 核注只登记六个出站模块名，scan/osint/intel 是 ARL 侧的域；【推导：初步倾向 recon / fingerprint_sync / nuclei / tool_download → scan，intel / notify → intel，osint 在本仓无对应、并入 scan 或 intel，最终以设计稿为准】）；River 队列并发热调（Queues Remove+Add 换容量）；系统更新前置检与互斥（在途 409）；备份恢复界面（包装 `cmd/backup`） | 设置页可检索、改了没保存有提示 |
-| **P5 Agent 面** | MCP 聚合工具 5 个（`get_attack_surface_summary` / `get_enterprise_profile` / `search_assets` 多维增强 / `list_asset_groups` / `list_policies`，命名对齐 ARL `mcp-server/server.py` 同名工具）；`create_task` 同目标 10 分钟幂等；SKILL.md 导出（工具分层 ＋ 黄金法则：先鸟瞰、定向搜、画像限 3–8 个高价值目标）；MCP 中心只读试跑台 | 外部 agent 按 SKILL 一次走通「鸟瞰 → 定向搜 → 画像」 |
+| **P5 Agent 面** | MCP 聚合工具 5 个（`get_attack_surface_summary` / `get_enterprise_profile` / `search_assets` 多维增强 / `list_asset_groups` / `list_policies`，命名对齐 ARL `mcp-server/server.py` 同名工具）；`create_task` 同目标 10 分钟幂等；SKILL.md 导出（工具分层 ＋ 黄金法则：先鸟瞰、定向搜、画像限 3–8 个高价值目标）；MCP 中心只读试跑台；代码审计技能按需路由（✅ 2026-12-27 定案，不变量见 §8） | 外部 agent 按 SKILL 一次走通「鸟瞰 → 定向搜 → 画像」 |
 
 ---
 
@@ -156,6 +156,7 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 - 集团层只做归集与汇总：所有查询仍带 `project_id`；跨项目聚合走显式 `group_id` 参数且受权限码约束。
 - 术语变更不动表名/路由/代码标识符；旧地址一律重定向。
 - 新表一律 `bigserial`；幂等 SQL 进 `docs/sql/`；既有表只加列。
+- **代码审计技能按需调用，无默认技能**（✅ 2026-12-27 定案）：技能只影响「看什么、按什么顺序看」，不改工具权限与判定枚举；技能由信号匹配或显式指定才会注入，无信号则不注入；任何路径都不得回退到某个默认技能。
 - 已登记待收敛问题：
 
 | 问题 | 收敛阶段 |

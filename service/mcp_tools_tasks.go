@@ -79,9 +79,12 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 		},
 		{
 			Tool: mcpTool{
-				Name:        "create_task",
-				Title:       "创建扫描任务",
-				Description: "创建扫描任务（pending 状态并入队，需再调用 start_task 才会执行）。写操作。targets 非空；type 建议使用 full / asset_discovery / port_scan / subdomain / fingerprint / vuln_scan / dir_scan / crawler / takeover。推荐链路：create_task → start_task → wait_task（超时就再调）→ get_task_results。",
+				Name:  "create_task",
+				Title: "创建扫描任务",
+				Description: "创建扫描任务（pending 状态并入队，需再调用 start_task 才会执行）。写操作。targets 非空；type 建议使用 full / asset_discovery / port_scan / subdomain / fingerprint / vuln_scan / dir_scan / crawler / takeover。" +
+					"幂等：10 分钟内同项目、同类型、同目标集合（忽略大小写、空白与顺序）的重复调用不新建、不入队，直接返回既有任务并带 duplicate=true——请求超时后原样重发即可；name / config / target_type 不参与判重。" +
+					"确需对同目标再建一个任务（换配置、重扫）传 force=true。" +
+					"推荐链路：create_task → start_task → wait_task（超时就再调）→ get_task_results。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id":  projectIDProp,
 					"name":        map[string]any{"type": "string"},
@@ -91,6 +94,10 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 					"target_type": map[string]any{"type": "string", "enum": []string{"ip", "domain", "url", "cidr"}},
 					"config":      map[string]any{"type": "object", "description": "TaskConfig，如 {scan_types, port_scan_mode, severity_filter}"},
 					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"force": map[string]any{
+						"type": "boolean", "default": false,
+						"description": "跳过幂等查重、强制新建任务；仅用于明确要再扫一遍（同目标换 config、重扫）的场景",
+					},
 				}, "name", "type", "targets", "target_type"),
 				Annotations: writeAnnotations(false),
 			},
@@ -412,6 +419,7 @@ func (s *MCPService) createTask(ctx context.Context, key *repo.APIKey, raw json.
 		TargetType  string            `json:"target_type"`
 		Config      models.TaskConfig `json:"config"`
 		Tags        []string          `json:"tags"`
+		Force       bool              `json:"force"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return toolError(err.Error())
@@ -433,25 +441,49 @@ func (s *MCPService) createTask(ctx context.Context, key *repo.APIKey, raw json.
 		return toolError("target_type 必填")
 	}
 	// 绑定项目的 key 与直接扫描走同一套目标归属校验，避免通过任务绕过。
+	// 校验全部排在幂等之前：不合法的请求不管是不是重复都必须被拒。
 	if err := s.ensureScanTargetsAllowed(ctx, key, args.Targets); err != nil {
 		return toolError("任务目标校验失败: " + err.Error())
 	}
 
-	task := &models.Task{
-		ProjectID: projectID, Name: args.Name, Description: args.Description,
-		Type: args.Type, Targets: args.Targets, TargetType: args.TargetType,
-		Config: args.Config,
-		Tags:   args.Tags,
-	}
-	task.ResultStats = models.TaskResultStats{TotalTargets: len(args.Targets)}
-	if err := s.tasks.CreateTask(task); err != nil {
+	// 幂等：同一 (项目, 类型, 目标集合) 10 分钟内只建一次，重复调用直接拿回既有任务；
+	// force=true 跳过查重。细节见 mcp_task_idempotency.go。
+	res, err := s.createTaskIdempotent(ctx, taskCreateIdemKey(projectID, args.Type, args.Targets), args.Force, func() *models.Task {
+		task := &models.Task{
+			ProjectID: projectID, Name: args.Name, Description: args.Description,
+			Type: args.Type, Targets: args.Targets, TargetType: args.TargetType,
+			Config: args.Config,
+			Tags:   args.Tags,
+		}
+		task.ResultStats = models.TaskResultStats{TotalTargets: len(args.Targets)}
+		return task
+	})
+	if err != nil {
+		if errors.Is(err, errTaskCreateInFlight) {
+			return toolError(err.Error() + "，未重复创建；请稍后用相同参数再调用一次取回该任务")
+		}
 		return toolError("创建任务失败: " + err.Error())
 	}
-	return toolOK(map[string]any{
-		"id": task.ID.Hex(), "project_id": projectID, "status": task.Status,
-		"type": task.Type, "targets": len(args.Targets),
-		"note": "任务已入队但尚未启动，调用 start_task 后才会执行",
-	})
+
+	// id 是历史字段名，保留兼容；task_id 与其它任务工具的字段名对齐。
+	// 状态、归属、类型与目标数都取自落库后的任务行，不按入参写死：type=collection 走分阶段
+	// 计划时父任务落库即 running，回它 pending ＋「调 start_task」会让 agent 对已在跑的计划
+	// 再调一次。既有任务回查失败（res.task 为 nil）时 status 给 null（未知），提示用 get_task 查看。
+	task := res.task
+	out := map[string]any{
+		"task_id": res.taskID, "id": res.taskID, "duplicate": res.duplicate,
+		"project_id": projectID, "status": taskCreateStatus(task),
+		"type": args.Type, "targets": len(args.Targets),
+	}
+	if task != nil {
+		out["project_id"], out["type"], out["targets"] = task.ProjectID, task.Type, len(task.Targets)
+	}
+	if res.duplicate {
+		out["note"] = taskDuplicateNote(task)
+	} else {
+		out["note"] = taskCreatedNote(task)
+	}
+	return toolOK(out)
 }
 
 func (s *MCPService) updateTask(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {

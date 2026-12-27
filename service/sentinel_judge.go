@@ -23,7 +23,8 @@ import (
 //   - 判定 prompt 与装箱输入；
 //   - 输出解析与 vuln_class 枚举校验（decode 回调，图内会拿错误重试）；
 //   - evidence/evidence_snippets 对 diff 的防幻觉校验与置信度打折；
-//   - 落库幂等（judgment 表 UNIQUE(commit_id, model)）与 finding 生成。
+//   - 落库幂等（judgment 表 UNIQUE(commit_id, model)）与 finding 生成；
+//   - 按本次提交选技能并随判定记录落库（选择规则在 service/sentinel_judge_skills.go）。
 
 // SentinelVulnClasses 是判定输出的漏洞类型枚举。
 //
@@ -163,7 +164,12 @@ func (j *SentinelJudge) currentEvaluator(ctx context.Context) (*SentinelEvaluato
 // Judge 判定一条提交并落库；已判定过时直接返回已有记录（永不重判）。
 // 每次判定建一个 run_type=judge 的批次并写 judge_start/done/skipped/failed 事件，
 // 前端批次视图据此回放判定过程；命中安全修复时旁路发一条 IM 通知。
-func (j *SentinelJudge) Judge(ctx context.Context, commitID int64) (judgment *repo.CommitJudgment, err error) {
+//
+// skillIDs 是显式指定的审计技能 id（MCP judge_commit 的 skill_ids）：非空时以它为准、跳过自动匹配；
+// 不传则按本次提交的变更文件做信号匹配。两种情况没有技能入选都不注入任何技能，按通用判定
+// 进行——没有默认技能。实际注入的技能连同「为什么选它」记进判定记录的 skills_used，
+// 每个注入的技能各落一行 skill_usage（source=judge）。
+func (j *SentinelJudge) Judge(ctx context.Context, commitID int64, skillIDs ...string) (judgment *repo.CommitJudgment, err error) {
 	commit, err := j.store.GetCommit(ctx, commitID)
 	if err != nil {
 		return nil, err
@@ -257,11 +263,51 @@ func (j *SentinelJudge) Judge(ctx context.Context, commitID int64) (judgment *re
 	}
 	emit("info", "judge_model", "判定模型: "+eval.ModelName(), nil)
 
-	outcome, err := eval.Evaluate(ctx, commit)
+	// 技能在跳过预判之后选：bot / 空提交 / 非代码 / 纯空白格式的提交不进模型，也用不到技能，
+	// 不该为它们选技能，更不该给它们记技能调用。
+	files := ParseDiff(commit.Diff)
+	if skip, reason := ShouldSkip(commit, files); skip {
+		if err := j.store.MarkCommitStatus(ctx, commit.ID, "skipped", reason); err != nil {
+			return nil, err
+		}
+		emit("info", "judge_skipped", fmt.Sprintf("跳过判定: %s", reason), nil)
+		finishRun("completed", 0, "")
+		return nil, nil
+	}
+
+	// 技能按次选、按次传给评测器，不挂在评测器上：评测器在多次判定之间共享。
+	// 没有技能入选就是空切片，系统提示与没有这个功能时逐字相同——没有默认技能。
+	skills := SelectJudgeSkills(ctx, files, skillIDs)
+	requested := normalizeSkillIDs(skillIDs)
+	used := JudgeSkillRecords(skills)
+	if len(used) > 0 {
+		emit("info", "judge_skills", "注入审计技能: "+judgeSkillSummary(used),
+			map[string]interface{}{"skills": used})
+	}
+	if missing := unresolvedSkillIDs(requested, used); len(missing) > 0 {
+		// 显式指定的 id 在判定时已不存在或被停用（入队时校验过，中间被删/被停）：选择器按约定
+		// 忽略它们，这里把「哪些没生效」写在事件里，不让它静默变成少一个技能甚至通用判定。
+		msg := "显式指定的技能不存在或已停用，已忽略: " + strings.Join(missing, ", ")
+		if len(used) == 0 {
+			msg += "（本次按通用判定）"
+		}
+		emit("warn", "judge_skills", msg, map[string]interface{}{"requested": requested, "missing": missing})
+	}
+
+	// 技能调用记录：模型调用之前落「运行中」，调用结束回填 token / 耗时 / 状态。
+	usage := startJudgeSkillUsage(ctx, skills, skillUsageSourceJudge, eval.ModelName())
+	outcome, err := eval.Evaluate(ctx, commit, skills...)
 	if err != nil {
+		finishJudgeSkillUsage(usage, "error", 0, 0, err.Error(), eval.ModelName())
 		return nil, err
 	}
+	tokensIn, tokensOut := 0, 0
+	if outcome.Run != nil {
+		tokensIn, tokensOut = outcome.Run.PromptTokens, outcome.Run.CompletionTokens
+	}
+	finishJudgeSkillUsage(usage, "finished", tokensIn, tokensOut, "", eval.ModelName())
 	if outcome.Skipped {
+		// Evaluate 内部仍会做一次跳过判断；与上面的预判是同一份输入，正常到不了这里，留作兜底。
 		if err := j.store.MarkCommitStatus(ctx, commit.ID, "skipped", outcome.SkipReason); err != nil {
 			return nil, err
 		}
@@ -297,6 +343,8 @@ func (j *SentinelJudge) Judge(ctx context.Context, commitID int64) (judgment *re
 		Partial:          partial,
 		PromptTokens:     out.PromptTokens,
 		CompletionTokens: out.CompletionTokens,
+		// 本次注入的技能快照（没有技能是 []）：历史回看显示当时的技能，不随技能库漂移。
+		SkillsUsed: used,
 	}
 
 	id, inserted, err := j.store.InsertJudgment(ctx, judgment)
@@ -373,6 +421,8 @@ func (j *SentinelJudge) Judge(ctx context.Context, commitID int64) (judgment *re
 		"prompt_tokens":     out.PromptTokens,
 		"completion_tokens": out.CompletionTokens,
 		"finding_id":        createdFindingID,
+		// 本次注入的技能快照，与判定记录的 skills_used 同一份；没有技能是 []。
+		"skills_used": used,
 	})
 	finishRun("completed", 1, "")
 

@@ -202,7 +202,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_list_skills",
 				Title:       "审计技能目录",
-				Description: "列出内置/自定义审计方法论清单（反序列化、越权、供应链等），按 sentinel_get_skill 取完整 prompt。仅「全部项目」的 key 可用。",
+				Description: "列出内置/自定义审计方法论清单（反序列化、越权、供应链等），每项带 signals（词信号，命中代码文本）与 path_signals（路径信号，命中文件路径）。没有默认技能：按代码内容命中信号才适用（每条 10 分、≥20 分入选；词信号与同名的扩展名路径信号是同一个事实，只算一条），或直接点名。按 sentinel_get_skill 取完整 prompt。仅「全部项目」的 key 可用。",
 				InputSchema: inputSchema(nil),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -363,7 +363,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_wait_poc_verify",
 				Title: "等待 POC 靶场验证结论",
 				Description: "轮询发现下 title=poc-verify 的验证产物并返回结构化结论" +
-					"（verdict=vulnerable/not_vulnerable/error、镜像与环境、执行日志位置）。只读操作。",
+					"（verdict=vulnerable/not_vulnerable/error、镜像与环境、执行日志位置）。只读操作。仅「全部项目」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id":       map[string]any{"type": "integer", "minimum": 1},
 					"timeout_seconds":  map[string]any{"type": "integer", "description": "最长等待秒数（默认 240）"},
@@ -378,11 +378,20 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 		},
 		{
 			Tool: mcpTool{
-				Name:        "sentinel_judge_commit",
-				Title:       "调用平台模型判定",
-				Description: "把提交排入平台内部 LLM 判定队列（消耗平台模型额度，需要 llm:invoke 权限）。入队后用 sentinel_wait_judge 等结果。写操作。仅「全部项目」的 key 可用。",
+				Name:  "sentinel_judge_commit",
+				Title: "调用平台模型判定",
+				Description: "把提交排入平台内部 LLM 判定队列（消耗平台模型额度，需要 llm:invoke 权限）。入队后用 sentinel_wait_judge 等结果。写操作。仅「全部项目」的 key 可用。" +
+					"审计技能按需注入、没有默认技能：不传 skill_ids 则按变更文件的信号自动匹配，没有匹配就不使用技能（通用判定）；" +
+					"传了以显式指定为准——不再自动匹配，点名的技能无条件注入（最多 3 个，须为 sentinel_list_skills 里的可用 id，否则报错不入队）。" +
+					"本模型已判定过的提交不再入队（永不重判）：直接返回既有判定（enqueued=false、already_judged=true），skill_ids 不生效；同一提交已有判定作业在排队 / 执行时同样不入队（already_queued=true）。两种情况实际使用的技能都以判定记录的 skills_used 为准。",
 				InputSchema: inputSchema(map[string]any{
 					"commit_id": map[string]any{"type": "integer", "minimum": 1},
+					"skill_ids": map[string]any{
+						"type":        "array",
+						"maxItems":    judgeSkillMax,
+						"items":       map[string]any{"type": "string", "minLength": 1},
+						"description": "显式指定的审计技能 id（见 sentinel_list_skills）。不传则按变更文件的信号自动匹配，没有匹配就不使用技能。",
+					},
 				}, "commit_id"),
 				Annotations: writeAnnotations(false),
 			},
@@ -1386,12 +1395,20 @@ func (s *MCPService) sentinelJudgeCommit(ctx context.Context, key *repo.APIKey, 
 	}
 	var args struct {
 		CommitID int64 `json:"commit_id"`
+		// SkillIDs 显式指定的审计技能 id；不传或为空表示按变更文件的信号自动匹配（没有默认技能）。
+		SkillIDs []string `json:"skill_ids"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return toolError(err.Error())
 	}
 	if args.CommitID <= 0 {
 		return toolError("commit_id 必填")
+	}
+	// 显式指定的技能在入队前校验：入队后判定是异步的，点名了一个不存在的技能若被静默忽略，
+	// agent 要等完一轮才发现结论是按通用判定出的。所以这里直接报错不入队。
+	skillIDs, err := resolveExplicitSkillIDs(ctx, args.SkillIDs)
+	if err != nil {
+		return toolError(err.Error())
 	}
 	if err := sentinelLLMReady(ctx); err != nil {
 		return toolError(err.Error())
@@ -1407,11 +1424,75 @@ func (s *MCPService) sentinelJudgeCommit(ctx context.Context, key *repo.APIKey, 
 	if q == nil {
 		return toolError("提交哨兵未启用（sentinel.enabled=false）")
 	}
-	if err := q.EnqueueJudge(ctx, args.CommitID); err != nil {
+	// 「永不重判」预检：Judge 对本模型已判定过的提交直接返回既有记录、不会重跑
+	// （service/sentinel_judge.go），这时入队只是白走一趟队列。入队前按模型名查一次，
+	// 已判定就如实返回「未入队」与既有记录，不再写「本次判定将注入以上技能」。
+	// 模型名取不到或查询失败时不拦：Judge 自己有同样的幂等，照常入队最坏也只是空跑一趟。
+	if model := q.JudgeModelName(ctx); model != "" {
+		if existing, err := store.GetJudgmentByModel(ctx, args.CommitID, model); err == nil && existing != nil {
+			out := map[string]any{
+				"commit_id": args.CommitID, "enqueued": false, "already_queued": false, "already_judged": true,
+				"judgment": existing,
+				"next":     "无需等待：以上就是本模型的最终判定（永不重判）",
+			}
+			if len(skillIDs) > 0 {
+				out["skills_requested"] = skillIDs
+				out["skills_applied"] = false
+				out["note"] = "本模型已判定过该提交，本次未入队、skill_ids 不生效；实际使用的技能见 judgment.skills_used"
+			} else {
+				out["note"] = "本模型已判定过该提交，本次未入队；以上为既有判定记录"
+			}
+			return toolOK(out)
+		}
+	}
+	enqueued, err := q.EnqueueJudgeWithSkills(ctx, args.CommitID, skillIDs)
+	if err != nil {
 		return toolError("判定入队失败: " + err.Error())
 	}
-	return toolOK(map[string]any{"commit_id": args.CommitID, "enqueued": true,
-		"next": "用 sentinel_wait_judge(commit_id) 等判定结果（判定以模型名幂等，已判过会直接返回已有记录）"})
+	out := map[string]any{
+		"commit_id": args.CommitID, "enqueued": enqueued, "already_queued": !enqueued,
+		"next": "用 sentinel_wait_judge(commit_id) 等判定结果（判定以模型名幂等，已判过会直接返回已有记录）",
+	}
+	if len(skillIDs) > 0 {
+		out["skills_requested"] = skillIDs
+		if enqueued {
+			out["note"] = "本次判定将注入以上技能（显式指定，不做自动匹配）；实际注入的以判定记录的 skills_used 为准"
+		} else {
+			// 被去重吸收：在跑 / 在排的那条作业带的是它入队时的技能，本次指定的不会生效。
+			out["skills_applied"] = false
+			out["note"] = "该提交已有判定作业在排队或执行，本次 skill_ids 不会生效：那条作业按它入队时的技能判定" +
+				"（未指定则按变更文件自动匹配）。实际使用的技能见判定记录的 skills_used"
+		}
+	}
+	return toolOK(out)
+}
+
+// resolveExplicitSkillIDs 校验并整理 judge_commit 的 skill_ids：去空白、丢空项、去重，最多
+// judgeSkillMax 个，且每个都必须是当前可用的技能（停用的视为不存在）。返回中文错误供直接回给 agent。
+// 没有传时返回 nil，调用方据此走自动匹配。
+func resolveExplicitSkillIDs(ctx context.Context, raw []string) ([]string, error) {
+	ids := normalizeSkillIDs(raw)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > judgeSkillMax {
+		return nil, fmt.Errorf("skill_ids 最多指定 %d 个（当前 %d 个）", judgeSkillMax, len(ids))
+	}
+	// 技能来源默认只给可用项；这里再看一眼 Enabled，停用的技能无论从哪条路来都点不了名。
+	enabled := make(map[string]bool)
+	for _, s := range loadEnabledSentinelSkills(ctx) {
+		enabled[s.ID] = s.Enabled
+	}
+	missing := make([]string, 0)
+	for _, id := range ids {
+		if !enabled[id] {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("审计技能不存在或已停用: %s（可用技能见 sentinel_list_skills）", strings.Join(missing, ", "))
+	}
+	return ids, nil
 }
 
 func (s *MCPService) sentinelGenerateNuclei(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {

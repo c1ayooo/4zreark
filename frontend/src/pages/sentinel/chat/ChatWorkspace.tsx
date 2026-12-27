@@ -5,7 +5,9 @@
  *   - 会话落库（conversation/message 表），可新建、切换、改名、删除；
  *   - SSE 流式输出，边生成边渲染，可中途停止；
  *   - 附件真实上传 + 服务端解析（zip 目录树 / 源码可疑点），摘要随消息注入；
- *   - 技能从技能库读取，可切换，也能在设置里增删改。
+ *   - 技能从技能库读取，按需注入、没有默认技能：会话绑定或请求点名时用它，都没指定时后端按
+ *     消息内容的词信号自动匹配（至少命中两个信号）。自动选中时输入区上方出「已按内容选用」
+ *     芯片并列出命中的信号——选了哪个、为什么选它一眼可见。
  *
  * 不存在任何 mock 数据：没有模型配置时直接给出「去设置里配」的提示。
  */
@@ -16,6 +18,7 @@ import { Alert, Button, Input, Popconfirm, Select, Tag, Tooltip } from 'antd'
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   Loader2,
   MessageSquarePlus,
   Paperclip,
@@ -29,8 +32,10 @@ import { chatApi, streamMessage, type ChatMsg, type Conversation, type UploadRes
 import { sentinelApi, type SentinelSkill } from '@/api/sentinel'
 import { useToast } from '@/components/ui/use-toast'
 import { MarkdownLite } from '@/components/chat/MarkdownLite'
-import SegmentedControl from '@/components/intel/SegmentedControl'
+import { parseAutoPick, skillAutoPickFromMessages, splitMatchedSignals, type SkillAutoPick } from '@/components/settings/skillSignals'
+import { IdChip, SegmentedControl } from '@/components/intel'
 import { SkillsPanel } from '@/pages/sentinel/skills/SkillsPage'
+import { cn } from '@/lib/utils'
 
 const MAX_UPLOAD_FILES = 3
 
@@ -67,7 +72,7 @@ function ChatTabPage() {
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">AI 对话</h1>
           <p className="text-sm text-muted-foreground">
-            会话落库、SSE 流式输出；对话按会话选技能，判定链路用默认技能，共用同一份技能库。
+            会话落库、SSE 流式输出；技能按需注入：会话指定或按消息内容自动匹配，没有默认技能。
           </p>
         </div>
         <SegmentedControl<ChatTab>
@@ -98,6 +103,8 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
   const [messages, setMessages] = useState<ChatMsg[]>([])
   const [text, setText] = useState('')
   const [skillId, setSkillId] = useState('')
+  // 最近一次「按内容自动选用」：输入区上方的芯片据此显示选了哪个技能、命中了哪些信号
+  const [autoPick, setAutoPick] = useState<SkillAutoPick | null>(null)
   const [uploads, setUploads] = useState<UploadResult[]>([])
   const [uploading, setUploading] = useState(false)
   const [streaming, setStreaming] = useState(false)
@@ -108,6 +115,8 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  // 已同步过会话绑定技能的会话 id：只在切到另一个会话时同步，见下方 effect
+  const skillSyncedRef = useRef<string | null>(null)
 
   const conversationsQuery = useQuery({
     queryKey: ['chat', 'conversations'],
@@ -125,9 +134,6 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
     () => (skillsQuery.data?.items ?? []).filter((s: SentinelSkill) => s.id),
     [skillsQuery.data],
   )
-  // 判定链路的默认技能：会话没绑定技能时，后端实际注入的就是它，
-  // 下拉必须显示同一份，否则界面看起来「没有可用技能」，用户会以为功能没生效。
-  const defaultSkillId = skillsQuery.data?.default_id ?? ''
 
   const detailQuery = useQuery({
     queryKey: ['chat', 'conversation', activeId],
@@ -137,11 +143,22 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
 
   // 服务端数据到达后覆盖本地（流式结束时会 invalidate，借此拿到真实消息 id 与用量）
   useEffect(() => {
-    if (detailQuery.data) {
-      setMessages(detailQuery.data.messages)
-      setSkillId(detailQuery.data.conversation.skill_id || defaultSkillId)
+    const data = detailQuery.data
+    if (!data || data.conversation.id !== activeId) return
+    setMessages(data.messages)
+    // 会话绑定的技能与「已按内容选用」的芯片都只在切到另一个会话时同步一次（刷新、切回会话后
+    // 仍能看到上一条回答为什么选中了这个技能）。同一会话内的重取不再还原芯片：手动切换技能
+    // 下拉后紧跟一次重取，若此时按上一条回答的 auto skill.loaded 还原，芯片会在下拉显示手动
+    // 选的那一个的同时重新挂出「已按内容选用 · 上一条」，与手动指定相反。流式进行中也不还原：
+    // 本轮回答还没落库，这时按服务端事件算出来的是上一条回答的选中结果。
+    // 会话绑定技能的重取可能早于「自动选中写回会话」的那次 PATCH 落库，每次都拿服务端值覆盖的话，
+    // 下拉框会在自动选中后闪回旧技能。
+    if (skillSyncedRef.current !== activeId) {
+      skillSyncedRef.current = activeId
+      setSkillId(data.conversation.skill_id || '')
+      if (!abortRef.current) setAutoPick(skillAutoPickFromMessages(data.messages))
     }
-  }, [detailQuery.data, defaultSkillId])
+  }, [detailQuery.data, activeId])
 
   // 首次进入自动选最近的会话；没有会话就停在空状态，不自动创建（避免堆空壳）
   useEffect(() => {
@@ -160,7 +177,10 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
     mutationFn: () => chatApi.createConversation({ skill_id: skillId }),
     onSuccess: (c) => {
       setActiveId(c.id)
+      // 新会话的绑定技能就是下拉框当前这一份，详情首次到达时不必再同步一次
+      skillSyncedRef.current = c.id
       setMessages([])
+      setAutoPick(null)
       setError(null)
       qc.invalidateQueries({ queryKey: ['chat', 'conversations'] })
     },
@@ -173,6 +193,7 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
       if (id === activeId) {
         setActiveId(null)
         setMessages([])
+        setAutoPick(null)
       }
       qc.invalidateQueries({ queryKey: ['chat', 'conversations'] })
       toast({ title: '会话已删除' })
@@ -235,6 +256,8 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
         const c = await chatApi.createConversation({ skill_id: skillId })
         convId = c.id
         setActiveId(c.id)
+        // 同「新建」：绑定技能就是当前下拉框的值，详情首次到达时不再覆盖（见 detailQuery 的 effect）
+        skillSyncedRef.current = c.id
         qc.invalidateQueries({ queryKey: ['chat', 'conversations'] })
       } catch (e) {
         setError((e as Error).message)
@@ -263,6 +286,8 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
     setText('')
     setUploads([])
     setError(null)
+    // 上一条的「已按内容选用」只说明上一条：发新消息时先收起，等本次的 skill.loaded 再决定出不出
+    setAutoPick(null)
     setStreaming(true)
 
     const controller = new AbortController()
@@ -276,15 +301,18 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
           if (ev.type === 'skill.loaded') {
             // 服务端可能按消息内容自动换了技能：下拉框要跟着变，
             // 否则界面显示 java、实际跑的是 php，人会以为「选了没用」。
-            const p = ev.payload as { skill?: string; name?: string; version?: string; auto?: boolean }
-            if (p.skill) {
-              setSkillId(p.skill)
-              if (p.auto) {
-                // 自动选的技能写回会话，刷新后下拉框仍显示实际用的那一份
-                chatApi.setSkill(convId, p.skill).catch(() => undefined)
-                toast({ title: `已按内容选用技能：${p.name ?? p.skill} ${p.version ?? ''}`.trim() })
-              }
+            const payload = (ev.payload ?? {}) as Record<string, unknown>
+            const skill = typeof payload.skill === 'string' ? payload.skill : ''
+            if (!skill) return
+            const pick = parseAutoPick(payload)
+            setSkillId(skill)
+            if (pick) {
+              // 自动选的技能写回会话，刷新后下拉框仍显示实际用的那一份；
+              // 命中的信号交给输入区上方的芯片，解释「为什么选它」
+              chatApi.setSkill(convId, skill).catch(() => undefined)
             }
+            // 点名 / 会话绑定的技能不需要解释，芯片收起
+            setAutoPick(pick)
           } else if (ev.type === 'message.delta') {
             const delta = String((ev.payload as { delta?: string }).delta ?? '')
             if (!delta) return
@@ -313,6 +341,8 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
       // 用服务端数据校正：真实消息 id、usage、事件都以后端为准
       qc.invalidateQueries({ queryKey: ['chat', 'conversation', convId] })
       qc.invalidateQueries({ queryKey: ['chat', 'conversations'] })
+      // 技能库卡片上的调用次数取自调用记录，本轮注入后刷新
+      qc.invalidateQueries({ queryKey: ['chat', 'skills', 'usage'] })
     }
   }
 
@@ -366,6 +396,7 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
                   }
                   setActiveId(c.id)
                   setError(null)
+                  setAutoPick(null)
                 }}
               >
                 {renaming === c.id ? (
@@ -447,12 +478,30 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
             <Select
               size="small"
               className="w-[220px]"
-              placeholder="选择审计技能"
+              aria-label="审计技能"
+              placeholder="不指定则按内容自动匹配"
               allowClear
-              value={skillId || (!activeId ? defaultSkillId : '') || undefined}
+              status={skillsQuery.isError ? 'error' : undefined}
+              loading={skillsQuery.isLoading}
+              // 加载失败与「没有启用的技能」在下拉面板里各给一句说明；失败带重试入口
+              notFoundContent={
+                skillsQuery.isError ? (
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <span className="text-muted-foreground">技能库加载失败</span>
+                    <Button size="small" type="link" className="!px-0" onClick={() => skillsQuery.refetch()}>
+                      重试
+                    </Button>
+                  </div>
+                ) : (
+                  <span className="text-[12px] text-muted-foreground">没有启用的技能，去「技能库」页签新建</span>
+                )
+              }
+              value={skillId || undefined}
               onChange={(v) => {
                 const next = v ?? ''
                 setSkillId(next)
+                // 手动指定覆盖了自动选用，芯片随之收起
+                setAutoPick(null)
                 if (activeId) {
                   chatApi.setSkill(activeId, next)
                     .then(() => qc.invalidateQueries({ queryKey: ['chat', 'conversation', activeId] }))
@@ -537,6 +586,13 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
 
         {/* 输入区 */}
         <div className="shrink-0 border-t border-border p-3">
+          {autoPick && (
+            <AutoSkillChip
+              pick={autoPick}
+              skill={skills.find((s) => s.id === autoPick.skill)}
+              className="mb-2"
+            />
+          )}
           {(uploads.length > 0 || uploading) && (
             <div className="mb-2 flex flex-wrap items-center gap-1.5">
               {uploads.map((u) => (
@@ -616,6 +672,87 @@ function ChatWorkspaceCore({ embedded = false }: { embedded?: boolean }) {
           </div>
         </div>
       </section>
+    </div>
+  )
+}
+
+/* ---------------- 「已按内容选用」芯片 ---------------- */
+
+/**
+ * 消息内容命中某技能的信号、后端自动选中它时，出现在输入区上方（UI-DESIGN §6.23）。
+ * 点开列出命中的信号，词信号 / 路径信号分列——「为什么选它」一眼可见。
+ * 落库的旧事件里没有 matched 时不可展开，只说明选了哪个技能。
+ * 对话文本只走词信号，所以路径信号一组通常为空；保留分列是为了附件带出文件路径时不用再改。
+ */
+function AutoSkillChip({
+  pick,
+  skill,
+  className,
+}: {
+  pick: SkillAutoPick
+  /** 该技能的信号声明，用来把命中项分到词信号 / 路径信号 */
+  skill?: SentinelSkill
+  className?: string
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const expandable = pick.matched.length > 0
+  const groups = expandable
+    ? splitMatchedSignals(pick.matched, skill?.signals, skill?.path_signals)
+    : { words: [], paths: [] }
+
+  const headClass = 'flex w-full items-center gap-1.5 px-2 py-1 text-left text-[11px] text-info'
+  const head = (
+    <>
+      <Sparkles size={11} className="shrink-0" />
+      <span className="truncate">
+        已按内容选用 · {pick.name} {pick.version}
+      </span>
+      {expandable && (
+        <>
+          <span className="shrink-0 font-mono text-ink-4">命中 {pick.matched.length}</span>
+          <ChevronDown
+            size={11}
+            className={cn(
+              'ml-auto shrink-0 transition-transform motion-reduce:transition-none',
+              expanded && 'rotate-180',
+            )}
+          />
+        </>
+      )}
+    </>
+  )
+
+  return (
+    <div className={cn('overflow-hidden rounded-ctl border border-info-border bg-info-bg', className)}>
+      {expandable ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className={headClass}
+        >
+          {head}
+        </button>
+      ) : (
+        <div className={headClass}>{head}</div>
+      )}
+      {expanded && (
+        <div className="space-y-1.5 border-t border-info-border px-2 py-1.5">
+          {groups.words.length > 0 && <SignalGroup label="词信号" items={groups.words} />}
+          {groups.paths.length > 0 && <SignalGroup label="路径信号" items={groups.paths} />}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SignalGroup({ label, items }: { label: string; items: string[] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <span className="mr-0.5 text-[11px] text-ink-4">{label}</span>
+      {items.map((s) => (
+        <IdChip key={s} value={s} className="border-line-strong" />
+      ))}
     </div>
   )
 }

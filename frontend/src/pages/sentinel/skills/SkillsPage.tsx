@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Button, Card, Select, Table, Tabs, Tag, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { Activity, ListChecks, RefreshCw } from 'lucide-react'
+import ErrorPanel from '@/components/common/ErrorPanel'
 import { SkillLibraryPanel } from '@/components/settings/SkillLibraryPanel'
 import { chatApi, type SkillUsageItem } from '@/api/chat'
 
@@ -10,7 +11,7 @@ import { chatApi, type SkillUsageItem } from '@/api/chat'
  * 代码审计 → 技能库。
  *
  * 两个 tab 是一次完整的「定义 → 使用」闭环：
- *   - 技能库：定义检查清单（新建 / 编辑 / 导入文件 / 设判定默认）
+ *   - 技能库：定义检查清单与信号（新建 / 编辑 / 导入文件）；没有默认技能，技能按信号匹配或手动指定才会注入
  *   - 调用记录：每一次注入技能的真实执行情况（模型、tokens、耗时、失败原因）
  *
  * 放在代码审计下而不是系统设置：技能是审计口径的一部分，改它等于改判定标准，
@@ -23,7 +24,7 @@ export default function SkillsPage() {
       <div>
         <h1 className="text-lg font-semibold tracking-tight">技能库</h1>
         <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-          技能是一段注入给模型的检查清单与顺序，对话按会话选、判定用默认技能。
+          技能是一段注入给模型的检查清单与顺序：按内容信号自动匹配，或手动指定。
         </p>
       </div>
 
@@ -85,7 +86,9 @@ function SkillUsagePanel() {
     placeholderData: keepPreviousData,
   })
 
-  const summary = usageQuery.data?.summary
+  // 失败时不拿旧数据顶上：统计卡显示「—」而不是 0
+  const summary = usageQuery.isError ? undefined : usageQuery.data?.summary
+  const statState = usageQuery.isLoading ? 'loading' : usageQuery.isError ? 'error' : undefined
   const successRate =
     summary && summary.total > 0 ? Math.round((summary.finished / summary.total) * 100) : 0
 
@@ -151,17 +154,28 @@ function SkillUsagePanel() {
       ),
     },
     {
-      title: '会话',
+      // 来源：对话（chat）带会话 id；提交判定（judge）与高危深审（judge_deep）没有会话，直接写来源
+      title: '来源',
       dataIndex: 'conversation_id',
       width: 100,
-      render: (v: string) =>
-        v ? (
+      render: (v: string, r) => {
+        if (r.source === 'judge') {
+          return <span className="text-[11px] text-muted-foreground">提交判定</span>
+        }
+        if (r.source === 'judge_deep') {
+          return <span className="text-[11px] text-muted-foreground">高危深审</span>
+        }
+        if (r.source && r.source !== 'chat') {
+          return <span className="font-mono text-[10px] text-muted-foreground">{r.source}</span>
+        }
+        return v ? (
           <Tooltip title={v}>
             <span className="font-mono text-[10px] text-muted-foreground">{v.slice(0, 8)}</span>
           </Tooltip>
         ) : (
-          <span className="text-[11px] text-muted-foreground">-</span>
-        ),
+          <span className="text-[11px] text-muted-foreground">对话</span>
+        )
+      },
     },
     {
       title: '错误',
@@ -181,19 +195,27 @@ function SkillUsagePanel() {
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <StatCard label="总调用" value={String(summary?.total ?? 0)} hint={`失败 ${summary?.failed ?? 0}`} />
+        <StatCard
+          label="总调用"
+          pending={statState}
+          value={String(summary?.total ?? 0)}
+          hint={`失败 ${summary?.failed ?? 0}`}
+        />
         <StatCard
           label="成功率"
+          pending={statState}
           value={`${successRate}%`}
           hint={`完成 ${summary?.finished ?? 0}`}
           tone={successRate >= 90 ? 'good' : summary && summary.failed > 0 ? 'bad' : 'plain'}
         />
         <StatCard
           label="平均耗时"
+          pending={statState}
           value={summary?.avg_duration_ms ? `${(summary.avg_duration_ms / 1000).toFixed(1)}s` : '-'}
         />
         <StatCard
           label="tokens 合计"
+          pending={statState}
           value={summary ? `${summary.tokens_in} / ${summary.tokens_out}` : '-'}
           hint="输入 / 输出"
         />
@@ -241,16 +263,21 @@ function SkillUsagePanel() {
           </div>
         }
       >
+        {usageQuery.isError && (
+          <div className="mb-3">
+            <ErrorPanel error={usageQuery.error} onRetry={() => usageQuery.refetch()} title="调用记录加载失败" />
+          </div>
+        )}
         <Table
           size="small"
           rowKey="id"
           columns={columns}
-          dataSource={usageQuery.data?.items ?? []}
+          dataSource={usageQuery.isError ? [] : (usageQuery.data?.items ?? [])}
           loading={usageQuery.isLoading}
           pagination={{
             current: page,
             pageSize,
-            total: usageQuery.data?.total ?? 0,
+            total: usageQuery.isError ? 0 : (usageQuery.data?.total ?? 0),
             size: 'small',
             showSizeChanger: true,
             showTotal: (t) => `共 ${t} 条`,
@@ -259,7 +286,7 @@ function SkillUsagePanel() {
               setPageSize(ps)
             },
           }}
-          locale={{ emptyText: '还没有调用记录，去「对话」里选一个技能发一条消息。' }}
+          locale={{ emptyText: '还没有调用记录：对话或提交判定注入技能时，每个技能各记一条。' }}
         />
       </Card>
     </div>
@@ -271,11 +298,14 @@ function StatCard({
   value,
   hint,
   tone = 'plain',
+  pending,
 }: {
   label: string
   value: string
   hint?: string
   tone?: 'plain' | 'good' | 'bad'
+  /** 加载中显示「…」、失败显示「—」：数值必须来自接口，不能显示成 0 */
+  pending?: 'loading' | 'error'
 }) {
   return (
     <div className="rounded-md border border-border bg-card px-3 py-2">
@@ -289,9 +319,9 @@ function StatCard({
               : 'mt-0.5 text-lg font-semibold'
         }
       >
-        {value}
+        {pending === 'loading' ? '…' : pending === 'error' ? '—' : value}
       </div>
-      {hint && <div className="text-[10px] text-muted-foreground">{hint}</div>}
+      {hint && !pending && <div className="text-[10px] text-muted-foreground">{hint}</div>}
     </div>
   )
 }

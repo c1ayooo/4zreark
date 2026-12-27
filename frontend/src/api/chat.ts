@@ -68,6 +68,10 @@ export interface SkillItem {
   builtin: boolean
   enabled: boolean
   sort: number
+  /** 词信号：在提交内容 / 代码文本里命中（大小写不敏感）。后端恒下发数组 */
+  signals: string[]
+  /** 路径信号：命中变更文件路径，如 *.java、pom.xml、/firmware/ */
+  path_signals: string[]
 }
 
 export interface SkillInput {
@@ -80,6 +84,9 @@ export interface SkillInput {
   vuln_classes?: string[]
   enabled?: boolean
   sort?: number
+  /** 信号两组：后端入库前统一 去空白 / 转小写 / 去重；单项 ≤64 字符、每组 ≤64 项，超限返回中文错误 */
+  signals?: string[]
+  path_signals?: string[]
 }
 
 /** 一次技能调用的记录（后端 skill_usage 表）。 */
@@ -90,6 +97,7 @@ export interface SkillUsageItem {
   skill_version: string
   conversation_id: string
   user_id: string
+  /** 调用来源：chat＝对话、judge＝提交判定、judge_deep＝高危深审（不是选中方式，没有 signal / explicit） */
   source: string
   model: string
   status: 'running' | 'finished' | 'error'
@@ -166,9 +174,10 @@ export const chatApi = {
 
   deleteSkill: (id: string) => api.delete(`/sentinel/skills/${encodeURIComponent(id)}`),
 
-  setDefaultSkill: (skillId: string) =>
-    api.post('/sentinel/skills/default', { skill_id: skillId }),
-
+  /**
+   * 技能调用记录（分页 + 汇总）。summary.by_skill 是按技能聚合的调用次数 / 失败数，
+   * 只含调用最多的前 10 个技能；普通成员只统计自己的调用。
+   */
   skillUsage: (
     params: { page?: number; page_size?: number; skill_id?: string; status?: string } = {},
   ) =>

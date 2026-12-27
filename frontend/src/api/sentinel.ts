@@ -73,6 +73,19 @@ export interface SentinelCommitDetail {
   created_at: string
 }
 
+/** 本次判定实际注入的一个技能。随判定记录落库，回看显示当时的技能，不随技能库后续改动漂移 */
+export interface JudgmentSkillUsed {
+  id: string
+  name: string
+  version: string
+  /** 命中的信号数 × 10；显式指定不要求过线，分数可以为 0 */
+  score: number
+  /** 命中的信号：词信号在前、路径信号在后，同一信号只记一次；没有命中时为空数组 */
+  matched: string[] | null
+  /** signal＝信号过线自动入选；explicit＝点名（手动指定） */
+  source: string
+}
+
 export interface SentinelJudgment {
   id: number
   commit_id: number
@@ -91,6 +104,8 @@ export interface SentinelJudgment {
   fix_evidence: string
   /** 模型摘录的 diff 关键代码行，可能为 null */
   evidence_snippets: string[] | null
+  /** 本次判定使用的技能；没有技能过线时为空数组，功能上线前的旧判定可能没有这个字段 */
+  skills_used?: JudgmentSkillUsed[] | null
   partial: boolean
   prompt_tokens: number
   completion_tokens: number
@@ -279,7 +294,7 @@ export interface FindingQuery {
   size?: number
 }
 
-/** 审计技能：只注入检查项与检索顺序，不改变工具权限 */
+/** 审计技能：只注入检查项与检索顺序，不改变工具权限。按需调用，没有默认技能 */
 export interface SentinelSkill {
   id: string
   name: string
@@ -287,6 +302,10 @@ export interface SentinelSkill {
   desc: string
   checks: number
   vuln_classes: string[]
+  /** 词信号：命中提交内容 / 代码文本。后端恒下发数组（[] 而非 null） */
+  signals: string[]
+  /** 路径信号：命中变更文件路径。后端恒下发数组 */
+  path_signals: string[]
 }
 
 export interface SentinelChatEvent {
@@ -303,9 +322,9 @@ export interface SentinelChatReply {
   events: SentinelChatEvent[]
 }
 
+/** 技能目录：只含启用项，不带 prompt。没有默认技能，所以不再下发 default_id */
 export interface SentinelSkillCatalog {
   items: SentinelSkill[]
-  default_id: string
 }
 
 export interface SentinelRepoPayload {
@@ -509,13 +528,9 @@ export const sentinelApi = {
       }),
     ),
 
+  /** 技能目录（仅启用项）：对话页下拉、信号归类用。没有默认技能，也不再提供设置默认的接口 */
   skills: () =>
     unwrap(api.get<unknown, ApiResponse<SentinelSkillCatalog>>('/sentinel/skills')),
-
-  setDefaultSkill: (skillId: string) =>
-    api.post<unknown, ApiResponse<{ skill: SentinelSkill | null }>>('/sentinel/skills/default', {
-      skill_id: skillId,
-    }),
 
   /** 一次模型对话：返回回答 + 与前端渲染层一致的事件序列 */
   chat: (body: { messages: { role: string; content: string }[]; skill_id?: string }) =>

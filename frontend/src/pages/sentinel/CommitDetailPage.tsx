@@ -8,6 +8,7 @@ import { getErrorMessage } from '@/lib/errors'
 import { useToast } from '@/components/ui/use-toast'
 import { FindingStatusSelect, extractCves, IntelSearchChip } from './audit/shared'
 import PocVerifyCard from './audit/PocVerifyCard'
+import JudgmentSkills from './audit/JudgmentSkills'
 
 const severityColor: Record<string, string> = {
   critical: 'magenta',
@@ -178,6 +179,8 @@ export default function SentinelCommitDetailPage() {
                   <p className="text-xs text-muted-foreground">无（非安全修复不要求 evidence）</p>
                 )}
               </div>
+              {/* 本次判定注入的技能：随判定记录落库，回看显示当时的技能、选中方式与命中信号 */}
+              <JudgmentSkills skills={judgment.skills_used} />
             </div>
           </div>
         ) : (

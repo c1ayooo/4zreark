@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/c1ayooo/4zreark/repo"
 )
@@ -13,11 +15,16 @@ import (
 // SentinelSkill 是审计技能：一段可复用的检查清单 + 检索顺序。
 //
 // 定位：skill 只影响「看什么、按什么顺序看」，不改变工具权限、不改变判定枚举。
-// 对话工作台把它注入系统提示，判定链路按仓库默认 skill 注入同一份清单，
-// 保证「人看到的解释」和「机器下的结论」用的是同一套检查项。
+// 技能按需调用、没有默认技能：对话工作台与判定链路都只在「显式指定 / 会话绑定 / 信号命中」
+// 之一成立时才把它注入系统提示，用的是同一份清单，保证「人看到的解释」和「机器下的结论」
+// 用的是同一套检查项；没有任何路径会回退到某个默认技能。
+//
+// 信号（Signals / PathSignals）是技能自带的数据，也是确定性选择器判断「该不该用这个技能」
+// 的唯一依据（见 sentinel_skill_select.go）：词信号命中代码文本、路径信号命中变更文件路径。
+// 没有信号的技能只能被显式指定。
 //
 // 存储从编译期常量迁到了 sentinel_skill 表：界面上要能新增/改检查项，
-// 常量做不到；内置的 6 条在首次启动时 seed 进库，之后用户可以改。
+// 常量做不到；内置的 6 条在首次启动时 seed 进库（连信号一起），之后用户可以改。
 type SentinelSkill struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -30,15 +37,17 @@ type SentinelSkill struct {
 	Builtin bool   `json:"builtin"`
 	Enabled bool   `json:"enabled"`
 	Sort    int    `json:"sort"`
+	// Signals 是词信号：在提交内容 / 代码文本里不区分大小写命中，如 readObject、反序列化。
+	Signals []string `json:"signals"`
+	// PathSignals 是路径信号：对变更文件路径不区分大小写匹配，如 *.java、pom.xml、/firmware/。
+	PathSignals []string `json:"path_signals"`
 }
 
-// DefaultSentinelSkillID 是判定链路的默认技能（app_settings 可覆盖）。
-const DefaultSentinelSkillID = "java-deser-audit"
-
-// 默认技能存 app_settings：判定链路据此把技能检查项注入系统提示。
-const sentinelSkillSettingsKey = "sentinel.default_skill"
-
 // builtinSentinelSkills 是首次启动 seed 进库的内置技能。顺序即展示顺序。
+//
+// 信号与 docs/sql/migration_sentinel_skill_signals.sql 的回填两处同笔：全新库由这里的 seed
+// 带入信号，老库由迁移在信号为空时回填（单测 TestBuiltinSkillSignalsMatchMigration 校验一致）。
+// 词信号取自原先硬编码的别名表，路径信号按技能性质给出，全部小写。
 var builtinSentinelSkills = []SentinelSkill{
 	{
 		ID:          "java-deser-audit",
@@ -53,6 +62,12 @@ var builtinSentinelSkills = []SentinelSkill{
 3. 找 XMLDecoder / XStream / Jackson enableDefaultTyping 等宽松反序列化配置；
 4. 检查是否存在黑名单式防御（resolveClass 白名单才算有效）；
 5. 确认 gadget 链起点（commons-collections / fastjson / snakeyaml）是否在依赖里。`,
+		Signals: []string{
+			"java", "readobject", "readresolve", "objectinputstream", "xmldecoder", "xstream",
+			"jackson", "gadget", "fastjson", "commons-collections", "snakeyaml", "deserializ",
+			"反序列化", "序列化漏洞",
+		},
+		PathSignals: []string{"*.java", "pom.xml", "build.gradle"},
 	},
 	{
 		ID:          "php-unserialize",
@@ -66,6 +81,11 @@ var builtinSentinelSkills = []SentinelSkill{
 2. 找 __wakeup / __destruct / __toString 里可被控制的行为（文件操作、命令执行、SQL）；
 3. 串一条从入口到魔术方法的 POP 链，标出每一跳的类与属性；
 4. 检查是否用了 allowed_classes 白名单（没有则视为可利用）。`,
+		Signals: []string{
+			"php", "unserialize", "__wakeup", "__destruct", "__tostring", "__sleep", "pop链", "pop 链",
+			"allowed_classes", "魔术方法",
+		},
+		PathSignals: []string{"*.php", "composer.json"},
 	},
 	{
 		ID:          "binary-oob",
@@ -81,6 +101,11 @@ var builtinSentinelSkills = []SentinelSkill{
 4. 回溯可控输入到网络/文件入口的完整路径；
 5. 判断是读越界还是写越界，写越界才按高危处理；
 6. 给出最小复现输入（数据包/文件偏移）。`,
+		Signals: []string{
+			"asan", "memcpy", "memmove", "strcpy", "sprintf", "越界", "oob", "溢出", "buffer overflow",
+			"缓冲区", "整数溢出", "栈溢出", "堆溢出", "固件逆向崩溃",
+		},
+		PathSignals: []string{"*.c", "*.cpp", "*.h", "*.hpp", "cmakelists.txt"},
 	},
 	{
 		ID:          "web-auth-audit",
@@ -95,6 +120,16 @@ var builtinSentinelSkills = []SentinelSkill{
 3. 看角色/权限判断是否可被请求参数覆盖；
 4. 找拼接 SQL / 命令 / 模板的字符串，确认参数是否来自外部；
 5. 找服务端发起请求的 URL 参数（SSRF），确认有无内网地址校验。`,
+		Signals: []string{
+			"越权", "认证绕过", "绕过鉴权", "sql注入", "sql 注入", "命令注入", "ssrf", "auth bypass",
+			"鉴权", "未授权", "水平越权", "垂直越权", "权限判断", "注入点",
+		},
+		// 目录片段统一带前导斜杠（与 iot-firmware 的 /firmware/ 同一写法）：只命中「名字就是这个」的目录，
+		// 不会被 /author/ 这类同后缀目录吞掉；单复数是不同的目录名，各列一条。
+		PathSignals: []string{
+			"*.py", "*.go", "*.rb", "*.php", "*.js", "*.ts", "*.cs", "*.java",
+			"/controller/", "/controllers/", "/middleware/", "/auth/", "/router/", "/routers/", "/routes/",
+		},
 	},
 	{
 		ID:          "supply-chain",
@@ -108,6 +143,20 @@ var builtinSentinelSkills = []SentinelSkill{
 2. 看 install 脚本（postinstall/preinstall）与构建钩子；
 3. 看依赖来源是否是私有源或 git 直连（绕过 registry 校验）；
 4. 看版本回退是否引入了已知 CVE。`,
+		Signals: []string{
+			"供应链", "依赖升级", "投毒", "仿冒包", "npm install", "postinstall", "preinstall",
+			"manifest", "package-lock", "lock 文件", "私有源",
+		},
+		// 子串匹配：pipfile / gemfile / dockerfile 连同各自的 .lock / 变体一起命中，
+		// 所以不再单列 pipfile.lock、gemfile.lock（同一文件命中两条会白得 10 分）。
+		PathSignals: []string{
+			"package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+			"requirements.txt", "pyproject.toml", "poetry.lock", "pipfile",
+			"go.mod", "go.sum", "cargo.toml", "cargo.lock",
+			"gemfile", "composer.json", "composer.lock",
+			"build.gradle", "pom.xml", "*.csproj",
+			"conanfile.txt", "vcpkg.json", ".github/workflows", "dockerfile",
+		},
 	},
 	{
 		ID:          "iot-firmware",
@@ -122,6 +171,11 @@ var builtinSentinelSkills = []SentinelSkill{
 3. 找出厂调试账号 / telnetd / 隐藏 CGI；
 4. 看 Web 管理接口是否有未授权路径；
 5. 看固件升级包校验（签名 / 哈希）。`,
+		Signals: []string{
+			"固件", "firmware", "iot", "telnetd", "后门账号", "cgi", "路由器", "摄像头", "设备固件",
+			"busybox",
+		},
+		PathSignals: []string{"/firmware/", "busybox", "*.sh", "makefile"},
 	},
 }
 
@@ -130,12 +184,15 @@ var (
 	skillCache    []SentinelSkill
 	skillCacheAt  time.Time
 	skillCacheTTL = 20 * time.Second
-
-	skillSettingsMu     sync.Mutex
-	skillDefaultID      string
-	skillSettingsAt     time.Time
-	skillSettingsLoaded bool
 )
+
+// BuiltinSentinelSkills 返回内置技能定义（连信号）的拷贝。给集成测试核对 seed 与迁移的口径用：
+// 定义本身不导出，避免调用方绕过技能库直接拿内置清单当「当前技能」。
+func BuiltinSentinelSkills() []SentinelSkill {
+	out := make([]SentinelSkill, len(builtinSentinelSkills))
+	copy(out, builtinSentinelSkills)
+	return out
+}
 
 // InvalidateSentinelSkillCache 让下一次读取重新查库（增删改后调用）。
 func InvalidateSentinelSkillCache() {
@@ -145,16 +202,8 @@ func InvalidateSentinelSkillCache() {
 	skillCacheMu.Unlock()
 }
 
-// InvalidateDefaultSentinelSkill 让下一次读取重新查库。
-func InvalidateDefaultSentinelSkill() {
-	skillSettingsMu.Lock()
-	skillSettingsLoaded = false
-	skillSettingsMu.Unlock()
-}
-
-// SeedSentinelSkills 把内置技能写进库（只补齐缺失的 id，不覆盖用户改动）。
-// 启动时调用一次；失败只记日志，不影响进程启动。
-func SeedSentinelSkills(ctx context.Context) (int, error) {
+// builtinSkillRecords 是内置技能的仓储行（连信号），seed 与启动期回填共用同一份。
+func builtinSkillRecords() []repo.SkillRecord {
 	items := make([]repo.SkillRecord, 0, len(builtinSentinelSkills))
 	for i, s := range builtinSentinelSkills {
 		items = append(items, repo.SkillRecord{
@@ -168,16 +217,44 @@ func SeedSentinelSkills(ctx context.Context) (int, error) {
 			Builtin:     true,
 			Enabled:     true,
 			Sort:        i,
+			Signals:     s.Signals,
+			PathSignals: s.PathSignals,
 		})
 	}
-	n, err := repo.Default().Chat().SeedSkills(ctx, items)
+	return items
+}
+
+// SeedSentinelSkills 把内置技能写进库（只补齐缺失的 id，不覆盖用户改动）。
+// 启动时调用一次；失败只记日志，不影响进程启动。
+func SeedSentinelSkills(ctx context.Context) (int, error) {
+	n, err := repo.Default().Chat().SeedSkills(ctx, builtinSkillRecords())
 	if err == nil {
 		InvalidateSentinelSkillCache()
 	}
 	return n, err
 }
 
+// BackfillBuiltinSkillSignals 是 migration_sentinel_skill_signals.sql 回填段的启动期兜底，
+// 紧跟 SeedSentinelSkills 调用。只换二进制、不跑 apply_all 的升级路径上，信号两列由
+// EnsureChatSchema 补成空数组、seed 对已有 id 不覆盖，内置技能的信号会一直为空——
+// 选择器按信号打分，自动路由会静默失效，技能只能显式指定。这里与迁移同闸（迁移账本
+// 首次写入才执行，并替迁移记账）、同回填（只在对应列仍为空时写入）：只做一次，
+// 之后用户对信号的改动（包括清空）不会被重启或补跑 apply_all 冲掉。
+// 返回实际回填的技能数；失败只记日志，不影响进程启动。
+func BackfillBuiltinSkillSignals(ctx context.Context) (int, error) {
+	r := repo.Default()
+	if r == nil {
+		return 0, errors.New("数据层未初始化")
+	}
+	n, err := r.Chat().EnsureBuiltinSkillSignals(ctx, builtinSkillRecords())
+	if err == nil && n > 0 {
+		InvalidateSentinelSkillCache()
+	}
+	return n, err
+}
+
 // LoadSentinelSkills 返回全部技能（含停用的，供管理界面用），按 sort 排序。
+// 返回的切片是缓存的浅拷贝：技能里的 Signals / PathSignals 与缓存共享，调用方不要就地修改。
 func LoadSentinelSkills(ctx context.Context) []SentinelSkill {
 	skillCacheMu.RLock()
 	if skillCache != nil && time.Since(skillCacheAt) < skillCacheTTL {
@@ -188,22 +265,11 @@ func LoadSentinelSkills(ctx context.Context) []SentinelSkill {
 	}
 	skillCacheMu.RUnlock()
 
-	records, err := repo.Default().Chat().ListSkills(ctx)
+	records, err := listSkillRecords(ctx)
 	out := make([]SentinelSkill, 0, len(records))
 	if err == nil && len(records) > 0 {
 		for _, r := range records {
-			out = append(out, SentinelSkill{
-				ID:          r.ID,
-				Name:        r.Name,
-				Version:     r.Version,
-				Desc:        r.Desc,
-				Prompt:      r.Prompt,
-				Checks:      r.Checks,
-				VulnClasses: r.VulnClasses,
-				Builtin:     r.Builtin,
-				Enabled:     r.Enabled,
-				Sort:        r.Sort,
-			})
+			out = append(out, skillFromRecord(r))
 		}
 	} else {
 		// 库不可用或还没 seed：用内置清单兜底，保证对话/判定不因技能库故障而瘫痪。
@@ -226,21 +292,51 @@ func LoadSentinelSkills(ctx context.Context) []SentinelSkill {
 	return cp
 }
 
+// listSkillRecords 读技能表。CLI（cmd/sentinel-eval）与单测可能没有初始化数据层
+// （repo.Default() 为 nil）：此时按「读不到」返回错误，由 LoadSentinelSkills 回退内置清单，
+// 不能 panic（同 loadLLMRecord）。
+func listSkillRecords(ctx context.Context) ([]repo.SkillRecord, error) {
+	r := repo.Default()
+	if r == nil || r.Pool() == nil {
+		return nil, errors.New("数据层未初始化")
+	}
+	return r.Chat().ListSkills(ctx)
+}
+
+// skillFromRecord 把仓储行转成对外结构，保证信号两组永远是非 nil 切片（序列化成 [] 而非 null）。
+func skillFromRecord(r repo.SkillRecord) SentinelSkill {
+	return SentinelSkill{
+		ID:          r.ID,
+		Name:        r.Name,
+		Version:     r.Version,
+		Desc:        r.Desc,
+		Prompt:      r.Prompt,
+		Checks:      r.Checks,
+		VulnClasses: r.VulnClasses,
+		Builtin:     r.Builtin,
+		Enabled:     r.Enabled,
+		Sort:        r.Sort,
+		Signals:     nonNilStrings(r.Signals),
+		PathSignals: nonNilStrings(r.PathSignals),
+	}
+}
+
 // SentinelSkillCatalog 返回下发前端的元信息（不含 Prompt）。
 func SentinelSkillCatalog() []SentinelSkill {
 	return SentinelSkillCatalogCtx(context.Background())
 }
 
 // SentinelSkillCatalogCtx 同 SentinelSkillCatalog，但可控制超时。
+// 信号两组原样下发：对话页、技能库与外部 agent（MCP sentinel_list_skills）据此判断该用哪个技能。
+// 目录是对外契约，在出口处保证信号两组永远是数组（[]）而不是 null，不管技能从哪条路来。
 func SentinelSkillCatalogCtx(ctx context.Context) []SentinelSkill {
-	all := LoadSentinelSkills(ctx)
+	all := loadEnabledSentinelSkills(ctx)
 	out := make([]SentinelSkill, 0, len(all))
 	for _, s := range all {
-		if !s.Enabled {
-			continue
-		}
 		item := s
 		item.Prompt = ""
+		item.Signals = nonNilStrings(item.Signals)
+		item.PathSignals = nonNilStrings(item.PathSignals)
 		out = append(out, item)
 	}
 	return out
@@ -260,190 +356,61 @@ func FindSentinelSkill(id string) (SentinelSkill, bool) {
 	return SentinelSkill{}, false
 }
 
-// SetDefaultSentinelSkill 保存判定链路使用的默认技能（空字符串 = 关闭注入）。
-func SetDefaultSentinelSkill(ctx context.Context, id string) error {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		if err := repo.Default().Settings().Delete(ctx, sentinelSkillSettingsKey); err != nil {
-			return err
-		}
-		InvalidateDefaultSentinelSkill()
-		return nil
-	}
-	if _, ok := FindSentinelSkill(id); !ok {
-		return errors.New("技能不存在或已停用: " + id)
-	}
-	if err := repo.Default().Settings().Set(ctx, sentinelSkillSettingsKey, map[string]string{"skill_id": id}); err != nil {
-		return err
-	}
-	InvalidateDefaultSentinelSkill()
-	return nil
-}
-
-// CurrentSentinelSkill 返回当前默认技能；未配置时回退到内置默认。
-func CurrentSentinelSkill(ctx context.Context) *SentinelSkill {
-	skillSettingsMu.Lock()
-	if skillSettingsLoaded && time.Since(skillSettingsAt) < 30*time.Second {
-		id := skillDefaultID
-		skillSettingsMu.Unlock()
-		if s, ok := FindSentinelSkill(id); ok {
-			return &s
-		}
-		return nil
-	}
-	skillSettingsMu.Unlock()
-
-	var rec struct {
-		SkillID string `json:"skill_id"`
-	}
-	found, err := repo.Default().Settings().Get(ctx, sentinelSkillSettingsKey, &rec)
-	id := DefaultSentinelSkillID
-	if err == nil && found && strings.TrimSpace(rec.SkillID) != "" {
-		id = strings.TrimSpace(rec.SkillID)
-	}
-
-	skillSettingsMu.Lock()
-	skillDefaultID, skillSettingsAt, skillSettingsLoaded = id, time.Now(), true
-	skillSettingsMu.Unlock()
-
-	if s, ok := FindSentinelSkill(id); ok {
-		return &s
-	}
-	return nil
-}
-
-// skillPromptSuffix 返回要追加到系统提示的技能清单（无技能时为空）。
-func skillPromptSuffix(ctx context.Context) string {
-	s := CurrentSentinelSkill(ctx)
-	if s == nil {
-		return ""
-	}
-	return "\n\n【审计技能：" + s.Name + " " + s.Version + "】\n" + s.Prompt +
-		"\n（以上是检查顺序，不改变输出 JSON 的字段与枚举约束。）"
-}
-
-// skillAliases 是技能的口语化别名：用户不会照着技能名说「PHP 反序列化审计」，
-// 只会说「这段 php 的 unserialize」。靠这些词判断该切到哪个技能，
-// 不需要额外调一次模型做意图分类，也不会因为模型抽风选错技能而无法解释。
-var skillAliases = map[string][]string{
-	"java-deser-audit": {
-		"java", "readobject", "readresolve", "objectinputstream", "xmldecoder", "xstream",
-		"jackson", "gadget", "fastjson", "commons-collections", "snakeyaml", "deserializ",
-		"反序列化", "序列化漏洞",
-	},
-	"php-unserialize": {
-		"php", "unserialize", "__wakeup", "__destruct", "__tostring", "__sleep", "pop链", "pop 链",
-		"allowed_classes", "魔术方法",
-	},
-	"binary-oob": {
-		"asan", "memcpy", "memmove", "strcpy", "sprintf", "越界", "oob", "溢出", "buffer overflow",
-		"缓冲区", "整数溢出", "栈溢出", "堆溢出", "固件逆向崩溃",
-	},
-	"web-auth-audit": {
-		"越权", "认证绕过", "绕过鉴权", "sql注入", "sql 注入", "命令注入", "ssrf", "auth bypass",
-		"鉴权", "未授权", "水平越权", "垂直越权", "权限判断", "注入点",
-	},
-	"supply-chain": {
-		"供应链", "依赖升级", "投毒", "仿冒包", "npm install", "postinstall", "preinstall",
-		"manifest", "package-lock", "lock 文件", "私有源",
-	},
-	"iot-firmware": {
-		"固件", "firmware", "iot", "telnetd", "后门账号", "cgi", "路由器", "摄像头", "设备固件",
-		"busybox",
-	},
-}
-
-// skillAutoMatchScore 是「自动切技能」的阈值：至少命中两个特征词，
-// 或直接点名了技能名/id，才认为用户确实在说另一个领域。单个词太容易误伤
-// （一句「这段 java 代码有 sql 注入」会同时命中两个技能）。
-const skillAutoMatchScore = 20
-
-// ResolveSkillForMessage 决定本次消息注入哪个技能。
+// ResolveSkillSelectionForMessage 决定本次对话消息注入哪个技能，并带出「为什么选它」。
 //
-// 优先级：请求显式指定 > 会话绑定 > 消息里点名的另一个技能 > 判定链路默认技能。
-// 第三级是「模型/系统自己选」：用户手动没选时，按问题内容挑最贴的技能，
-// 这样 php 的问题不会一直被钉在 java 的检查清单上。
-// auto 为 true 表示这次是自动挑的，前端据此提示「已按内容选用」。
+// 优先级：请求显式指定 > 会话绑定 > 消息文本的词信号命中（≥ skillSelectMinScore）> 不注入。
+// 没有默认技能：以上都不成立时返回 ok=false，调用方不注入任何技能。
+// Source 是 SkillSourceExplicit（显式指定或会话绑定）或 SkillSourceSignal（按内容自动选中）；
+// 自动选中时 Matched 是命中的信号，前端据此展开「已按内容选用」的说明。
+//
+// 对话文本只走词信号：路径信号匹配的是变更文件路径，消息里没有可靠的路径信息。
+func ResolveSkillSelectionForMessage(ctx context.Context, requestedID, boundID, text string) (SkillSelection, bool) {
+	enabled := loadEnabledSentinelSkills(ctx)
+	find := func(id string) (SentinelSkill, bool) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return SentinelSkill{}, false
+		}
+		for _, s := range enabled {
+			if s.ID == id {
+				return s, true
+			}
+		}
+		return SentinelSkill{}, false
+	}
+	if s, ok := find(requestedID); ok {
+		return SkillSelection{Skill: s, Matched: []string{}, Source: SkillSourceExplicit}, true
+	}
+	if s, ok := find(boundID); ok {
+		return SkillSelection{Skill: s, Matched: []string{}, Source: SkillSourceExplicit}, true
+	}
+	sels := selectSkillsForCatalog(enabled, []SkillCodeInput{{Text: text}}, nil, 1)
+	if len(sels) == 0 {
+		return SkillSelection{}, false
+	}
+	return sels[0], true
+}
+
+// ResolveSkillForMessage 是 ResolveSkillSelectionForMessage 的简化形式。
+// auto 为 true 表示这次是按消息内容自动选的，前端据此提示「已按内容选用」。
 func ResolveSkillForMessage(ctx context.Context, requestedID, boundID, text string) (SentinelSkill, bool, bool) {
-	if id := strings.TrimSpace(requestedID); id != "" {
-		if s, ok := FindSentinelSkill(id); ok {
-			return s, true, false
-		}
+	sel, ok := ResolveSkillSelectionForMessage(ctx, requestedID, boundID, text)
+	if !ok {
+		return SentinelSkill{}, false, false
 	}
-
-	bound := ""
-	if id := strings.TrimSpace(boundID); id != "" {
-		if s, ok := FindSentinelSkill(id); ok {
-			bound = s.ID
-		}
-	}
-
-	if s, ok := matchSkillByText(text, bound); ok {
-		return s, true, true
-	}
-	if bound != "" {
-		if s, ok := FindSentinelSkill(bound); ok {
-			return s, true, false
-		}
-	}
-	if def := CurrentSentinelSkill(ctx); def != nil {
-		return *def, true, false
-	}
-	return SentinelSkill{}, false, false
-}
-
-// matchSkillByText 按消息内容挑一个「比当前更贴题」的技能；挑不出来就返回 false。
-func matchSkillByText(text, current string) (SentinelSkill, bool) {
-	lower := strings.ToLower(strings.TrimSpace(text))
-	if lower == "" {
-		return SentinelSkill{}, false
-	}
-	var best SentinelSkill
-	bestScore := 0
-	for _, s := range SentinelSkillCatalogCtx(context.Background()) {
-		if s.ID == current {
-			continue
-		}
-		score := skillTextScore(lower, s)
-		if score > bestScore {
-			best, bestScore = s, score
-		}
-	}
-	if bestScore < skillAutoMatchScore {
-		return SentinelSkill{}, false
-	}
-	return best, true
-}
-
-// skillTextScore：点名技能名/ID 视为强信号，特征词每个记 10 分。
-// 入参大小写不敏感（内部统一转小写），避免调用方漏转导致的静默不匹配。
-func skillTextScore(lower string, s SentinelSkill) int {
-	lower = strings.ToLower(lower)
-	if name := strings.ToLower(strings.TrimSpace(s.Name)); name != "" && strings.Contains(lower, name) {
-		return 100
-	}
-	if id := strings.ToLower(strings.TrimSpace(s.ID)); id != "" && strings.Contains(lower, id) {
-		return 90
-	}
-	score := 0
-	for _, kw := range skillAliases[s.ID] {
-		if kw != "" && strings.Contains(lower, kw) {
-			score += 10
-		}
-	}
-	return score
+	return sel.Skill, true, sel.Source == SkillSourceSignal
 }
 
 // skillCatalogFooter 把所有可用技能压成一行一个，随系统提示下发。
-// 模型知道「还有哪些技能」才能回答「你能做什么」，也才能在用户想换领域时
-// 建议换哪个，而不是死守当前这一份清单。
+// 没有默认技能：模型知道「有哪些技能、怎么才会生效」，才能回答「你能做什么」，
+// 并在用户想换领域时建议换哪个。本次没选中任何技能时也照常下发（currentID 为空）。
 func skillCatalogFooter(currentID string) string {
 	all := SentinelSkillCatalogCtx(context.Background())
-	if len(all) <= 1 {
+	if len(all) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n\n【可用审计技能】（当前生效的只有一个，其余可让用户在输入框左侧切换）")
+	b.WriteString("\n\n【可用审计技能】（按内容信号自动匹配，或由用户手动指定；未注入时按通用审计回答）")
 	for _, s := range all {
 		mark := " "
 		if s.ID == currentID {
@@ -451,7 +418,7 @@ func skillCatalogFooter(currentID string) string {
 		}
 		b.WriteString("\n" + mark + " " + s.Name + " " + s.Version + "：" + s.Desc)
 	}
-	b.WriteString("\n（带 * 的是本次已注入的检查清单；用户想换领域时，直接说哪个更合适，不要声称自己能调用工具切换。）")
+	b.WriteString("\n（带 * 的是本次已注入的检查清单；用户想换领域时，说明哪个技能更合适并提示在输入框左侧切换，不要声称自己能调用工具切换。）")
 	return b.String()
 }
 
@@ -467,9 +434,54 @@ type SentinelSkillInput struct {
 	VulnClasses []string `json:"vuln_classes" yaml:"vuln_classes"`
 	Enabled     *bool    `json:"enabled" yaml:"enabled"`
 	Sort        int      `json:"sort" yaml:"sort"`
+	// Signals 词信号、PathSignals 路径信号：入库前经 normalizeSignals 整理（去空白、小写、去重、限长限量）。
+	Signals     []string `json:"signals" yaml:"signals"`
+	PathSignals []string `json:"path_signals" yaml:"path_signals"`
 }
 
-// UpsertSentinelSkill 新建或修改技能。内置技能可以改检查项，但不允许改 id。
+// 信号上限：单项 64 字符、每组 64 项。再长的「信号」不是信号而是一段话，
+// 项数不设限则打分会被单个技能淹没，选择器每次判定也要多扫一堆无效项。
+const (
+	maxSignalItemLen   = 64
+	maxSignalItemCount = 64
+)
+
+// normalizeSignals 整理一组信号：去首尾空白、转小写、去重（保留首次出现的顺序）、丢掉空项，
+// 并校验上限，超限返回中文错误。匹配大小写不敏感，入库前统一小写——库里的值就是「它会被怎样匹配」。
+// 信号内部的空格保留：「sql 注入」「npm install」是短语，压成一个词反而匹配不到。
+// 永远返回非 nil 切片。
+func normalizeSignals(raw []string, label string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		v := strings.ToLower(strings.TrimSpace(item))
+		if v == "" {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		if utf8.RuneCountInString(v) > maxSignalItemLen {
+			return nil, fmt.Errorf("%s「%s」超过 %d 个字符", label, v, maxSignalItemLen)
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	if len(out) > maxSignalItemCount {
+		return nil, fmt.Errorf("%s最多 %d 项（当前 %d 项）", label, maxSignalItemCount, len(out))
+	}
+	return out, nil
+}
+
+// nonNilStrings 把 nil 换成空切片：text[] 两列 NOT NULL，nil 会被 pgx 编码成 NULL 而撞约束。
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+// UpsertSentinelSkill 新建或修改技能。内置技能可以改检查项与信号，但不允许改 id。
 func UpsertSentinelSkill(ctx context.Context, in SentinelSkillInput) (*SentinelSkill, error) {
 	in.ID = strings.TrimSpace(in.ID)
 	in.Name = strings.TrimSpace(in.Name)
@@ -479,6 +491,14 @@ func UpsertSentinelSkill(ctx context.Context, in SentinelSkillInput) (*SentinelS
 	}
 	if in.Prompt == "" {
 		return nil, errors.New("检查项（prompt）不能为空")
+	}
+	signals, err := normalizeSignals(in.Signals, "词信号")
+	if err != nil {
+		return nil, err
+	}
+	pathSignals, err := normalizeSignals(in.PathSignals, "路径信号")
+	if err != nil {
+		return nil, err
 	}
 	if in.ID == "" {
 		in.ID = "custom-" + repo.NewChatID()[:12]
@@ -512,25 +532,16 @@ func UpsertSentinelSkill(ctx context.Context, in SentinelSkillInput) (*SentinelS
 		Builtin:     builtin,
 		Enabled:     enabled,
 		Sort:        in.Sort,
+		Signals:     signals,
+		PathSignals: pathSignals,
 	}
 	if err := repo.Default().Chat().UpsertSkill(ctx, rec); err != nil {
 		return nil, err
 	}
 	InvalidateSentinelSkillCache()
 
-	out := &SentinelSkill{
-		ID:          rec.ID,
-		Name:        rec.Name,
-		Version:     rec.Version,
-		Desc:        rec.Desc,
-		Prompt:      rec.Prompt,
-		Checks:      rec.Checks,
-		VulnClasses: rec.VulnClasses,
-		Builtin:     rec.Builtin,
-		Enabled:     rec.Enabled,
-		Sort:        rec.Sort,
-	}
-	return out, nil
+	out := skillFromRecord(*rec)
+	return &out, nil
 }
 
 // DeleteSentinelSkill 删除自定义技能；内置技能不允许删除（可停用）。

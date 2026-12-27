@@ -1,16 +1,20 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, Button, Collapse, Segmented } from 'antd'
-import { CheckCircle2, Copy, KeyRound, Wrench } from 'lucide-react'
+import type { InputRef } from 'antd'
+import { CheckCircle2, Copy, Download, FileText, KeyRound, Wrench } from 'lucide-react'
 
+import { mcpApi, McpHttpError } from '@/api/mcp'
 import { mcpGovernanceApi } from '@/api/mcpGovernance'
 import { MCP_SCOPE_GROUPS, scopeGroup } from '@/api/apiKeys'
+import PlaygroundPanel from '@/components/mcp/PlaygroundPanel'
+import { describeHttpError, describeNetworkError, retrySecondsOf } from '@/components/mcp/playground'
 import { CodeViewer, copyText, SectionCard, Tag } from '@/components/intel'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
 
-// 接入页签（docs/UI-DESIGN.md §6.8）：端点卡 → 客户端配置片段 → 引导行 → 工具目录。
-// 片段里的密钥一律 <YOUR_API_KEY> 占位，永不包含真实密钥（§9.5）。
+// 接入页签（docs/UI-DESIGN.md §6.8）：端点卡 → 客户端配置片段 → 引导行 → SKILL 行 →
+// 只读试跑台 → 工具目录。片段里的密钥一律 <YOUR_API_KEY> 占位，永不包含真实密钥（§9.5）。
 
 type SnippetClient = 'generic' | 'cursor' | 'claude'
 
@@ -31,6 +35,11 @@ function snippetJson(endpoint: string, client: SnippetClient): string {
 export default function AccessTab() {
   const { toast } = useToast()
   const [client, setClient] = useState<SnippetClient>('generic')
+  // 试跑台与「下载 SKILL」共用的 API Key 明文：只留在这个页签组件的内存里，
+  // 切走页签即卸载清空；不进 URL / localStorage / zustand（硬规则 6）。
+  const [apiKey, setApiKey] = useState('')
+  const keyInputRef = useRef<InputRef>(null)
+  const [downloading, setDownloading] = useState(false)
 
   const endpoint = useMemo(
     () => (typeof window === 'undefined' ? '/api/mcp' : `${window.location.origin}/api/mcp`),
@@ -67,6 +76,38 @@ export default function AccessTab() {
     if (byGroup.has('其它')) ordered.push('其它')
     return ordered.map((g) => ({ group: g, items: byGroup.get(g) ?? [] }))
   }, [overview.data])
+
+  // GET /api/mcp/skill.md 与 MCP 端点同一套 API Key 鉴权；明文 Key 平台无从代取
+  // （只在创建时显示一次），所以由管理员填进试跑台，这里直接用。
+  const onDownloadSkill = async () => {
+    if (!apiKey.trim()) {
+      toast({
+        title: '下载 SKILL.md 需要 API Key',
+        description: '在下方试跑台填入后重试',
+        variant: 'destructive',
+      })
+      keyInputRef.current?.input?.scrollIntoView({ block: 'center' })
+      keyInputRef.current?.focus({ cursor: 'end' })
+      return
+    }
+    setDownloading(true)
+    try {
+      await mcpApi.downloadSkill(apiKey)
+    } catch (e) {
+      // 429 的冷却秒数：Retry-After 跨源读不到时，从服务端文案里取（见 playground.ts retrySecondsOf）
+      const hint =
+        e instanceof McpHttpError
+          ? describeHttpError(
+              e.status,
+              e.message,
+              e.status === 429 ? retrySecondsOf(e.retryAfter, e.message) || null : e.retryAfter,
+            )
+          : describeNetworkError(e)
+      toast({ title: hint.title, description: hint.detail, variant: 'destructive' })
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -122,6 +163,26 @@ export default function AccessTab() {
         先在「密钥」页签创建 API Key（前缀 <code className="font-mono">zr_</code>
         ），再把端点与密钥填进客户端。
       </p>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ink-4">
+        <FileText className="h-3.5 w-3.5 shrink-0" />
+        <span className="min-w-0 flex-1">SKILL.md 是给外部 agent 的使用手册，按工具目录生成、随工具自动更新</span>
+        <Button
+          size="small"
+          loading={downloading}
+          onClick={onDownloadSkill}
+          icon={<Download className="h-3.5 w-3.5" />}
+        >
+          下载 SKILL
+        </Button>
+      </div>
+
+      <PlaygroundPanel
+        apiKey={apiKey}
+        onApiKeyChange={setApiKey}
+        catalogTools={tools}
+        keyInputRef={keyInputRef}
+      />
 
       <SectionCard
         title="工具目录"

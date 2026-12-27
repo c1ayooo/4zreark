@@ -1,11 +1,14 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/service"
@@ -16,9 +19,10 @@ import (
 
 // MCPHandler 把 MCP Streamable HTTP 传输映射到 JSON-RPC 服务。
 //
-//	POST /api/mcp    JSON-RPC 请求（initialize / tools/list / tools/call ...）
-//	GET  /api/mcp    本服务不主动推送 SSE，返回 405
-//	DELETE /api/mcp  无会话状态，返回 204
+//	POST /api/mcp          JSON-RPC 请求（initialize / tools/list / tools/call ...）
+//	GET  /api/mcp          本服务不主动推送 SSE，返回 405
+//	DELETE /api/mcp        无会话状态，返回 204
+//	GET  /api/mcp/skill.md 由工具注册表生成的 SKILL.md（外部 agent 的工作指南）
 //
 // 鉴权不走 JWT：由 middleware.APIKeyMiddleware 校验 API key，
 // 并把绑定项目放进 context，后续工具调用只在这个项目内读取。
@@ -112,4 +116,40 @@ func (h *MCPHandler) post(c *gin.Context) {
 	}
 	c.Header("Content-Type", "application/json; charset=utf-8")
 	c.JSON(http.StatusOK, resp)
+}
+
+// SkillDoc 导出 SKILL.md：正文由服务层按工具注册表生成，工具名、权限、参数
+// 都不在这里手写，注册表变了文档自动跟着变。
+//
+// 可以缓存，但不能用到过期的工具清单：正文带强 ETag（文档内容的 SHA-256），
+// Cache-Control: no-cache 要求每次使用前拿 ETag 重新验证，没变回 304。
+// 注册表一变，文档内容与 ETag 一起变，客户端重新验证时自然拿到新版。
+func (h *MCPHandler) SkillDoc(c *gin.Context) {
+	doc := h.mcp.GenerateSkillDoc()
+	sum := sha256.Sum256([]byte(doc))
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+
+	c.Header("Cache-Control", "no-cache")
+	c.Header("ETag", etag)
+	c.Header("Content-Disposition", `inline; filename="SKILL.md"`)
+	if etagMatches(c.GetHeader("If-None-Match"), etag) {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(doc))
+}
+
+// etagMatches 按 If-None-Match 的语义比较：`*` 全匹配，逗号列表里任一项相等即命中，
+// 比较用弱形式（忽略 W/ 前缀）——GET 的 If-None-Match 本就允许弱比较。
+func etagMatches(header, etag string) bool {
+	if strings.TrimSpace(header) == "" {
+		return false
+	}
+	for _, raw := range strings.Split(header, ",") {
+		tag := strings.TrimPrefix(strings.TrimSpace(raw), "W/")
+		if tag == "*" || tag == etag {
+			return true
+		}
+	}
+	return false
 }

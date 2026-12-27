@@ -177,6 +177,14 @@ func main() {
 	} else if n > 0 {
 		log.Printf("[Sentinel] 已写入 %d 个内置审计技能", n)
 	}
+	// 内置技能信号的启动期兜底（与 migration_sentinel_skill_signals.sql 同闸同回填，只做一次）：
+	// 只换二进制、不跑 apply_all 的升级路径上，信号两列是 EnsureChatSchema 补的空数组、seed
+	// 补不回来，选择器会静默失效——技能只能显式指定。失败不阻断启动，但要说清后果。
+	if n, err := service.BackfillBuiltinSkillSignals(context.Background()); err != nil {
+		log.Printf("[WARN] 内置审计技能信号回填失败（未跑 apply_all 的升级会让技能只能显式指定）: %v", err)
+	} else if n > 0 {
+		log.Printf("[Sentinel] 已为 %d 个内置审计技能回填信号（等价于 migration_sentinel_skill_signals；其余迁移仍需执行 docs/sql/apply_all.sh）", n)
+	}
 
 	// 出网代理解析的数据源：规则同步/工具下载/情报等出网点从这里取代理设置。
 	outbound.SetStore(repo.Default().Settings())

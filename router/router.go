@@ -103,6 +103,8 @@ func registerPublicRoutes(r *gin.Engine, apiGroup *gin.RouterGroup) {
 	apiGroup.POST("/mcp", middleware.APIKeyMiddleware(), mcpHandler.Serve)
 	apiGroup.GET("/mcp", middleware.APIKeyMiddleware(), mcpHandler.Serve)
 	apiGroup.DELETE("/mcp", middleware.APIKeyMiddleware(), mcpHandler.Serve)
+	// SKILL.md 导出：工具清单由注册表生成，与 /api/mcp 同一套 API key 鉴权。
+	apiGroup.GET("/mcp/skill.md", middleware.APIKeyMiddleware(), mcpHandler.SkillDoc)
 
 	// Auth routes (no auth required)
 	authHandler := api.NewAuthHandler()
@@ -1078,7 +1080,6 @@ func registerSentinelRoutes(protected *gin.RouterGroup) {
 		sentinelGroup.GET("/skills/usage", middleware.RequirePermission("sentinel:read"), chatHandler.SkillUsage)
 		sentinelGroup.POST("/skills/import", middleware.RequirePermission("sentinel:write"), chatHandler.ImportSkill)
 		sentinelGroup.POST("/skills", middleware.RequirePermission("sentinel:write"), chatHandler.SaveSkill)
-		sentinelGroup.POST("/skills/default", middleware.RequirePermission("sentinel:write"), sentinelChatHandler.SetDefaultSkill)
 		sentinelGroup.DELETE("/skills/:id", middleware.RequirePermission("sentinel:write"), chatHandler.DeleteSkill)
 
 		sentinelGroup.GET("/conversations", middleware.RequirePermission("sentinel:read"), chatHandler.ListConversations)

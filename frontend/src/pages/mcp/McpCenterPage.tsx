@@ -7,7 +7,8 @@ import AuditTab from './components/AuditTab'
 
 // MCP 中心（docs/UI-DESIGN.md §6.8）：外部 agent 访问本平台的唯一入口。
 // 四页签（接入 / 调用审计 / 密钥 / 安全策略），?tab= 写入 URL，默认接入；
-// 整页管理员可见（路由护栏见 App.tsx /mcp）。🔶 P5 再加聚合工具与只读试跑台。
+// 整页管理员可见（路由护栏见 App.tsx /mcp）。接入页签内含 SKILL 下载与只读试跑台
+// （components/mcp/PlaygroundPanel.tsx，工具白名单硬编码、不含写工具）。
 
 type McpTab = 'access' | 'audit' | 'keys' | 'policy'
 

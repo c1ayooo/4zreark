@@ -71,18 +71,20 @@ func (e *SentinelEvaluator) IsStub() bool { return e.stub }
 func (e *SentinelEvaluator) ModelName() string { return e.model }
 
 // Evaluate 对一条提交跑完整判定流程。
-func (e *SentinelEvaluator) Evaluate(ctx context.Context, commit *repo.GitCommit) (*EvalOutcome, error) {
+//
+// 技能必须由调用方显式传入：skills 为空就是不注入任何技能——没有默认技能，这里也不读任何
+// 「当前默认」。线上判定按提交内容做信号匹配后传入（SelectJudgeSkills），离线评测点名要评的
+// 技能（或用 -auto-skills 走同一个选择器）；两条路都经 skillPromptSuffix 渲染同一份后缀，
+// 保证评测看到的 prompt 与线上完全一致。
+// 技能按次传入而不是挂在评测器上：判定服务的评测器在多次判定之间共享，按次传才不会串。
+func (e *SentinelEvaluator) Evaluate(ctx context.Context, commit *repo.GitCommit, skills ...SkillSelection) (*EvalOutcome, error) {
 	files := ParseDiff(commit.Diff)
 	if skip, reason := ShouldSkip(commit, files); skip {
 		return &EvalOutcome{Skipped: true, SkipReason: reason}, nil
 	}
 
 	pack := BuildPack(commit, files, e.cfg)
-	// 注入当前审计技能（设置里可切）：同一份检查清单同时服务对话与判定。
-	system := sentinelJudgeSystemPrompt
-	if suffix := skillPromptSuffix(ctx); suffix != "" {
-		system += suffix
-	}
+	system := sentinelJudgeSystemPrompt + skillPromptSuffix(skills)
 	run, err := e.graph.Invoke(ctx, JudgePrompt{
 		System: system,
 		User:   pack.Prompt,

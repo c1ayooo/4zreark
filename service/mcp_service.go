@@ -116,6 +116,9 @@ func (s *MCPService) toolRegistry() []mcpToolHandler {
 	out = append(out, s.vulnTools()...)
 	out = append(out, s.pocTools()...)
 	out = append(out, s.enterpriseTools()...)
+	// P5 Agent 面聚合工具（鸟瞰 / 多维检索 / 企业画像 / 资产组 / 策略）：与其它工具
+	// 同一注册表，工具总闸、速率配额、tools/list 权限过滤自动覆盖。
+	out = append(out, s.aggregateTools()...)
 	out = append(out, s.sentinelTools()...)
 	return out
 }

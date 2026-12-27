@@ -39,6 +39,10 @@ func (SentinelCollectArgs) Kind() string { return SentinelCollectJobKind }
 // SentinelJudgeArgs 判定一条提交。
 type SentinelJudgeArgs struct {
 	CommitID int64 `json:"commit_id" river:"unique"`
+	// SkillIDs 是显式指定的审计技能 id（MCP judge_commit 的 skill_ids）；空表示按变更文件自动匹配。
+	// 刻意不带 river:"unique"：作业去重只按 commit_id（有 unique 标签的字段才进去重键），
+	// 同一提交同时只会有一条判定作业，带不带技能都一样。
+	SkillIDs []string `json:"skill_ids,omitempty"`
 }
 
 // Kind 实现 river.JobArgs。
@@ -68,7 +72,7 @@ func (w *sentinelJudgeWorker) Work(ctx context.Context, job *river.Job[SentinelJ
 		return sentinelJobError(err)
 	}
 	defer sentinelGate.Release()
-	_, err := w.judge.Judge(ctx, job.Args.CommitID)
+	_, err := w.judge.Judge(ctx, job.Args.CommitID, job.Args.SkillIDs...)
 	return sentinelJobError(err)
 }
 
@@ -119,6 +123,24 @@ type SentinelQueue struct {
 	pool       *pgxpool.Pool
 	workerMode bool
 	cfg        config.SentinelConfig
+	// judge 是队列对应的判定服务：worker 模式下就是消费 sentinel_judge 的那一个。
+	// 只入队的队列（测试 / 仅控制面）可以为 nil。MCP judge_commit 用它取当前模型名做预检，
+	// 与 worker 实际判定用的是同一个 evaluator，模型名不会两边对不上。
+	judge *SentinelJudge
+}
+
+// JudgeModelName 返回内部判定当前使用的模型名——判定落库与「永不重判」都按它幂等
+// （judgment 表 UNIQUE(commit_id, model)）。队列没挂判定服务或模型不可用时返回空串，
+// 调用方据此跳过按模型名的预检。只读配置、不发模型请求。
+func (q *SentinelQueue) JudgeModelName(ctx context.Context) string {
+	if q == nil || q.judge == nil {
+		return ""
+	}
+	eval, err := q.judge.currentEvaluator(ctx)
+	if err != nil || eval == nil {
+		return ""
+	}
+	return eval.ModelName()
 }
 
 // NewSentinelQueue 初始化 River 客户端；workerMode=false 时仅能入队（控制面只跑采集调度时用）。
@@ -168,7 +190,7 @@ func NewSentinelQueue(ctx context.Context, pool *pgxpool.Pool, cfg config.Sentin
 	if err != nil {
 		return nil, fmt.Errorf("创建提交哨兵 River 客户端失败: %w", err)
 	}
-	return &SentinelQueue{client: client, pool: pool, workerMode: workerMode, cfg: cfg}, nil
+	return &SentinelQueue{client: client, pool: pool, workerMode: workerMode, cfg: cfg, judge: judge}, nil
 }
 
 // Start 启动 Work 循环（非 worker 模式为空操作）。
@@ -241,24 +263,41 @@ const (
 
 // EnqueueJudge 把提交判定放进队列（人工触发路径，最高优先级）。
 func (q *SentinelQueue) EnqueueJudge(ctx context.Context, commitID int64) error {
-	return q.EnqueueJudgePriority(ctx, commitID, SentinelJudgePriorityManual)
+	_, err := q.EnqueueJudgeWithSkills(ctx, commitID, nil)
+	return err
+}
+
+// EnqueueJudgeWithSkills 按人工触发的优先级入队判定；skillIDs 是显式指定的审计技能 id
+// （MCP judge_commit 的 skill_ids），空表示由判定 worker 按变更文件自动匹配。
+//
+// 返回这次是否真的入了队。同一提交已有判定作业在排队、重试或执行时，入队会被去重吸收
+// （返回 false、err 为 nil）：那条作业带的是它入队时的技能，本次指定的技能不会生效，
+// 调用方要据此如实告知用户，不能报成「已入队」。
+func (q *SentinelQueue) EnqueueJudgeWithSkills(ctx context.Context, commitID int64, skillIDs []string) (bool, error) {
+	return q.enqueueJudge(ctx, commitID, skillIDs, SentinelJudgePriorityManual)
 }
 
 // EnqueueJudgePriority 按优先级入队判定。
 func (q *SentinelQueue) EnqueueJudgePriority(ctx context.Context, commitID int64, priority int) error {
+	_, err := q.enqueueJudge(ctx, commitID, nil, priority)
+	return err
+}
+
+func (q *SentinelQueue) enqueueJudge(ctx context.Context, commitID int64, skillIDs []string, priority int) (bool, error) {
 	if q == nil || q.client == nil {
-		return errors.New("提交哨兵队列未初始化")
+		return false, errors.New("提交哨兵队列未初始化")
 	}
-	_, err := q.client.Insert(ctx, SentinelJudgeArgs{CommitID: commitID}, &river.InsertOpts{
+	res, err := q.client.Insert(ctx, SentinelJudgeArgs{CommitID: commitID, SkillIDs: skillIDs}, &river.InsertOpts{
 		Queue:       SentinelJudgeQueueName,
 		MaxAttempts: 3,
 		Priority:    priority,
 		UniqueOpts:  sentinelUniqueOpts(),
 	})
 	if err != nil {
-		return fmt.Errorf("判定任务入队失败: %w", err)
+		return false, fmt.Errorf("判定任务入队失败: %w", err)
 	}
-	return nil
+	// 同提交已有作业时 River 不报错：返回那条已存在的作业并标 UniqueSkippedAsDuplicate。
+	return !res.UniqueSkippedAsDuplicate, nil
 }
 
 func sentinelUniqueOpts() river.UniqueOpts {

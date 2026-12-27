@@ -28,6 +28,7 @@ import {
 } from '@/api/sentinel'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import AIEventsCard from './AIEventsCard'
+import JudgmentSkills from './JudgmentSkills'
 import PocVerifyCard from './PocVerifyCard'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
@@ -751,6 +752,10 @@ export default function CommitsPage() {
                           )}
                         </div>
                       )}
+                      {/* 本次判定注入的技能：随判定记录落库，回看显示当时的技能、选中方式与命中信号 */}
+                      <div className="mt-2 border-t border-border pt-2">
+                        <JudgmentSkills skills={judgment.skills_used} />
+                      </div>
                       <div className="mt-1.5 flex items-center gap-2 text-[10px] text-muted-foreground">
                         <span className="font-mono">
                           tokens {judgment.prompt_tokens}+{judgment.completion_tokens}
