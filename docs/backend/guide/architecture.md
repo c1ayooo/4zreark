@@ -37,7 +37,7 @@ worker 1..N ──:9443 WSS/HTTPS──► master
 ## 任务链路
 
 ```text
-项目种子
+资产组种子
   └─ 手工任务 / 巡航计划
        └─ TaskService.CreateTask
             ├─ collection + auto/staged → CollectionPlanService（阶段子任务）
