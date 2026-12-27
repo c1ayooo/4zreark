@@ -118,7 +118,8 @@ function bypassLineError(raw: string): string | null {
 }
 
 function policyEquals(a: ProxyNodePolicy, b: ProxyNodePolicy): boolean {
-  return a.mode === b.mode && a.node_ids.join(',') === b.node_ids.join(',')
+  // node_ids 后端保证是数组；这里仍兜一层，旧后端在未配置时给的是 null。
+  return a.mode === b.mode && (a.node_ids ?? []).join(',') === (b.node_ids ?? []).join(',')
 }
 
 // 后端探活结论没有独立的 WAF 字段：回显服务返回非 200 时 error 文本为
@@ -200,7 +201,9 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
 
   useEffect(() => {
     if (!savedPolicies) return
-    setDraft({ scan: savedPolicies.scan, osint: savedPolicies.osint, intel: savedPolicies.intel })
+    // 草稿直接喂给节点多选的 value，进状态前把 node_ids 归一成数组。
+    const load = (p: ProxyNodePolicy): ProxyNodePolicy => ({ ...p, node_ids: p.node_ids ?? [] })
+    setDraft({ scan: load(savedPolicies.scan), osint: load(savedPolicies.osint), intel: load(savedPolicies.intel) })
     setBypassText((savedPolicies.bypass_no_proxy ?? []).join('\n'))
     setEnabledOverrides({})
   }, [savedPolicies])

@@ -3,6 +3,7 @@
 // 复用其请求路径与 TS 类型，不另起一套请求、不改 tasks.ts；立即下发复用既有
 // POST /tasks/from-template（api/task_handler.go:467）。
 import { templateApi, type TaskConfig, type TaskTemplate, type TaskTemplateInput } from '@/api/tasks'
+import { isStandaloneType } from '@/lib/scanTypes'
 
 /** 策略实例＝任务模板记录（含 config / updated_at） */
 export type Policy = TaskTemplate
@@ -37,14 +38,13 @@ export const policiesApi = {
   dispatch: (data: Parameters<typeof templateApi.createTask>[0]) => templateApi.createTask(data),
 }
 
-// 只有独立执行器能跑的模块（service/task_executor.go:942-949）：单模块策略直接用该
-// 任务类型；其余组合一律走 custom 流水线——只有 custom 分支会按 scan_types 装配模块
-// （service/task_executor.go:1411 applyScanTypes），各固定类型分支用的是硬编码配置。
-const STANDALONE_TYPES = ['service_detect', 'exposure_scan', 'clue_hunt']
+// 只有独立执行器能跑的模块（清单见 lib/scanTypes.ts）：单模块策略直接用该任务
+// 类型；其余组合一律走 custom 流水线——只有 custom 分支会按 scan_types 装配模块
+// （service/task_executor.go applyScanTypes），各固定类型分支用的是硬编码配置。
 
 /** 从策略的模块集推导下发任务的 type：单独立模块用自身类型，否则 custom */
 export function policyTaskType(config: PolicyConfig): string {
   const modules = config.scan_types ?? config.scanTypes ?? []
-  if (modules.length === 1 && STANDALONE_TYPES.includes(modules[0])) return modules[0]
+  if (modules.length === 1 && isStandaloneType(modules[0])) return modules[0]
   return 'custom'
 }

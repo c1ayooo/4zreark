@@ -123,7 +123,8 @@ export function ScanArsenalPanel({ onDirty }: { onDirty?: (count: number) => voi
 
   const [ids, setIds] = useState<string[]>([])
   useEffect(() => {
-    if (nucleiQuery.data?.data) setIds(nucleiQuery.data.data.ids)
+    // 后端保证 ids 是数组；兜一层 ?? []，旧后端在未配置时给的是 null。
+    if (nucleiQuery.data?.data) setIds(nucleiQuery.data.data.ids ?? [])
   }, [nucleiQuery.data])
 
   const savedIds = nucleiQuery.data?.data?.ids ?? []
@@ -135,7 +136,7 @@ export function ScanArsenalPanel({ onDirty }: { onDirty?: (count: number) => voi
   const saveMutation = useMutation({
     mutationFn: () => scannerApi.saveNucleiDenylist(ids),
     onSuccess: (res) => {
-      setIds(res.data.ids)
+      setIds(res.data.ids ?? [])
       queryClient.invalidateQueries({ queryKey: ['nuclei-denylist'] })
       toast({ title: '已保存，新任务创建时生效' })
     },

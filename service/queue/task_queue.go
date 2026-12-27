@@ -515,10 +515,14 @@ func (q *TaskQueue) GetStats(ctx context.Context) (map[string]interface{}, error
 	if pending < 0 {
 		pending = 0
 	}
+	// completed / failed 给队列页的「总处理量 / 成功率」留出遗留作业那一份；
+	// 现役作业在 River，由 service.QueueStatsView 叠加。
 	return map[string]interface{}{
 		"pending":     pending,
 		"scheduled":   scheduled,
 		"processing":  counts[repo.JobRunning],
+		"completed":   counts[repo.JobDone],
+		"failed":      counts[repo.JobFailed],
 		"dead_letter": counts[repo.JobDead],
 		"workers":     q.Workers(),
 	}, nil

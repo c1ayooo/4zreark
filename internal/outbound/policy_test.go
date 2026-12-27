@@ -98,6 +98,50 @@ func TestValidatePoliciesAcceptsAndNormalizes(t *testing.T) {
 	}
 }
 
+// 全新安装时三个域都是零值：接口必须给 "node_ids": [] 而不是 null——
+// 前端按数组取值（ProxyPoolPanel 的 join），null 会让设置页整页崩溃。
+func TestDomainPolicyMarshalsEmptyNodeIDsAsArray(t *testing.T) {
+	raw, err := json.Marshal(PolicyConfig{})
+	if err != nil {
+		t.Fatalf("Marshal(PolicyConfig{{}}): %v", err)
+	}
+	for _, want := range []string{
+		`"scan":{"mode":"","node_ids":[]}`,
+		`"osint":{"mode":"","node_ids":[]}`,
+		`"intel":{"mode":"","node_ids":[]}`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("Marshal(PolicyConfig{}) = %s, 应包含 %s", raw, want)
+		}
+	}
+
+	// 已配置的域原样输出，且往返不丢节点。
+	cfg, err := ValidatePolicies(PolicyConfig{
+		Scan:  DomainPolicy{Mode: PolicyModeNode, NodeIDs: []int64{7, 8}},
+		Intel: DomainPolicy{Mode: PolicyModeDirect},
+	})
+	if err != nil {
+		t.Fatalf("ValidatePolicies: %v", err)
+	}
+	raw, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if want := `"scan":{"mode":"node","node_ids":[7,8]}`; !strings.Contains(string(raw), want) {
+		t.Fatalf("Marshal = %s, 应包含 %s", raw, want)
+	}
+	if want := `"intel":{"mode":"direct","node_ids":[]}`; !strings.Contains(string(raw), want) {
+		t.Fatalf("Marshal = %s, 应包含 %s", raw, want)
+	}
+	var back PolicyConfig
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(back.Scan.NodeIDs) != 2 || back.Scan.NodeIDs[1] != 8 {
+		t.Fatalf("往返后 scan.node_ids = %v", back.Scan.NodeIDs)
+	}
+}
+
 func TestValidatePoliciesRejects(t *testing.T) {
 	cases := []struct {
 		name string

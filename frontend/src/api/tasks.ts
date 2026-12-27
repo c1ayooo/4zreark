@@ -405,6 +405,8 @@ export const templateApi = {
     name: string
     targets: string[]
     target_type: string
+    /** 可选：只保留模板里的这些模块（必须是模板模块集的子集）；不传＝原样拷贝模板配置 */
+    scan_types?: string[]
   }): Promise<ApiResponse<{ id: string }>> => api.post('/tasks/from-template', data),
 }
 

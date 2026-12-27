@@ -1,10 +1,11 @@
 package api
 
 import (
-	"github.com/c1ayooo/4zreark/repo"
+	"strconv"
+
+	"github.com/c1ayooo/4zreark/service"
 	"github.com/c1ayooo/4zreark/service/queue"
 	"github.com/c1ayooo/4zreark/utils"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -70,14 +71,12 @@ func (h *QueueHandler) GetStats(c *gin.Context) {
 		return
 	}
 
-	// River 的失败终态（discarded）不在 task_jobs 里，单独补一个计数，
-	// 队列页才能看到「重试耗尽」的扫描/AI 判定作业，而不是只看到通用队列死信。
-	if r := repo.Default(); r != nil && r.Pool() != nil {
-		var discarded int
-		if qerr := r.Pool().QueryRow(ctx,
-			`select count(*) from river_job where state = 'discarded'`).Scan(&discarded); qerr == nil {
-			stats["river_discarded"] = discarded
-		}
+	// 现役作业都在 River，task_jobs 只剩遗留：按 river_job 补齐队列页要的
+	// 已完成 / 失败 / 总处理量 / Worker 位（口径见 service/queue_stats.go）。
+	stats, err = service.QueueStatsView(ctx, stats)
+	if err != nil {
+		utils.InternalError(c, "获取统计失败: "+err.Error())
+		return
 	}
 
 	utils.Success(c, stats)

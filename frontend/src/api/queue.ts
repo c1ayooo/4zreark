@@ -19,15 +19,23 @@ export interface QueueTask {
   completedAt?: string
 }
 
-// 队列统计
+// 队列统计（GET /api/queue/stats）。现役作业都在 River，口径见
+// service/queue_stats.go：totalProcessed = completed + failed，为 0 时成功率无意义。
 export interface QueueStats {
+  /** 还没开跑的作业：等待领取 ＋ 延迟未到期 ＋ 待重试 */
   pending: number
+  /** 其中延迟未到期的明细 */
+  scheduled?: number
   processing: number
   completed: number
+  /** 非成功终态：重试耗尽 ＋ 人工取消 */
   failed: number
+  /** 重试耗尽的作业，死信页签按它计数 */
   deadletter: number
   totalProcessed: number
+  /** 已完成作业的平均耗时（毫秒），无样本为 0 */
   averageProcessTime: number
+  /** 执行中的作业数 / 当前生效的并发预算总量（未装配时为 0） */
   workersActive: number
   workersTotal: number
 }

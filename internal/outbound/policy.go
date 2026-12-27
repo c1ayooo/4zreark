@@ -22,6 +22,7 @@ package outbound
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -86,6 +87,19 @@ func domainOf(module string) string {
 type DomainPolicy struct {
 	Mode    string  `json:"mode"`     // ""（未配置，回落存量）/ direct / node / rotate
 	NodeIDs []int64 `json:"node_ids"` // node / rotate 引用的节点 id（proxy_nodes.id）
+}
+
+// MarshalJSON 让未配置 / 直连的域也输出 "node_ids": []。接口契约里它是数组
+// （前端 ProxyNodePolicy.node_ids 与 agent 客户端都按数组取值），而 Go 的 nil
+// 切片默认序列化成 null——全新安装时三个域都是零值，设置页曾因对 null 取
+// join 而整页崩溃。只影响输出，反序列化仍按默认规则。
+func (p DomainPolicy) MarshalJSON() ([]byte, error) {
+	type plain DomainPolicy
+	out := plain(p)
+	if out.NodeIDs == nil {
+		out.NodeIDs = []int64{}
+	}
+	return json.Marshal(out)
 }
 
 // PolicyConfig network.proxy.policies 的存储结构。键名即域名的平铺结构

@@ -21,6 +21,8 @@ import {
 import dayjs from 'dayjs'
 
 import { policiesApi, policyTaskType, type Policy, type PolicyConfig, type PolicyInput } from '@/api/policies'
+import { taskApi } from '@/api/tasks'
+import { isStandaloneType, splitScanTypes, STANDALONE_LABELS, type StandaloneType } from '@/lib/scanTypes'
 import { dictionaryApi, type Dictionary } from '@/api/sources'
 import { assetApi, type AssetProject } from '@/api/assets'
 import EmptyState from '@/components/common/EmptyState'
@@ -126,14 +128,40 @@ function normalizeConfig(raw: unknown): PolicyConfig {
 
 // 「立即下发」守卫：非 custom 且 scan_types 是多模块组合的模板，下发只跑固定类型
 // 的硬编码分支（见 openDispatch 注释）。custom 走 applyScanTypes 装配、多模块没问题；
-// service_detect / exposure_scan / clue_hunt 是独立执行器类型，policyTaskType 只在
-// 单模块时产出它们，同样不受影响。
-const SINGLE_MODULE_TYPES = new Set(['service_detect', 'exposure_scan', 'clue_hunt'])
-
+// 单模块的独立执行器策略（服务识别等）就是该类型本身，同样不受影响。
 function dispatchMismatched(p: Policy): boolean {
-  if (p.type === 'custom' || SINGLE_MODULE_TYPES.has(p.type)) return false
+  if (p.type === 'custom' || isStandaloneType(p.type)) return false
   const modules = [...new Set((p.config?.scan_types ?? p.config?.scanTypes ?? []) as string[])]
   return modules.length > 1
+}
+
+// 下发怎么拆单：流水线部分经 /tasks/from-template 建 1 个任务（策略里没有流水线
+// 模块时不建——空模块的 custom 任务起不来），每个独立执行器类型再各建 1 个。
+// 单模块策略就是独立类型本身，from-template 已按该类型建任务，不重复。
+// 弹窗的任务数提示与实际下发共用这一份判断。
+function dispatchPlan(p: Policy): {
+  pipelineTypes: string[]
+  withPipeline: boolean
+  extras: StandaloneType[]
+} {
+  const { pipelineTypes, standaloneTypes } = splitScanTypes(
+    p.config?.scan_types ?? p.config?.scanTypes ?? [],
+  )
+  const extras = isStandaloneType(p.type) ? [] : standaloneTypes
+  return { pipelineTypes, withPipeline: pipelineTypes.length > 0 || extras.length === 0, extras }
+}
+
+/** 下发弹窗里的拆单提示：会建多个任务时才出现，提前说明会看到几条任务。 */
+function DispatchSplitNote({ policy }: { policy: Policy }) {
+  const plan = dispatchPlan(policy)
+  const total = Number(plan.withPipeline) + plan.extras.length
+  if (total <= 1) return null
+  return (
+    <p className="text-xs text-ink-5">
+      将拆成 {total} 个任务，{plan.extras.map((t) => STANDALONE_LABELS[t]).join('、')}
+      是独立执行器，各跑一个任务
+    </p>
+  )
 }
 
 // 目标类型判定（与 TaskCreateForm 同口径）：域名 / IP / CIDR 混填，类型不一致报 mixed
@@ -341,16 +369,76 @@ export default function PolicyPage() {
       toast({ title: '删除策略失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' }),
   })
 
+  // 策略里同时勾了流水线模块与独立执行器类型（服务识别 / 暴露面探测 / 存量线索）时，
+  // 按任务创建表单的同一规则拆单：流水线部分走 /tasks/from-template，独立类型各建
+  // 一个任务。两者不是同一个执行器，合在一个任务里独立类型会被静默丢弃——三档预设
+  // 里的服务识别 / 暴露面探测 / 存量线索此前就是这样不跑的。
   const dispatchMutation = useMutation({
-    mutationFn: policiesApi.dispatch,
-    onSuccess: () => {
-      toast({ title: '任务已下发', description: '可在任务列表查看进度' })
+    mutationFn: async (input: {
+      policy: Policy
+      projectId: number
+      name: string
+      targets: string[]
+      targetType: string
+    }) => {
+      const { pipelineTypes, withPipeline, extras } = dispatchPlan(input.policy)
+      let created = 0
+      let failed = 0
+      if (withPipeline) {
+        try {
+          await policiesApi.dispatch({
+            template_id: input.policy.id,
+            project_id: input.projectId,
+            name: input.name,
+            targets: input.targets,
+            target_type: input.targetType,
+            // 拆单时流水线任务只带流水线模块，与任务创建表单一致——不传的话 from-template
+            // 原样拷贝策略配置，独立类型会留在这个任务的配置里，可它并不在这里执行
+            ...(extras.length > 0 ? { scan_types: pipelineTypes } : {}),
+          })
+          created++
+        } catch (e) {
+          failed++
+          toast({ title: '流水线任务下发失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' })
+        }
+      }
+      for (const t of extras) {
+        try {
+          await taskApi.createTask({
+            name: `${input.name} · ${STANDALONE_LABELS[t]}`,
+            projectId: input.projectId,
+            type: t,
+            targets: input.targets,
+            targetType: input.targetType,
+            description: input.policy.description,
+            config: { ...input.policy.config, scan_types: [t] },
+          })
+          created++
+        } catch (e) {
+          failed++
+          toast({
+            title: `${STANDALONE_LABELS[t]}任务下发失败`,
+            description: getErrorMessage(e, '请稍后重试'),
+            variant: 'destructive',
+          })
+        }
+      }
+      return { created, failed, split: extras.map((t) => STANDALONE_LABELS[t]) }
+    },
+    onSuccess: ({ created, failed, split }) => {
+      if (created === 0) return
+      toast({
+        title: failed > 0 ? `已下发 ${created}/${created + failed} 个任务` : `已下发 ${created} 个任务`,
+        // 只点名本次真正拆出去的独立执行器
+        description:
+          split.length > 0
+            ? `${split.join(' / ')}是独立执行器，已${split.length > 1 ? '各自' : ''}拆成一个任务`
+            : '可在任务列表查看进度',
+      })
       queryClient.invalidateQueries({ queryKey: ['tasks'] })
       setDispatching(null)
       navigate('/tasks')
     },
-    onError: (e) =>
-      toast({ title: '下发失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' }),
   })
 
   const setCfg = (patch: Partial<PolicyConfig>) =>
@@ -492,11 +580,11 @@ export default function PolicyPage() {
     }
     const types = [...new Set(targets.map(detectTargetType))]
     dispatchMutation.mutate({
-      template_id: dispatching.id,
-      project_id: dispatchForm.projectId,
+      policy: dispatching,
+      projectId: dispatchForm.projectId,
       name,
       targets,
-      target_type: types.length === 1 ? types[0] : 'mixed',
+      targetType: types.length === 1 ? types[0] : 'mixed',
     })
   }
 
@@ -966,6 +1054,7 @@ export default function PolicyPage() {
           <p className="text-xs text-ink-5">
             按策略配置对目标执行一轮采集；下发不回写策略。
           </p>
+          {dispatching && <DispatchSplitNote policy={dispatching} />}
           <div className="space-y-1.5">
             <label className="text-xs text-ink-5">
               归属资产组 <span className="text-poison-text">*</span>

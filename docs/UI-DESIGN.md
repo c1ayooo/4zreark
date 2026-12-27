@@ -711,6 +711,14 @@ ARL `Policy.vue`：三档预设 ＋ 四面板 ＋ 立即下发。挂信息收集
 **立即下发**：行内 `立即下发` 打开轻量表单——归属资产组 ＋ 目标（`targets` ＋ `target_type`）＋ 任务名
 （默认 `策略名 · MM-DD`）；提交走既有 `POST /api/tasks/from-template`
 （`templateApi.createTask`，`frontend/src/api/tasks.ts:390`），成功后 toast ＋ 跳 `/tasks`。下发不回写策略。
+**拆单**（✅ 2026-12-27 修复）：服务识别 / 暴露面探测 / 存量线索是独立执行器（各有固定分支），与
+流水线模块不是同一个执行器，合在一个任务里会被流水线静默丢弃。策略里两者都勾了时，下发与任务
+创建表单按同一规则拆单（`frontend/src/lib/scanTypes.ts` 的 `splitScanTypes` 是唯一事实源）：流水线
+部分走 `from-template` 建 1 个任务（拆单时带 `scan_types` 只保留流水线模块，任务的模块集如实反映
+它跑了什么），每个独立类型再经 `POST /api/tasks` 各建 1 个（任务名
+`策略名 · MM-DD · 服务识别`）；策略只有独立类型时不建流水线任务；单模块策略就是该独立类型本身，
+不重复建。弹窗在会建多个任务时提前提示「将拆成 N 个任务」，toast 报「已下发 N 个任务」。三档预设里
+的 服务识别 / 暴露面探测 / 存量线索由此真正执行。
 下发前两道前端守卫（✅ 2026-12-27）：① `type` 非 custom 且 `scan_types` 为多模块组合的旧「任务模板」
 直接拒绝下发并引导先编辑保存（`/tasks/from-template` 按模板原 `type` 建任务，固定类型分支按硬编码配置
 执行、忽略 `scan_types`，仅 custom 走 `applyScanTypes` 装配，`service/task_executor.go:942-949`）；
@@ -1325,6 +1333,11 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
   - `scan` 队列不在编辑范围：其并发由节点 `max_tasks` 决定、预算压减从不动 `scan`（AGENTS §4.4）——
     行内只提示去节点页调整；
   - 管理器未装配（非 master/all）时 GET 返回 403，页面横幅展示后端中文错误＋重试。
+- **队列页统计卡口径**（✅ 2026-12-27 修复）：`GET /api/queue/stats` 以 `river_job` 为准
+  （`service/queue_stats.go`；`task_jobs` 只剩遗留作业、按项叠加）——等待中＝等待领取＋延迟未到期
+  ＋待重试；已完成 / 失败＝成功终态 / 重试耗尽＋人工取消；死信＝重试耗尽；总处理量＝已完成＋失败，
+  成功率＝1 − 失败 / 总处理量，0 条样本显示「-」而不是 100%；Worker 位＝执行中 / 当前生效的并发预算
+  总量；平均处理时间＝已完成作业最近一次尝试的毫秒均值，无样本显示「-」。
 
 ### 6.23 代码审计技能 `/sentinel/skills`（✅ 2026-12-27 定案，✅ 同日前端实现；契约见 arl-baseline §6 P5「代码审计技能按需路由」＋ §8 不变量）
 

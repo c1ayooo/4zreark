@@ -9,6 +9,7 @@ import { nodeApi } from '@/api/nodes'
 import { useToast } from '@/components/ui/use-toast'
 import { Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { splitScanTypes, STANDALONE_LABELS } from '@/lib/scanTypes'
 
 // 扫描类型全集（含独立任务类型：服务识别 / 暴露面探测 / 存量线索）
 const scanTypes = [
@@ -239,11 +240,8 @@ export default function TaskCreateForm({
 
     // 独立执行器类型（服务识别/暴露面探测/存量线索）与流水线阶段不同执行器，
     // 勾选组合时自动拆成多个任务一次提交：流水线阶段合一个 custom 任务，
-    // 每个独立类型单独一个任务——不再限制「只能勾一项」。
-    const selected = formData.config.scanTypes || []
-    const STANDALONE = ['service_detect', 'exposure_scan', 'clue_hunt']
-    const standaloneTypes = selected.filter((t) => STANDALONE.includes(t))
-    const pipelineTypes = selected.filter((t) => !STANDALONE.includes(t))
+    // 每个独立类型单独一个任务——不再限制「只能勾一项」。拆分规则见 lib/scanTypes.ts。
+    const { pipelineTypes, standaloneTypes } = splitScanTypes(formData.config.scanTypes || [])
 
     const jobs: Array<{ label: string; type: string; config: TaskConfig }> = []
     if (isCollection) {
@@ -261,14 +259,9 @@ export default function TaskCreateForm({
         config: { ...formData.config, scanTypes: pipelineTypes },
       })
     }
-    const standaloneLabels: Record<string, string> = {
-      service_detect: '服务识别',
-      exposure_scan: '暴露面探测',
-      clue_hunt: '存量线索',
-    }
     for (const t of standaloneTypes) {
       jobs.push({
-        label: ` · ${standaloneLabels[t]}`,
+        label: ` · ${STANDALONE_LABELS[t]}`,
         type: t,
         config: { ...formData.config, scanTypes: [t] },
       })

@@ -162,6 +162,9 @@ export default function QueuePage() {
   })
 
   const stats = statsData?.data
+  // 成功率只在有已处理样本时才有意义：0 条样本显示「-」，不能把 0/0 算成 100%。
+  const processed = stats?.totalProcessed ?? 0
+  const successRate = processed > 0 ? Math.round(100 - ((stats?.failed ?? 0) / processed) * 100) : null
   const processing = processingData?.data || []
   const pending = pendingData?.data?.list || []
   const pendingTotal = pendingData?.data?.total || 0
@@ -292,15 +295,10 @@ export default function QueuePage() {
                   >
                     <div className="flex items-center gap-4">
                       <div className="flex-1">
-                        <Progress
-                          percent={
-                            100 - (stats?.failed || 0) / Math.max(stats?.totalProcessed || 1, 1) * 100
-                          }
-                          showInfo={false}
-                        />
+                        <Progress percent={successRate ?? 0} showInfo={false} />
                       </div>
                       <span className="text-2xl font-bold text-green-600">
-                        {Math.round(100 - (stats?.failed || 0) / Math.max(stats?.totalProcessed || 1, 1) * 100)}%
+                        {successRate === null ? '-' : `${successRate}%`}
                       </span>
                     </div>
                   </Card>
