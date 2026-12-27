@@ -77,6 +77,12 @@ type Service struct {
 	// 池启用后固定指纹键：换号不使已存 findings 指纹失效
 	fingerprintKeyFixed bool
 	fixedFingerprintKey string
+	// 调用方注入的 search provider / 检测器（测试替身），构造后不变。非 nil 时
+	// UpdateSettings 与 Token 池轮换都沿用它们，不按新设置重建真实客户端：注入方要的
+	// 是「设置怎么变都用这一个」。此前设置一变就被换成真实 *Client，单测在设置更新后的
+	// 那一轮会真的去请求 GitHub，耗时取决于网络与请求间隔，网络差时整轮超时。
+	injectedClient   searchProvider
+	injectedDetector secretDetector
 
 	mu        sync.Mutex
 	settings  Settings
@@ -131,6 +137,36 @@ func (s *Service) SetTokenPool(picker tokenPicker) {
 	s.picker = picker
 }
 
+// clientFor 按设置取 search provider：注入过的沿用注入的，否则按设置建真实客户端。
+func (s *Service) clientFor(settings Settings) (searchProvider, error) {
+	if s.injectedClient != nil {
+		return s.injectedClient, nil
+	}
+	client, err := NewClient(settings)
+	if err != nil {
+		return nil, err
+	}
+	// 进程级共享的 search 限速器随设置更新保留（SetSearchLimiter 的约定）。此前这里
+	// 重建的客户端没有重新挂上限速器：界面上改一次监控设置，限速就悄悄失效，
+	// 要等下一次 SetSearchLimiter 才恢复。
+	s.mu.Lock()
+	limiter := s.searchLimiter
+	s.mu.Unlock()
+	client.SetSearchLimiter(limiter)
+	return client, nil
+}
+
+// detectorFor 按设置取检测器：注入过的沿用注入的；未配置 token 时为 nil。
+func (s *Service) detectorFor(settings Settings) (secretDetector, error) {
+	if s.injectedDetector != nil {
+		return s.injectedDetector, nil
+	}
+	if !settings.Configured() {
+		return nil, nil
+	}
+	return NewDetector(settings)
+}
+
 func newService(store persistence, settings Settings, provider searchProvider, detector secretDetector, logger *lz.Logger) (*Service, error) {
 	if store == nil {
 		return nil, errors.New("github leak persistence is required")
@@ -142,6 +178,7 @@ func newService(store persistence, settings Settings, provider searchProvider, d
 	if err != nil {
 		return nil, err
 	}
+	injectedClient, injectedDetector := provider, detector
 	if provider == nil {
 		provider, err = NewClient(normalized)
 		if err != nil {
@@ -157,6 +194,8 @@ func newService(store persistence, settings Settings, provider searchProvider, d
 	logDetectorRules(logger, detector)
 	return &Service{
 		store: store, settings: normalized, client: provider, detector: detector, logger: logger,
+		// 只有调用方显式传入的才算注入；上面按设置补建的真实客户端不算。
+		injectedClient: injectedClient, injectedDetector: injectedDetector,
 		queue: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 	}, nil
 }
@@ -241,16 +280,13 @@ func (s *Service) UpdateSettings(settings Settings) error {
 	if err != nil {
 		return err
 	}
-	client, err := NewClient(normalized)
+	client, err := s.clientFor(normalized)
 	if err != nil {
 		return err
 	}
-	var detector secretDetector
-	if normalized.Configured() {
-		detector, err = NewDetector(normalized)
-		if err != nil {
-			return err
-		}
+	detector, err := s.detectorFor(normalized)
+	if err != nil {
+		return err
 	}
 	logDetectorRules(s.logger, detector)
 	next := &runtimeConfig{settings: normalized, client: client, detector: detector}
