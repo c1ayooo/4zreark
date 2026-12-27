@@ -116,12 +116,15 @@ func (r *Repo) ListEnterpriseICPFilings(ctx context.Context, f EnterpriseICPFilt
 	}
 
 	args = append(args, pageSize, (page-1)*pageSize)
+	// 按 lower(domain) 排序而不是 domain：部署镜像 postgres:16-alpine 是 musl，
+	// en_US.utf8 实际按码点排（大写在前），glibc 镜像才是大小写不敏感——两种库上
+	// 同一句话的分页顺序不一样。取小写后两库名义顺序一致，分页才稳定。
 	rows, err := r.pool.Query(ctx, `
 	SELECT f.id, f.query_id, f.project_id, f.domain, f.main_licence, f.service_licence, f.unit_name,
 	       f.nature_name, f.content_type, f.leader_name, f.update_record_time, f.created_at
 	  FROM icp_filings f
 	 WHERE `+where+`
-	 ORDER BY f.domain, f.id
+	 ORDER BY lower(f.domain), f.id
 	 LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询企业关联备案失败: %w", err)
