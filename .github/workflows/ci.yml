@@ -49,6 +49,9 @@ jobs:
 
     env:
       ZRE_PG_PASSWORD: ci-pg-password
+      # githubleak 的 store 用例不走 config.LoadConfig，只认 testpostgres 的 TEST_POSTGRES_DSN：
+      # 不设就整批静默跳过，门禁等于没跑。与 ZRE_PG_PASSWORD 指向同一个 service。
+      TEST_POSTGRES_DSN: postgres://zre:ci-pg-password@127.0.0.1:25433/zreark?sslmode=disable
 
     steps:
       - uses: actions/checkout@v4

@@ -143,7 +143,7 @@
 | 确定性缺陷（§7.3） | 3 | `TestReplayScanResults`、`TestG5RelationsAndEvents`、`TestSiteListWithRecentRecords` |
 | 确定性缺陷（§7.4） | 2 | `TestRolePermissions`、`TestRequirePermissionMiddleware` |
 | 空库缺运行时对象 | 2 | `TestProjectLifecycleAndSeedRestart`（`river_job` 由应用启动时建）、`TestFingerprintRulePage`（依赖启动时同步的 dddd 规则） |
-| 环境限制 | 3 | `internal/githubleak` 三个 store 用例，需要 pgvector |
+| 环境限制 | 3 | `internal/githubleak` 三个 store 用例，需要 pgvector【更正 2026-12-28：与 pgvector 无关。把 `TEST_POSTGRES_DSN` 真正指上去后，这三个用例在 `postgres:16-alpine` 与 `pgvector/pgvector:pg16` 上失败样貌相同——隔离库缺 `projects` 表，`NewStore` 的存量回填 UPDATE 引用它；此前因没设该变量一直静默跳过，从未真正跑过。已在用例公共助手 `openTestDB` 里预建该表，`scripts/ci_db.sh` 与 ci.yml 同时导出 `TEST_POSTGRES_DSN`，本仓不依赖 pgvector】 |
 | 已知存量 | 1 | `TestProbeFallsBackToMobileUA` |
 | 未定性 | 1 | `TestProbeHTTPAndCertBoundedRetries` |
 
