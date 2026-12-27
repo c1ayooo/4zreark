@@ -138,7 +138,7 @@ export default function CommandPalette() {
         icon: Folder,
         go: () => navigate(`/projects/${p.id}`),
       }))
-    if (projectItems.length > 0) out.push({ label: '项目', items: projectItems })
+    if (projectItems.length > 0) out.push({ label: '资产组', items: projectItems })
 
     return out
   }, [q, intelQ.data, assetsQ.data, tasksQ.data, projectsQ.data, navigate])
@@ -298,7 +298,7 @@ export default function CommandPalette() {
           {searching && <div className="px-3 py-3 text-xs text-ink-5">搜索中…</div>}
           {noResults && (
             <div className="px-3 py-6 text-center text-xs text-ink-5">
-              未找到匹配的情报、资产、任务或项目
+              未找到匹配的情报、资产、任务或资产组
             </div>
           )}
           <div className="sticky bottom-0 flex items-center gap-3 border-t border-line-soft bg-s2 px-3 py-1.5 text-[11px] text-ink-6">

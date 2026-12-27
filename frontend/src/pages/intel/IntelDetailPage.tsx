@@ -382,7 +382,7 @@ export default function IntelDetailPage() {
           <button
             type="button"
             onClick={() => navigate('/intel?mine=1')}
-            title="命中我方资产：关注词库或项目内真实资产命中，点击查看全部命中情报"
+            title="命中我方资产：关注词库或资产组内真实资产命中，点击查看全部命中情报"
             className="inline-flex h-7 shrink-0 items-center gap-1 rounded-ctl border border-warn bg-transparent px-2 text-xs leading-none text-warn-text transition-colors hover:bg-s2"
           >
             <Crosshair className="h-3.5 w-3.5" aria-hidden />

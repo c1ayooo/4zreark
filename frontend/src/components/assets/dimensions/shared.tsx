@@ -85,7 +85,7 @@ export function DimensionShell<T>({
       <EmptyState
         icon={empty.icon ?? Boxes}
         title="先选择一个资产组"
-        description="服务 / 证书 / 文件泄露 / C段 / 指纹统计 / WIH 六个维度按资产组统计，维度口径不跨项目。"
+        description="服务 / 证书 / 文件泄露 / C段 / 指纹统计 / WIH 六个维度按资产组统计，维度口径不跨资产组。"
         hints={['在「更多筛选」里选定具体资产组，再回到本页签']}
         className="border-0"
       />

@@ -453,7 +453,7 @@ function ProjectBreakdownPanel({ panels }: { panels?: DashboardPanels }) {
 
   const columns = [
     {
-      title: '项目',
+      title: '资产组',
       key: 'name',
       render: (_: unknown, row: { id: number; name: string; code: string }) => (
         <Link to={`/projects/${row.id}`} className="hover:text-primary">
@@ -528,9 +528,9 @@ function ProjectBreakdownPanel({ panels }: { panels?: DashboardPanels }) {
 
   return (
     <Panel
-      title="项目资产分布"
+      title="资产组资产分布"
       meta="种子 → 站点 → 巡检 → 接口面"
-      action={{ to: '/projects', label: '查看项目' }}
+      action={{ to: '/projects', label: '查看资产组' }}
     >
       <div className="overflow-x-auto">
         <Table
@@ -539,7 +539,7 @@ function ProjectBreakdownPanel({ panels }: { panels?: DashboardPanels }) {
           columns={columns}
           dataSource={rows}
           pagination={false}
-          locale={{ emptyText: '暂无项目' }}
+          locale={{ emptyText: '暂无资产组' }}
         />
       </div>
     </Panel>

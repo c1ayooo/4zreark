@@ -123,7 +123,7 @@ const SCOPES: { value: AssetScopeTier; label: string; title?: string }[] = [
   { value: 'project', label: '指定资产组' },
   { value: 'group', label: '按集团' },
   { value: 'managed', label: '已纳管', title: '只看已确认可达的资产' },
-  { value: 'all', label: '全库', title: '跨项目全量检索，仅管理员与操作员可用' },
+  { value: 'all', label: '全库', title: '跨资产组全量检索，仅管理员与操作员可用' },
 ]
 
 const VIEWS: { value: AssetView; label: string; title?: string }[] = [
@@ -262,7 +262,7 @@ type ColumnResponsive = NonNullable<
 const RESPONSIVE_BY_KIND: Record<string, Record<string, ColumnResponsive>> = {
   // 站点展开（入口粒度）：入口/连通常显
   siteExpanded: {
-    项目: ['lg'],
+    资产组: ['lg'],
     最近发现: ['md'],
     记录数: ['sm'],
     协议: ['md'],
@@ -270,20 +270,20 @@ const RESPONSIVE_BY_KIND: Record<string, Record<string, ColumnResponsive>> = {
   // 原始记录：记录本体 + 状态码常显
   record: {
     'IP / 服务': ['xl'],
-    项目: ['lg'],
+    资产组: ['lg'],
     观察时间: ['lg'],
     标题: ['md'],
     '来源 / 方法': ['md'],
     状态码: ['sm'],
   },
   domain: {
-    项目: ['lg'],
+    资产组: ['lg'],
     最近发现: ['md'],
     可达: ['md'],
     站点数: ['sm'],
   },
   ip: {
-    项目: ['lg'],
+    资产组: ['lg'],
     最近发现: ['md'],
     域名数: ['sm'],
     站点数: ['sm'],
@@ -864,7 +864,7 @@ export default function AssetsPage() {
     if (kind === 'site') {
       const sites = siteSubset ?? (items as Site[])
       rows = [
-        ['域名', '标题', 'IP', '协议', '端口', '状态码', '状态', '风险', '记录数', '项目'],
+        ['域名', '标题', 'IP', '协议', '端口', '状态码', '状态', '风险', '记录数', '资产组'],
         ...sites.map((s) => [
           s.host, s.title, s.ip, s.protocol, s.port, s.http_status,
           stateLabel[s.state] ?? s.state, `${priorityLabel(s.priority)} ${s.risk_score}`,
@@ -873,7 +873,7 @@ export default function AssetsPage() {
       ]
     } else if (kind === 'record') {
       rows = [
-        ['URL', '方法', '接口', '爬虫', '来源', '采集器', '状态码', '主机', 'IP', '观察时间', '项目'],
+        ['URL', '方法', '接口', '爬虫', '来源', '采集器', '状态码', '主机', 'IP', '观察时间', '资产组'],
         ...(items as RawRecordRow[]).map((r) => [
           r.value, r.method || 'GET', r.is_interface ? '是' : '否', r.is_crawler ? '是' : '否',
           r.source, r.collector || '', r.status_code, `${r.host}:${r.port}`, r.ip, r.observed_at, r.project_name,
@@ -882,7 +882,7 @@ export default function AssetsPage() {
     } else if (kind === 'domain') {
       rows = [
         ...(riskSort ? [['风险分']] : []),
-        ['域名', '站点数', '可达', '项目', '最近发现'],
+        ['域名', '站点数', '可达', '资产组', '最近发现'],
         ...(items as DomainRow[]).map((d) => {
           const risk = riskSort ? (d.risk_score ? `${d.priority} · ${d.risk_score}` : '') : null
           const cells: unknown[] = risk === null ? [] : [risk]
@@ -903,7 +903,7 @@ export default function AssetsPage() {
       ]
     } else {
       rows = [
-        ['入口', '协议', '标题', '记录数', '状态', '项目', '最近发现'],
+        ['入口', '协议', '标题', '记录数', '状态', '资产组', '最近发现'],
         ...(items as EndpointRow[]).map((e) => [
           `${e.host}:${e.port}`, e.protocol, e.title, e.record_count, e.state, e.project_name, e.last_seen,
         ]),
@@ -1374,9 +1374,9 @@ export default function AssetsPage() {
             className="w-[180px]"
             value={projectId}
             onChange={changeProject}
-            placeholder="全部项目"
+            placeholder="全部资产组"
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...(projects.data?.data ?? []).map((p) => ({
                 value: String(p.id),
                 label: `${p.name}（${p.asset_count}）`,
@@ -1574,7 +1574,7 @@ export default function AssetsPage() {
                   hints={[
                     appliedQ ? `关键词：${appliedQ}` : '关键词：无',
                     `资产类型：${KINDS.find((k) => k.value === kind)?.label ?? '全部'}`,
-                    '清空筛选后能看到项目内的全部资产',
+                    '清空筛选后能看到资产组内的全部资产',
                   ]}
                   actions={
                     <Button
@@ -1594,8 +1594,8 @@ export default function AssetsPage() {
               ) : (
                 <EmptyState
                   icon={Radar}
-                  title="这个项目还没有资产"
-                  description="资产是任务跑出来的：子域、端口、URL 结果经入口探测与指纹识别后归并成站点。项目刚建、还没跑任务时为空是正常的。"
+                  title="这个资产组还没有资产"
+                  description="资产是任务跑出来的：子域、端口、URL 结果经入口探测与指纹识别后归并成站点。资产组刚建、还没跑任务时为空是正常的。"
                   hints={[
                     '第一步：建一个侦察任务，选子域枚举 + 端口指纹，目标填主域名',
                     '任务开始后，原始结果先落「本次任务资产」之外的明细页签',
@@ -1689,7 +1689,7 @@ export default function AssetsPage() {
         }
       >
         <p className="mb-3 text-sm text-muted-foreground">
-          保存查询串、粒度、视图、项目、排序与每页条数；不保存页码。
+          保存查询串、粒度、视图、资产组、排序与每页条数；不保存页码。
         </p>
         <Input
           autoFocus

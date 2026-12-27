@@ -41,7 +41,7 @@ export default function IcpPanel() {
 
   const enqueue = useMutation({
     mutationFn: () => {
-      if (!canEdit) throw new Error('先选择归属项目')
+      if (!canEdit) throw new Error('先选择归属资产组')
       return icpApi.enqueue({
         project_id: Number(projectId),
         query: input.trim(),
@@ -85,7 +85,7 @@ export default function IcpPanel() {
       render: (_, r) => <span className="text-sm">{r.query}</span>,
     },
     {
-      title: '项目',
+      title: '资产组',
       dataIndex: 'project_id',
       key: 'project_id',
       width: 130,
@@ -176,7 +176,7 @@ export default function IcpPanel() {
               value={projectId}
               onChange={(v) => setProjectId(v)}
               options={[
-                { value: '0', label: '全部项目' },
+                { value: '0', label: '全部资产组' },
                 ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
               ]}
             />
@@ -215,7 +215,7 @@ export default function IcpPanel() {
           rowKey="id"
           loading={queries.isLoading}
           locale={{
-            emptyText: !canEdit ? '选择项目后可发起官方备案查询' : '还没有备案查询',
+            emptyText: !canEdit ? '选择资产组后可发起官方备案查询' : '还没有备案查询',
           }}
         />
       </div>

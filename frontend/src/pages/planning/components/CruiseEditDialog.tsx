@@ -134,7 +134,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
 
   const handlePreview = async () => {
     if (!formData.project_id) {
-      toast({ title: '请先选择归属项目', variant: 'destructive' })
+      toast({ title: '请先选择归属资产组', variant: 'destructive' })
       return
     }
     setPreviewLoading(true)
@@ -147,7 +147,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
     } catch (error: unknown) {
       toast({
         title: '预览失败',
-        description: error instanceof Error ? error.message : '无法读取项目资产',
+        description: error instanceof Error ? error.message : '无法读取资产组资产',
         variant: 'destructive',
       })
     } finally {
@@ -166,7 +166,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
       return
     }
     if (!formData.project_id) {
-      toast({ title: '请选择归属项目', variant: 'destructive' })
+      toast({ title: '请选择归属资产组', variant: 'destructive' })
       return
     }
     if (!formData.cron_expr) {
@@ -252,10 +252,10 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
 
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2">
-            <label className="text-sm font-medium">归属项目 *</label>
+            <label className="text-sm font-medium">归属资产组 *</label>
             <Select
               className="w-full"
-              placeholder="选择资产项目"
+              placeholder="选择资产组"
               value={formData.project_id ? String(formData.project_id) : undefined}
               options={projectList.map((project) => ({
                 value: String(project.id),
@@ -276,7 +276,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
               value={isNonScan ? 'project' : formData.target_source || 'static'}
               options={[
                 { value: 'static', label: '固定目标列表' },
-                { value: 'project', label: '项目整体资产（自动派生）' },
+                { value: 'project', label: '资产组整体资产（自动派生）' },
               ]}
               onChange={(value) => {
                 setFormData({
@@ -350,12 +350,12 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="text-sm font-medium">
-                  {isDeep ? '按项目企业线索周期深度采集（子公司树）' : '按项目企业线索周期采集'}
+                  {isDeep ? '按资产组企业线索周期深度采集（子公司树）' : '按资产组企业线索周期采集'}
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {isDeep
-                    ? '每次执行遍历项目企业线索，逐个错峰启动 BFS 子公司树展开（分支/投资/集团成员 + 数字资产顺带）；任务进度在企业测绘页查看。'
-                    : '每次执行遍历项目企业线索，从数据源拉取 APP / 小程序 / 公众号 / 新媒体；diff 后只把新增上榜送进数字资产候选池，确认后才落名单。'}
+                    ? '每次执行遍历资产组企业线索，逐个错峰启动 BFS 子公司树展开（分支/投资/集团成员 + 数字资产顺带）；任务进度在企业测绘页查看。'
+                    : '每次执行遍历资产组企业线索，从数据源拉取 APP / 小程序 / 公众号 / 新媒体；diff 后只把新增上榜送进数字资产候选池，确认后才落名单。'}
                 </div>
               </div>
               <Button
@@ -374,7 +374,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
                 </div>
                 {preview.targets.length === 0 ? (
                   <div className="rounded bg-background p-2 text-xs text-muted-foreground">
-                    项目还没有企业线索，请先到「企业测绘」录入或采集
+                    资产组还没有企业线索，请先到「企业测绘」录入或采集
                   </div>
                 ) : (
                   <div className="max-h-32 overflow-y-auto rounded bg-background p-2 text-xs">
@@ -475,7 +475,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
               <div>
                 <div className="text-sm font-medium">执行时自动派生</div>
                 <div className="text-xs text-muted-foreground">
-                  每次执行都会重新读取该项目的种子、站点、原始记录和任务结果，按「
+                  每次执行都会重新读取该资产组的种子、站点、原始记录和任务结果，按「
                   {targetTypeLabel}」归并去重后生成扫描目标。
                 </div>
               </div>
@@ -496,7 +496,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
                 </div>
                 {preview.targets.length === 0 ? (
                   <div className="rounded bg-background p-2 text-xs text-muted-foreground">
-                    项目里还没有可用的{targetTypeLabel}资产
+                    资产组里还没有可用的{targetTypeLabel}资产
                   </div>
                 ) : (
                   <div className="max-h-40 overflow-y-auto rounded bg-background p-2 font-mono text-xs">

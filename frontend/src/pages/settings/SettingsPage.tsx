@@ -812,12 +812,12 @@ export default function SettingsPage() {
           <div className="space-y-2 rounded-md border bg-muted/20 p-3">
             <div className="text-sm font-medium">计划批量调整</div>
             <p className="text-muted-foreground text-xs">
-              按项目范围批量修改监控计划的间隔与启停。先「预览」确认影响面，再「应用」。影响的是已建的监控计划，不动上面的预设。
+              按资产组范围批量修改监控计划的间隔与启停。先「预览」确认影响面，再「应用」。影响的是已建的监控计划，不动上面的预设。
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 className="w-40"
-                placeholder="项目 ID（留空=全部）"
+                placeholder="资产组 ID（留空=全部）"
                 value={bulkForm.project_id}
                 onChange={(e) => setBulkForm((f) => ({ ...f, project_id: e.target.value }))}
               />

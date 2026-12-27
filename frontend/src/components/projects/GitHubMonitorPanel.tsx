@@ -227,7 +227,7 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
             {newCount > 0 && <Badge count={newCount} size="small" />}
           </span>
           <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-            按keywords周期搜索 GitHub 公开仓库，识别本项目资产的凭据泄露与敏感代码；关键词命中即入库人工研判。
+            按keywords周期搜索 GitHub 公开仓库，识别本资产组资产的凭据泄露与敏感代码；关键词命中即入库人工研判。
           </span>
         </div>
       }
@@ -268,7 +268,7 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-muted-foreground text-xs">监控关键词：</span>
-              {rules.length === 0 && <span className="text-muted-foreground text-xs">暂无（启用时自动按项目名创建一条）</span>}
+              {rules.length === 0 && <span className="text-muted-foreground text-xs">暂无（启用时自动按资产组名创建一条）</span>}
               {rules.map((rule) => (
                 <Tag
                   key={rule.id}

@@ -139,7 +139,7 @@ export default function VerificationsPage() {
     ? [
         { label: '站点', value: detailRow.host },
         { label: '站点 ID', value: String(detailRow.site_id) },
-        { label: '项目', value: projectName },
+        { label: '资产组', value: projectName },
         { label: '结果', value: statusLabel[detailRow.status] ?? detailRow.status },
         { label: '失败原因', value: detailRow.reason_code || '' },
         { label: 'HTTP 状态码', value: detailRow.http_status ? String(detailRow.http_status) : '' },
@@ -221,20 +221,20 @@ export default function VerificationsPage() {
         <div>
           <h1 className="text-2xl font-semibold">站点可达性</h1>
           <p className="text-sm text-muted-foreground">
-            可达性历史与失败原因；按项目批量重置 attempts 后，下一轮回归会立即重跑
+            可达性历史与失败原因；按资产组批量重置 attempts 后，下一轮回归会立即重跑
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Select
             className="w-44"
             value={projectId}
-            placeholder="全部项目"
+            placeholder="全部资产组"
             onChange={(v) => {
               setProjectId(v)
               setPage(1)
             }}
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
             ]}
           />
@@ -255,7 +255,7 @@ export default function VerificationsPage() {
             >
               <div className="text-2xl font-bold">{c.value}</div>
               <p className="text-muted-foreground text-xs">
-                {c.key === 'all' ? '按当前项目筛选' : '占全部流水的比例'}
+                {c.key === 'all' ? '按当前资产组筛选' : '占全部流水的比例'}
               </p>
             </Card>
           )

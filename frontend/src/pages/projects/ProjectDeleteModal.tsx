@@ -37,7 +37,7 @@ export default function ProjectDeleteModal({
     onSuccess: (res) => {
       const d = res.data
       toast({
-        title: `项目「${d?.name ?? project?.name ?? ''}」已删除`,
+        title: `资产组「${d?.name ?? project?.name ?? ''}」已删除`,
         description: `站点 ${d?.sites ?? 0} · 原始记录 ${d?.records ?? 0} · 任务 ${d?.tasks ?? 0} · 扫描结果 ${d?.scan_results ?? 0} · 巡航 ${d?.cruise_tasks ?? 0}`,
       })
       queryClient.removeQueries({ queryKey: ['project', project?.id] })
@@ -48,7 +48,7 @@ export default function ProjectDeleteModal({
       onDeleted?.()
     },
     onError: (e) => {
-      toast({ title: '删除项目失败', description: (e as Error).message, variant: 'destructive' })
+      toast({ title: '删除资产组失败', description: (e as Error).message, variant: 'destructive' })
     },
   })
 
@@ -59,7 +59,7 @@ export default function ProjectDeleteModal({
   return (
     <Modal
       open={open}
-      title={`永久删除项目「${project.name}」`}
+      title={`永久删除资产组「${project.name}」`}
       onCancel={onClose}
       width={480}
       footer={
@@ -84,7 +84,7 @@ export default function ProjectDeleteModal({
       </p>
       <div className="mt-3">
         <label className="text-sm font-medium" htmlFor="project-delete-confirm">
-          请输入项目编码 <span className="font-mono text-destructive">{project.code}</span> 确认：
+          请输入资产组编码 <span className="font-mono text-destructive">{project.code}</span> 确认：
         </label>
         <Input
           id="project-delete-confirm"

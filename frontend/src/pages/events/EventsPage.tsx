@@ -78,7 +78,7 @@ export default function EventsPage() {
           label: '类型',
           value: eventTypeLabel[detailEvent.event_type] ?? detailEvent.event_type,
         },
-        { label: '项目', value: detailEvent.project_name || '' },
+        { label: '资产组', value: detailEvent.project_name || '' },
         { label: '站点', value: detailEvent.asset_value || '' },
         { label: '说明', value: detailEvent.title },
       ]
@@ -103,7 +103,7 @@ export default function EventsPage() {
       ),
     },
     {
-      title: '项目',
+      title: '资产组',
       dataIndex: 'project_name',
       key: 'project_name',
       width: 140,

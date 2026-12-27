@@ -186,7 +186,7 @@ export function ApiKeyManager() {
       render: (_, k) => <span className="font-medium">{k.name}</span>,
     },
     {
-      title: '项目范围',
+      title: '资产组范围',
       render: (_, k) =>
         k.project_id ? (
           <span>
@@ -194,7 +194,7 @@ export function ApiKeyManager() {
             <span className="text-muted-foreground ml-1 font-mono text-xs">{k.project_code}</span>
           </span>
         ) : (
-          <Tag color="warning">全部项目</Tag>
+          <Tag color="warning">全部资产组</Tag>
         ),
     },
     {
@@ -316,7 +316,7 @@ export function ApiKeyManager() {
         }
       >
         <p className="text-muted-foreground mb-4 text-sm">
-          选择项目后，这把 key 只能读取该项目的资产；选择「全部项目」会授予全库只读权限。
+          选择资产组后，这把 key 只能读取该资产组的资产；选择「全部资产组」会授予全库只读权限。
         </p>
         <div className="space-y-4">
           <div className="space-y-2">
@@ -332,13 +332,13 @@ export function ApiKeyManager() {
             />
           </div>
           <div className="space-y-2">
-            <label className="text-sm font-medium">项目范围</label>
+            <label className="text-sm font-medium">资产组范围</label>
             <Select
               className="w-full"
               value={projectID}
               onChange={setProjectID}
               options={[
-                { value: '0', label: '全部项目（只读）' },
+                { value: '0', label: '全部资产组（只读）' },
                 ...projects.map((p) => ({ value: String(p.id), label: `${p.name}（${p.code}）` })),
               ]}
             />
@@ -397,7 +397,7 @@ export function ApiKeyManager() {
             )}
             {projectID !== '0' && (
               <p className="text-muted-foreground text-xs">
-                漏洞/POC/代码审计权限只对「全部项目」的 key 生效；绑定项目的 key 即使勾选也无法调用。
+                漏洞/POC/代码审计权限只对「全部资产组」的 key 生效；绑定资产组的 key 即使勾选也无法调用。
               </p>
             )}
           </div>
@@ -431,7 +431,7 @@ export function ApiKeyManager() {
               {createdKey.key}
             </code>
             <div className="text-muted-foreground text-xs">
-              项目范围：{createdKey.project_name || '全部项目'} · 有效期：
+              资产组范围：{createdKey.project_name || '全部资产组'} · 有效期：
               {createdKey.expires_at ? formatDate(createdKey.expires_at) : '永不过期'}
             </div>
             <div className="text-muted-foreground text-xs">

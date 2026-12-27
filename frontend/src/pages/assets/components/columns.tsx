@@ -505,7 +505,7 @@ export function buildAssetTableParts({
         ),
       },
       {
-        title: '项目',
+        title: '资产组',
         width: 120,
         responsive: ['lg'],
         render: (_, row) => <span className="text-sm">{(row as EndpointRow).project_name}</span>,
@@ -594,7 +594,7 @@ export function buildAssetTableParts({
         ),
       },
       {
-        title: '项目',
+        title: '资产组',
         width: 120,
         render: (_, row) => <span className="text-[13px]">{(row as RawRecordRow).project_name || '—'}</span>,
       },
@@ -637,7 +637,7 @@ export function buildAssetTableParts({
         render: (_, row) => <span className="text-sm tabular-nums">{(row as DomainRow).reachable_count}</span>,
       },
       {
-        title: '项目',
+        title: '资产组',
         width: 120,
         responsive: ['lg'],
         render: (_, row) => <span className="text-sm">{(row as DomainRow).project_name}</span>,
@@ -694,7 +694,7 @@ export function buildAssetTableParts({
         ),
       },
       {
-        title: '项目',
+        title: '资产组',
         width: 110,
         render: (_, row) => <span className="text-[13px] text-muted-foreground">#{(row as IPRow).project_id}</span>,
       },

@@ -69,18 +69,18 @@ export function ProjectFormDialog({
       open={open}
       onCancel={() => onOpenChange(false)}
       width={576}
-      title={project ? '编辑项目资料' : '新建项目'}
+      title={project ? '编辑资产组资料' : '新建资产组'}
       footer={null}
     >
       <p className="text-muted-foreground mb-4 text-sm">
-        项目是公司或 SRC 的资产边界，种子、监控计划和资产都归属到项目。
+        资产组是公司或 SRC 的资产边界，种子、监控计划和资产都归属到资产组。
       </p>
 
       <form onSubmit={submit} className="space-y-4">
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label htmlFor="project-code" className="text-sm font-medium">
-              项目编码
+              资产组编码
             </label>
             <Input
               id="project-code"
@@ -95,7 +95,7 @@ export function ProjectFormDialog({
           </div>
           <div className="space-y-1.5">
             <label htmlFor="project-name" className="text-sm font-medium">
-              项目名称
+              资产组名称
             </label>
             <Input
               id="project-name"
@@ -164,7 +164,7 @@ export function ProjectFormDialog({
 
         <div className="space-y-1.5">
           <label htmlFor="project-description" className="text-sm font-medium">
-            项目说明
+            资产组说明
           </label>
           <Input.TextArea
             id="project-description"
@@ -182,7 +182,7 @@ export function ProjectFormDialog({
             loading={submitting}
             disabled={!form.name.trim()}
           >
-            {project ? '保存' : '创建项目'}
+            {project ? '保存' : '创建资产组'}
           </Button>
         </div>
       </form>

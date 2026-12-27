@@ -104,7 +104,7 @@ export type TaskMetaLike = Pick<Task, 'type' | 'status' | 'projectId' | 'nodeId'
 export function taskConfigSummary(task: TaskMetaLike): { label: string; value: string }[] {
   return [
     { label: '任务类型', value: task.type },
-    { label: '归属项目', value: `#${task.projectId ?? 0}` },
+    { label: '归属资产组', value: `#${task.projectId ?? 0}` },
     { label: '执行节点', value: task.nodeId || '自动选择' },
     {
       label: '扫描节奏',

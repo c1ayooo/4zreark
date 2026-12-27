@@ -328,7 +328,7 @@ const NO_SCOPE_RE = /缺少 .*权限|缺少以下任一权限|已被管理员停
  * 项目边界层面的拒绝：Key 绑定单个资产组、或工具只对「全部项目」的 Key 开放。
  * 追加权限点、打开工具开关都解不了，得改参数或换 Key——所以要和 no_scope 分开提示。
  */
-const OUT_OF_SCOPE_RE = /只能访问项目|只对「全部项目」|不在该项目的.*范围内/
+const OUT_OF_SCOPE_RE = /只能访问资产组|只对「全部资产组」|不在该资产组的.*范围内/
 
 /**
  * 工具层报错（HTTP 200 ＋ isError，content[0].text 是中文说明）的归类。
@@ -351,8 +351,8 @@ export function describeToolError(text: string): ErrorHint {
       }
     case 'out_of_scope':
       return {
-        title: '超出这把 Key 的项目边界',
-        detail: `${text}——这是 Key 的项目边界，追加权限点或打开工具开关都解不了：把 scope_tier 改回 project 只查它绑定的资产组，或换一把「全部项目」的 Key`,
+        title: '超出这把 Key 的资产组边界',
+        detail: `${text}——这是 Key 的资产组边界，追加权限点或打开工具开关都解不了：把 scope_tier 改回 project 只查它绑定的资产组，或换一把「全部资产组」的 Key`,
       }
     case 'not_found':
       return {

@@ -112,9 +112,9 @@ export interface ProgressDetails {
 export interface ModuleProgress {
   status: string      // pending, running, completed
   progress: number    // 0-100
-  total: number       // 总项目数
-  processed: number   // 已处理项目数
-  output: number      // 输出项目数
+  total: number       // 总条目数
+  processed: number   // 已处理条目数
+  output: number      // 输出条目数
 }
 
 export interface TaskConfig {

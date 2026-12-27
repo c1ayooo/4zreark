@@ -76,7 +76,7 @@ export function ReportGenerateDialog({
     const n = unfinished.data ?? 0
     if (n > 0) {
       const okToGo = await confirm(
-        `该项目有 ${n} 个任务未完成，报告将基于当前已有数据生成（不含未完成任务后续产出）。继续？`
+        `该资产组有 ${n} 个任务未完成，报告将基于当前已有数据生成（不含未完成任务后续产出）。继续？`
       )
       if (!okToGo) return
     }
@@ -148,7 +148,7 @@ export function ReportGenerateDialog({
     >
       <p className="mb-4 text-sm text-muted-foreground">
         {kind === 'asset'
-          ? `信息收集报告输出${projectName ? `「${projectName}」` : '该项目'}的域名与站点台账`
+          ? `信息收集报告输出${projectName ? `「${projectName}」` : '该资产组'}的域名与站点台账`
           : '漏洞报告输出工作区内的漏洞清单、复现与证据'}
         ，格式与模板可切换。
       </p>

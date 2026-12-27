@@ -210,7 +210,7 @@ export default function TaskLogsPage() {
         />
         <Select
           className="w-36"
-          placeholder="全部项目"
+          placeholder="全部资产组"
           value={projectId === '0' ? undefined : projectId}
           onChange={(v) => setProjectId(v || '0')}
           allowClear

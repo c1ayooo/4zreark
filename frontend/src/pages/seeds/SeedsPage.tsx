@@ -80,7 +80,7 @@ export default function SeedsPage() {
       render: (v: string) => <Tag>{KIND_LABEL[v as SeedKind] ?? v}</Tag>,
     },
     {
-      title: '项目',
+      title: '资产组',
       key: 'project',
       width: 160,
       render: (_, s) => <span className="text-sm">{projectName(s.project_id)}</span>,
@@ -127,7 +127,7 @@ export default function SeedsPage() {
             navigate(`/projects/${s.project_id}`)
           }}
         >
-          项目详情
+          资产组详情
         </Button>
       ),
     },
@@ -144,7 +144,7 @@ export default function SeedsPage() {
         { label: '种子值', value: detail.value },
         { label: '类型', value: KIND_LABEL[detail.kind] ?? detail.kind },
         { label: '状态', value: detail.enabled ? '启用' : '停用' },
-        { label: '归属项目', value: projectName(detail.project_id) },
+        { label: '归属资产组', value: projectName(detail.project_id) },
         { label: '覆盖站点', value: String(coverage(detail)) },
         { label: '创建时间', value: detail.created_at ? new Date(detail.created_at).toLocaleString() : '' },
         {
@@ -161,11 +161,11 @@ export default function SeedsPage() {
         <div>
           <h1 className="text-xl font-semibold">种子</h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            所有项目正在盯的目标总览。种子决定持续监控的范围，新增与删除在对应项目详情页完成。
+            所有资产组正在盯的目标总览。种子决定持续监控的范围，新增与删除在对应资产组详情页完成。
           </p>
         </div>
         <Button onClick={() => navigate('/projects')}>
-          去项目管理添加
+          去资产组管理添加
           <ExternalLink className="ml-1 h-3.5 w-3.5" />
         </Button>
       </div>
@@ -176,7 +176,7 @@ export default function SeedsPage() {
           value={projectId}
           onChange={(v) => setProjectId(v)}
           options={[
-            { value: '0', label: '全部项目' },
+            { value: '0', label: '全部资产组' },
             ...(projects.data?.data || []).map((p) => ({ value: String(p.id), label: p.name })),
           ]}
         />
@@ -215,12 +215,12 @@ export default function SeedsPage() {
                 description={
                   keyword
                     ? '换个关键词试试，或清空搜索查看全部。'
-                    : '种子在项目详情页里维护：进项目，添加域名或网段，监控计划会自动按时展开。'
+                    : '种子在资产组详情页里维护：进资产组，添加域名或网段，监控计划会自动按时展开。'
                 }
                 hints={['域名种子展开子域与站点', '网段种子用于 IP 资产', '种子本身不发请求，由计划与批次执行']}
                 actions={
                   <Button size="small" onClick={() => navigate('/projects')}>
-                    打开项目管理
+                    打开资产组管理
                   </Button>
                 }
               />
@@ -242,7 +242,7 @@ export default function SeedsPage() {
               block
               onClick={() => navigate(`/projects/${detail.project_id}`)}
             >
-              进入项目
+              进入资产组
             </Button>
           ) : null
         }

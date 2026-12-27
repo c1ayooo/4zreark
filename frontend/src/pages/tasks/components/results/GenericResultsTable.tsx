@@ -15,7 +15,7 @@ export default function GenericResultsTable({ ctx }: { ctx: ResultsTableCtx }) {
       className: 'font-mono text-xs',
       render: (_, item) => JSON.stringify(item.data || item),
     },
-    { title: '项目', key: 'project', width: 140, render: (_, item) => item.project as string || '-' },
+    { title: '资产组', key: 'project', width: 140, render: (_, item) => item.project as string || '-' },
     {
       title: 'TAG',
       key: 'tags',

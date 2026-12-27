@@ -77,7 +77,7 @@ export default function CredsPanel() {
             </div>
           ) : (
             <div>
-              <div className="mb-1 text-xs text-muted-foreground">项目 ID（scope 依据）</div>
+              <div className="mb-1 text-xs text-muted-foreground">资产组 ID（scope 依据）</div>
               <Input value={projectID} onChange={(e) => setProjectID(e.target.value)} placeholder="如 1" />
             </div>
           )}

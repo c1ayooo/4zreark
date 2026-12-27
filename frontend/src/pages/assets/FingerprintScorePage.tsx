@@ -229,7 +229,7 @@ export default function FingerprintScorePage() {
       ),
     },
     {
-      title: '项目',
+      title: '资产组',
       dataIndex: 'project_name',
       key: 'project_name',
       width: 110,
@@ -359,7 +359,7 @@ export default function FingerprintScorePage() {
             指纹评分
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            按项目汇总资产，用指纹命中的产品与分类折算 0-100 分；分数越高越值得优先测试。
+            按资产组汇总资产，用指纹命中的产品与分类折算 0-100 分；分数越高越值得优先测试。
           </p>
           {facets && (
             <p className="mt-1 text-[13px] text-muted-foreground">
@@ -433,9 +433,9 @@ export default function FingerprintScorePage() {
             setProjectId(v)
             setPage(1)
           }}
-          placeholder="全部项目"
+          placeholder="全部资产组"
           options={[
-            { value: '0', label: '全部项目' },
+            { value: '0', label: '全部资产组' },
             ...(projects.data?.data ?? []).map((p) => ({
               value: String(p.id),
               label: `${p.name}（${p.asset_count}）`,
@@ -575,7 +575,7 @@ export default function FingerprintScorePage() {
             ) : (
               <EmptyState
                 icon={Fingerprint}
-                title={projectId === '0' ? '还没有可评分的资产' : '这个项目还没有可评分的资产'}
+                title={projectId === '0' ? '还没有可评分的资产' : '这个资产组还没有可评分的资产'}
                 description="指纹评分依赖站点已识别的技术栈或指纹规则命中。跑一次带指纹识别的任务后再回来。"
                 hints={[
                   '指纹来源：探测时命中的 fingerprint_rules，以及站点技术栈',

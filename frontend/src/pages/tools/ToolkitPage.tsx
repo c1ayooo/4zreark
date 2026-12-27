@@ -36,7 +36,7 @@ export default function ToolkitPage() {
       <div>
         <h1 className="text-2xl font-bold">工具箱</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          手工验证工具。所有会发流量的操作都要求项目授权（项目种子），凭据验证只做只读探测。
+          手工验证工具。所有会发流量的操作都要求资产组授权（资产组种子），凭据验证只做只读探测。
         </p>
       </div>
 

@@ -44,7 +44,7 @@ export default function InspectOverviewPanel() {
 
   const overviewColumns: TableProps<CruiseOverviewRow>['columns'] = [
     {
-      title: '项目',
+      title: '资产组',
       dataIndex: 'name',
       key: 'name',
       render: (_, row) => (
@@ -126,7 +126,7 @@ export default function InspectOverviewPanel() {
             {row.paused ? '恢复' : '暂停'}
           </Button>
           <Link to={`/projects/${row.project_id}`} className="text-sm">
-            前往项目
+            前往资产组
           </Link>
         </div>
       ),
@@ -136,7 +136,7 @@ export default function InspectOverviewPanel() {
   return (
     <SectionCard
       title="资产巡航 v2（发现 + 巡检）"
-      subtitle="被动发现与站点内容巡检的按项目汇总。新内容在项目详情「发现候选」面板确认；本页签每 60 秒自动刷新"
+      subtitle="被动发现与站点内容巡检的按资产组汇总。新内容在资产组详情「发现候选」面板确认；本页签每 60 秒自动刷新"
     >
       {overviewFailed ? (
         <div className="flex items-center justify-between gap-3 px-4 py-6">
@@ -159,7 +159,7 @@ export default function InspectOverviewPanel() {
           loading={overviewLoading}
           size="small"
           pagination={false}
-          locale={{ emptyText: <EmptyState title="暂无项目数据" className="border-0" /> }}
+          locale={{ emptyText: <EmptyState title="暂无资产组数据" className="border-0" /> }}
         />
       )}
     </SectionCard>

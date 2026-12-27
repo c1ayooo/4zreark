@@ -88,13 +88,13 @@ export default function LocalDocumentsPage() {
         <Select
           className="w-48"
           value={projectId}
-          placeholder="选择归属项目"
+          placeholder="选择归属资产组"
           onChange={(v) => {
             setProjectId(v)
             setPreview(null)
           }}
           options={[
-            { value: '0', label: '选择归属项目' },
+            { value: '0', label: '选择归属资产组' },
             ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
           ]}
         />
@@ -140,7 +140,7 @@ export default function LocalDocumentsPage() {
             )}
             {!canRun && (
               <span className="text-sm text-muted-foreground">
-                先选择归属项目并挑选文件（最大 4 MiB）
+                先选择归属资产组并挑选文件（最大 4 MiB）
               </span>
             )}
           </div>

@@ -173,7 +173,7 @@ export default function EnterpriseWizard({ open, onClose }: { open: boolean; onC
       ),
     },
     {
-      title: '来源项目',
+      title: '来源资产组',
       dataIndex: 'project_id',
       width: 120,
       render: (_, c) => <span className="text-xs">{projectName(c.project_id)}</span>,
@@ -243,7 +243,7 @@ export default function EnterpriseWizard({ open, onClose }: { open: boolean; onC
                 setSelected([])
               }}
               options={[
-                { value: '0', label: '全部项目' },
+                { value: '0', label: '全部资产组' },
                 ...(projects.data?.data ?? []).map((p) => ({
                   value: String(p.id),
                   label: p.name,

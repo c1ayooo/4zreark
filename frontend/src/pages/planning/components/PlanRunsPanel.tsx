@@ -112,7 +112,7 @@ export default function PlanRunsPanel() {
       render: (v: number) => <span className="font-mono text-sm">#{v}</span>,
     },
     {
-      title: '项目',
+      title: '资产组',
       dataIndex: 'project_id',
       key: 'project_id',
       render: (v: number) => <span className="text-sm">{projectName(v)}</span>,
@@ -179,10 +179,10 @@ export default function PlanRunsPanel() {
           <Select
             className="w-44"
             value={projectId}
-            placeholder="全部项目"
+            placeholder="全部资产组"
             onChange={(v) => setProjectId(v)}
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
             ]}
           />
@@ -248,7 +248,7 @@ export default function PlanRunsPanel() {
             {run && (
               <>
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-                  <dt className="text-muted-foreground">项目</dt>
+                  <dt className="text-muted-foreground">资产组</dt>
                   <dd>{projectName(run.project_id)}</dd>
                   <dt className="text-muted-foreground">计划</dt>
                   <dd className="font-mono">#{run.plan_id}</dd>

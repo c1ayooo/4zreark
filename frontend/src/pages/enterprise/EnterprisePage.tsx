@@ -171,7 +171,7 @@ export default function EnterprisePage() {
   // 转种子后下一轮任务即会把该域名当授权种子扫。
   const promoteCand = useMutation({
     mutationFn: (ids: string[]) => {
-      if (Number(projectId) <= 0) throw new Error('先选择归属项目')
+      if (Number(projectId) <= 0) throw new Error('先选择归属资产组')
       return enterpriseApi.confirmCandidates(Number(projectId), ids)
     },
     onSuccess: (res) => {
@@ -434,7 +434,7 @@ export default function EnterprisePage() {
               size="small"
               type="primary"
               disabled={!canEdit}
-              title="写入项目 domain 种子，下一轮任务即按授权种子扫描"
+              title="写入资产组 domain 种子，下一轮任务即按授权种子扫描"
               onClick={() => promoteCand.mutate([a.id])}
             >
               转种子
@@ -485,7 +485,7 @@ export default function EnterprisePage() {
                 setPage(1)
               }}
               options={[
-                { value: '0', label: '全部项目' },
+                { value: '0', label: '全部资产组' },
                 ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
               ]}
             />
@@ -607,7 +607,7 @@ export default function EnterprisePage() {
             dataSource={jobItems}
             rowKey="id"
             pagination={false}
-            locale={{ emptyText: !canEdit ? '选择项目后查看采集任务' : '还没有深度采集任务' }}
+            locale={{ emptyText: !canEdit ? '选择资产组后查看采集任务' : '还没有深度采集任务' }}
           />
         </div>
 
@@ -661,7 +661,7 @@ export default function EnterprisePage() {
             dataSource={candidateItems}
             rowKey="id"
             pagination={false}
-            locale={{ emptyText: !canEdit ? '选择项目后查看候选域名' : '暂无候选域名（深度采集完成后写入）' }}
+            locale={{ emptyText: !canEdit ? '选择资产组后查看候选域名' : '暂无候选域名（深度采集完成后写入）' }}
             rowSelection={{
               selectedRowKeys: selectedCandIds,
               onChange: (keys) => setSelectedCandIds(keys as string[]),

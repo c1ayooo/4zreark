@@ -41,7 +41,7 @@ export default function CreateEntityModal({ open, projectId, onClose }: {
 
   const save = useMutation({
     mutationFn: () => {
-      if (Number(projectId) <= 0) throw new Error('先选择归属项目')
+      if (Number(projectId) <= 0) throw new Error('先选择归属资产组')
       const icp = form.icp
         .split(/[\s,，]+/)
         .map((s) => s.trim())
@@ -96,7 +96,7 @@ export default function CreateEntityModal({ open, projectId, onClose }: {
       }
     >
       <p className="text-muted-foreground mb-4 text-sm">
-        按项目 + 企业名唯一；同名的 APP 名单会自动对齐。
+        按资产组 + 企业名唯一；同名的 APP 名单会自动对齐。
       </p>
       <div className="grid grid-cols-2 gap-3">
         <div className="col-span-2 space-y-1">

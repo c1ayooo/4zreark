@@ -43,7 +43,7 @@ type Kind = AssetGraphNode['kind']
 type KindMeta = { label: string; icon: LucideIcon; hex: string }
 
 const kindMeta: Record<Kind, KindMeta> = {
-  project: { label: '项目', icon: Briefcase, hex: '#475569' },
+  project: { label: '资产组', icon: Briefcase, hex: '#475569' },
   root_domain: { label: '根域名', icon: Globe, hex: '#2f6b4f' },
   subdomain: { label: '子域名', icon: Network, hex: '#94a3b8' },
   ip: { label: 'IP', icon: Server, hex: '#64748b' },
@@ -386,7 +386,7 @@ export interface AssetGraphCanvasProps {
 export function AssetGraphCanvas({
   data,
   loading = false,
-  rootLabel = '项目',
+  rootLabel = '资产组',
   emptyTitle = '暂无资产',
   emptyHint = '先导入资产或调整筛选条件',
   note = '星图展示资产层级关系，不包含漏洞信息。要看站点的漏洞，去「资产搜索」或「漏洞管理」按主机筛选。',
@@ -771,7 +771,7 @@ export function AssetGraphCanvas({
                 {selected.tech && selected.tech.length > 0 ? selected.tech.join(', ') : undefined}
               </DetailRow>
               <DetailRow label="站点 ID">{selected.site_id}</DetailRow>
-              <DetailRow label="项目 ID">{selected.project_id}</DetailRow>
+              <DetailRow label="资产组 ID">{selected.project_id}</DetailRow>
               <DetailRow label="节点键">
                 <span className="text-xs">{selected.key}</span>
               </DetailRow>

@@ -155,7 +155,7 @@ export default function TaskAssetsView({ taskId, taskStatus, stats, onOpenTab, p
       hints={[
         '任务派单给节点后，子域/端口/URL 结果会先落原始结果',
         '原始结果经入口探测与指纹识别后，才归并成站点资产',
-        '项目刚建、第一个任务刚创建时这里为空是正常的',
+        '资产组刚建、第一个任务刚创建时这里为空是正常的',
       ]}
     />
   ) : isRunning ? (
@@ -188,7 +188,7 @@ export default function TaskAssetsView({ taskId, taskStatus, stats, onOpenTab, p
       hints={[
         '目标全部无响应：域名解析失败或端口不通，不会产生站点资产',
         '扫描类型不含端口/指纹：只做了被动子域枚举，缺少入口探测就不会归并',
-        '结果已被项目内其它任务归并：相同 host 会合并成一个站点，本任务证据仍记录在结果里',
+        '结果已被资产组内其它任务归并：相同 host 会合并成一个站点，本任务证据仍记录在结果里',
       ]}
       actions={
         firstResultTab && onOpenTab ? (

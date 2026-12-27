@@ -306,7 +306,7 @@ export default function DigitalAssetsPage() {
       render: (v: number) => <span className="font-mono text-sm">#{v}</span>,
     },
     {
-      title: '项目',
+      title: '资产组',
       dataIndex: 'project_id',
       key: 'project_id',
       width: 130,
@@ -456,13 +456,13 @@ export default function DigitalAssetsPage() {
           <Select
             className="w-44"
             value={projectId}
-            placeholder="全部项目"
+            placeholder="全部资产组"
             onChange={(v) => {
               setProjectId(v)
               setPage(1)
             }}
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...(projects.data?.data ?? []).map((p) => ({
                 value: String(p.id),
                 label: p.name,
@@ -475,7 +475,7 @@ export default function DigitalAssetsPage() {
           <Button
             onClick={() => setCollectOpen(true)}
             disabled={!canImport}
-            title={canImport ? undefined : '先选择一个归属项目'}
+            title={canImport ? undefined : '先选择一个归属资产组'}
           >
             <Radar className="mr-2 h-4 w-4" /> 从数据源采集
           </Button>
@@ -483,7 +483,7 @@ export default function DigitalAssetsPage() {
             type="primary"
             onClick={() => setImportOpen(true)}
             disabled={!canImport}
-            title={canImport ? undefined : '先选择一个归属项目'}
+            title={canImport ? undefined : '先选择一个归属资产组'}
           >
             <Plus className="mr-2 h-4 w-4" /> 导入名单
           </Button>
@@ -543,7 +543,7 @@ export default function DigitalAssetsPage() {
           locale={{
             emptyText: (
               <div className="py-8 text-center text-muted-foreground">
-                还没有名单（选择项目后点「导入名单」）
+                还没有名单（选择资产组后点「导入名单」）
               </div>
             ),
           }}

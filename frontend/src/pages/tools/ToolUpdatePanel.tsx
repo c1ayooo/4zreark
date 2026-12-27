@@ -297,7 +297,7 @@ export default function ToolUpdatePanel() {
           <Space size={4} wrap>
             <Tooltip title={t.status_note}><Tag color={meta.color}>{meta.label}</Tag></Tooltip>
             {t.in_project === false && (
-              <Tooltip title="当前使用环境外部工具，平台项目内未安装；自动补装会装到项目目录">
+              <Tooltip title="当前使用环境外部工具，平台内置目录未安装；自动补装会装到内置目录">
                 <Tag color="orange">外部</Tag>
               </Tooltip>
             )}
