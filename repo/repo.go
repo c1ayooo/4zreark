@@ -41,6 +41,9 @@ var requiredTables = []string{
 	// 资产域（migration_assets_p0.sql + schema_governance.sql）
 	"projects", "sites", "raw_records", "asset_events",
 	"seeds", "monitoring_plans", "runs", "run_targets", "site_endpoints",
+	// 集团层与站点协作（migration_project_groups.sql / migration_site_notes.sql；
+	// 与 docs/sql/apply_all.sh REQUIRED_TABLES 两处同笔）
+	"project_groups", "site_notes",
 	// ICP 与指纹域（migration_icp_queries.sql / schema_fingerprint.sql /
 	// migration_fingerprint_candidates.sql）
 	"icp_queries", "icp_filings", "fingerprint_rules", "fingerprint_candidates",

@@ -154,12 +154,39 @@ func (s *AssetService) ListSiteRecords(ctx context.Context, siteID int64, cursor
 	return a.ListSiteRecords(ctx, siteID, cursor, limit, interfaceOnly, crawlerOnly)
 }
 
-// ListAssets 是资产列表：view × kind × catalog 三层正交维度 + DSL 查询串。
+// ListAssets 是资产列表：四档范围（ScopeTier，见 repo.AssetQuery）× view × kind × catalog
+// 三层正交维度 + DSL 查询串。
 // DSL 语法错误会带上出错位置返回；结构化参数非法则静默回落缺省（v4 §11.4 的容错边界）。
+// 权限分层：all 档（全库）的角色收口在 api/assets_handler.go（仅 admin/operator）；
+// group 档（按集团）的可见性收口在这里——复用集团层既有判定（ProjectGroups().Get）：
+// workspace_id 空值回退零 oid（遗留单租户默认工作区，与 project_group_service 同口径），
+// 集团不存在或跨工作区统一 ErrGroupNotFound → handler 404（同形不泄露存在性）。
 func (s *AssetService) ListAssets(ctx context.Context, q repo.AssetQuery) (*repo.AssetPage, error) {
 	a, err := s.repo()
 	if err != nil {
 		return nil, err
+	}
+	// 只有精确 "group" 才落 group 档（其余取值 normalizeScopeTier 都回落 project，
+	// 无需校验）；缺 GroupID 是调用方构造错误，直接报参，不让仓储按空集吞掉。
+	if q.ScopeTier == "group" {
+		if q.GroupID <= 0 {
+			return nil, fmt.Errorf("%w：按集团筛选需要 group_id", ErrGroupInput)
+		}
+		ws, err := normalizeWorkspace(q.GroupWorkspaceID)
+		if err != nil {
+			return nil, err
+		}
+		r := repo.Default()
+		if r == nil {
+			return nil, errors.New("数据层未初始化")
+		}
+		if _, err := r.ProjectGroups().Get(ctx, ws, q.GroupID); err != nil {
+			if errors.Is(err, repo.ErrNotFound) {
+				// 跨工作区与不存在同形 404，与集团层同口径（project_group_service.Get）
+				return nil, ErrGroupNotFound
+			}
+			return nil, fmt.Errorf("查询集团失败: %w", err)
+		}
 	}
 	switch {
 	case q.PageSize < 1:
@@ -169,6 +196,25 @@ func (s *AssetService) ListAssets(ctx context.Context, q repo.AssetQuery) (*repo
 		q.PageSize = 500
 	}
 	return a.ListAssets(ctx, q)
+}
+
+// GetAssetProfile 资产画像：以站点 host 为中心聚合 11 维计数与每维前 N 条
+// （段集合与状态口径见 UI-DESIGN §6.11，数据源映射见 repo/asset_profile_repo.go 文件头）。
+func (s *AssetService) GetAssetProfile(ctx context.Context, siteID int64, limit int) (*repo.AssetProfile, error) {
+	a, err := s.repo()
+	if err != nil {
+		return nil, err
+	}
+	if siteID <= 0 {
+		return nil, repo.ErrNotFound
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	return a.GetAssetProfile(ctx, siteID, limit)
 }
 
 // ListFingerprintScores 是指纹评分列表：按项目取资产，用指纹命中算分并筛选。

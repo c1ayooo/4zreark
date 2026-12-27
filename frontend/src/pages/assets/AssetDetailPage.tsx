@@ -1,21 +1,24 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowLeft,
+  Camera,
   ExternalLink,
+  FileSearch,
   Fingerprint,
   GitBranch,
   Globe,
   Link2,
   Radar,
   RefreshCw,
+  ScanSearch,
   Server,
   ShieldAlert,
+  StickyNote,
 } from 'lucide-react'
-import { FileSearch } from 'lucide-react'
-import { Button, Card, Descriptions, Modal, Skeleton, Switch, Table, Tag } from 'antd'
+import { Badge, Button, Card, Descriptions, Image, Modal, Skeleton, Switch, Table, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { safeExternalURL } from '@/lib/safeUrl'
 
@@ -30,6 +33,10 @@ import {
   type Site,
 } from '@/api/assets'
 import { discoveryApi } from '@/api/discovery'
+import { siteNotesApi, siteScreenshotApi, screenshotSettingsApi } from '@/api/siteNotes'
+import { useAuthStore } from '@/store/auth'
+import ProfileDrawer from '@/components/assets/ProfileDrawer'
+import SiteNoteDrawer from '@/components/site/SiteNoteDrawer'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatDate } from '@/lib/utils'
 import { statusTagClass } from '@/components/ui/StatusTag'
@@ -460,6 +467,37 @@ function Relations({ items }: { items: AssetRelation[] }) {
   )
 }
 
+/**
+ * 站点截图取流（UI-DESIGN §9.10）：PNG 带不了 Authorization 头，走授权请求取 blob
+ * 再 objectURL 展示，不拼可直开的图片 URL；内容按 sha256 寻址不可变，取一次即可。
+ */
+function SiteScreenshotImage({ sha }: { sha: string }) {
+  const query = useQuery({
+    queryKey: ['site-screenshot-image', sha],
+    queryFn: () => siteScreenshotApi.image(sha),
+    staleTime: Infinity,
+  })
+  const blob = query.data
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!blob) {
+      setUrl('')
+      return
+    }
+    const u = URL.createObjectURL(blob)
+    setUrl(u)
+    return () => URL.revokeObjectURL(u)
+  }, [blob])
+
+  if (query.isError) {
+    return <p className="text-muted-foreground py-2 text-sm">截图取回失败，可能已被清理。</p>
+  }
+  if (!url) {
+    return <Skeleton active title={false} paragraph={{ rows: 4 }} />
+  }
+  return <Image src={url} alt="站点截图" className="w-full rounded-md border" />
+}
+
 export default function AssetDetailPage() {
   const { id } = useParams<{ id: string }>()
   const idNum = Number(id)
@@ -508,6 +546,47 @@ export default function AssetDetailPage() {
       toast({
         title: '探测失败',
         description: e?.message || '请稍后重试',
+        variant: 'destructive',
+      })
+    },
+  })
+
+  // —— 协作与画像（UI-DESIGN §6.13/§6.14/§6.11）：笔记入口带条数徽标、资产画像抽屉、截图预览/手动截图 ——
+  const canCapture = useAuthStore((s) => s.user?.role === 'admin' || s.user?.role === 'operator')
+  const [notesOpen, setNotesOpen] = useState(false)
+  const [profileSite, setProfileSite] = useState<{ id: number; host: string } | null>(null)
+  // 手动截图后的最新 sha（优先于站点行，等详情重取后两者一致）
+  const [capturedSHA, setCapturedSHA] = useState('')
+
+  // 笔记计数与抽屉共用 ['site-notes', id]，抽屉里发表/删除后徽标自动跟着变
+  const notesQuery = useQuery({
+    queryKey: ['site-notes', idNum],
+    queryFn: () => siteNotesApi.list(idNum),
+    enabled: validId,
+  })
+  const noteCount = notesQuery.data?.data.total ?? notesQuery.data?.data.items.length ?? 0
+
+  // 截图模块开关（assets.screenshot.enabled，默认关）：只挡新拍摄，已存截图照常可看
+  const shotSettingsQuery = useQuery({
+    queryKey: ['site-screenshot-settings'],
+    queryFn: screenshotSettingsApi.get,
+    enabled: validId && canCapture,
+    staleTime: 30_000,
+  })
+  const shotEnabled = shotSettingsQuery.data?.data.enabled ?? false
+  const shotHint = '站点截图未开启，到设置 → 扫描安全开启'
+
+  const captureMutation = useMutation({
+    mutationFn: () => siteScreenshotApi.capture(idNum),
+    onSuccess: (res) => {
+      if (res.data?.sha256) setCapturedSHA(res.data.sha256)
+      toast({ title: '截图完成' })
+      queryClient.invalidateQueries({ queryKey: ['asset-detail', idNum] })
+    },
+    onError: (e: any) => {
+      toast({
+        title: '截图失败',
+        description: e?.message || '浏览器缺失或目标拒报时无法截图',
         variant: 'destructive',
       })
     },
@@ -580,6 +659,7 @@ export default function AssetDetailPage() {
   const site: Site = detail.site
   const iconURL = site.icon_sha256 ? assetApi.iconURL(site.icon_sha256) : ''
   const endpoints = site.endpoints ?? []
+  const shotSHA = capturedSHA || site.screenshot_sha256 || ''
 
   return (
     <div className="space-y-4">
@@ -627,6 +707,33 @@ export default function AssetDetailPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="small"
+            icon={<ScanSearch className="mr-1 h-4 w-4" />}
+            onClick={() => setProfileSite({ id: site.id, host: site.host })}
+          >
+            资产画像
+          </Button>
+          <Badge count={noteCount > 0 ? noteCount : undefined} size="small">
+            <Button size="small" icon={<StickyNote className="mr-1 h-4 w-4" />} onClick={() => setNotesOpen(true)}>
+              笔记
+            </Button>
+          </Badge>
+          {!shotSHA && canCapture && (
+            <Tooltip title={shotEnabled ? undefined : shotHint}>
+              <span className="inline-flex">
+                <Button
+                  size="small"
+                  icon={<Camera className="mr-1 h-4 w-4" />}
+                  disabled={!shotEnabled}
+                  loading={captureMutation.isPending}
+                  onClick={() => captureMutation.mutate()}
+                >
+                  截图
+                </Button>
+              </span>
+            </Tooltip>
+          )}
           <Button size="small" onClick={refresh} disabled={refreshing}>
             <RefreshCw className={cn('mr-2 h-4 w-4', refreshing && 'animate-spin')} />
             刷新
@@ -825,6 +932,32 @@ export default function AssetDetailPage() {
             )}
           </SectionCard>
 
+          {shotSHA && (
+            <SectionCard
+              title="站点截图"
+              description="最新一张快照，点击放大；内容按 sha256 寻址，重拍生成新图。"
+              action={
+                canCapture ? (
+                  <Tooltip title={shotEnabled ? undefined : shotHint}>
+                    <span className="inline-flex">
+                      <Button
+                        size="small"
+                        icon={<Camera className="mr-1 h-3.5 w-3.5" />}
+                        disabled={!shotEnabled}
+                        loading={captureMutation.isPending}
+                        onClick={() => captureMutation.mutate()}
+                      >
+                        重新截图
+                      </Button>
+                    </span>
+                  </Tooltip>
+                ) : undefined
+              }
+            >
+              <SiteScreenshotImage sha={shotSHA} />
+            </SectionCard>
+          )}
+
           <SectionCard title="技术栈">
             {site.technology_stack.length === 0 ? (
               <p className="text-muted-foreground py-2 text-sm">还没有识别到技术栈</p>
@@ -854,6 +987,12 @@ export default function AssetDetailPage() {
           </SectionCard>
         </div>
       </div>
+
+      {/* 资产画像抽屉（§6.11）：条目跳转未接管时由 Drawer 兜底整页跳 /assets 对应页签 */}
+      <ProfileDrawer site={profileSite} onClose={() => setProfileSite(null)} />
+
+      {/* 站点笔记时间线（§6.14）：发表/删除后与头部计数徽标共用一条 query 缓存 */}
+      <SiteNoteDrawer open={notesOpen} siteId={validId ? idNum : null} onClose={() => setNotesOpen(false)} />
     </div>
   )
 }

@@ -42,6 +42,8 @@ export interface Project {
   collection_paused: boolean
   collection_pause_reason: string
   cycle_interval_days: number
+  /** 归属集团（0＝未归集）；集团只归集不授权，改派走 projectGroupApi.assign */
+  group_id: number
   seed_count: number
   asset_count: number
   record_count: number

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import ProjectAssessmentCard from '@/components/projects/ProjectAssessmentCard'
 import CollectOverviewCard from '@/components/projects/CollectOverviewCard'
@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   Calendar,
   ChevronDown,
   Database,
@@ -24,7 +25,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
-import { Badge, Button, Card, Dropdown, Input, Modal, Select, Skeleton, Table, Tag } from 'antd'
+import { Badge, Button, Card, Dropdown, Input, Modal, Select, Skeleton, Table, Tabs, Tag } from 'antd'
 import type { TableProps } from 'antd'
 
 import {
@@ -62,6 +63,15 @@ import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatNumber } from '@/lib/utils'
 import { statusTagClass } from '@/components/ui/StatusTag'
+import { useProjectGroups } from './useProjectGroups'
+import {
+  CertDimension,
+  CipDimension,
+  FileLeakDimension,
+  ServiceDimension,
+  StatfingerDimension,
+  WihDimension,
+} from '@/components/assets/dimensions'
 
 import { safeExternalURL } from '@/lib/safeUrl'
 const regionLabel = (region: string) => {
@@ -245,6 +255,16 @@ export default function ProjectDetailPage() {
   })
 
   const project = projectQuery.data?.data
+
+  // 集团归属（§6.12）：projects.group_id 只存 id，名称经集团全量列表解析（与列表页同一 hook）；
+  // 集团只归集不授权，徽标点击跳资产搜索的集团档
+  const groupsQuery = useProjectGroups()
+  const groupNameById = useMemo(
+    () => new Map((groupsQuery.data ?? []).map((g) => [g.id, g.name] as const)),
+    [groupsQuery.data],
+  )
+  const groupName = project?.group_id ? groupNameById.get(project.group_id) : undefined
+  const groupAssetsPath = project?.group_id ? `/assets?scope_tier=group&group_id=${project.group_id}` : ''
   const seeds = seedsQuery.data?.data ?? []
   const collectJobs = collectJobsQuery.data?.data?.items ?? []
   const collectActive = collectJobsQuery.data?.data?.active ?? 0
@@ -697,6 +717,13 @@ export default function ProjectDetailPage() {
               <Tag className={badgeCls(project.collection_paused ? 'warning' : 'success')}>
                 {project.collection_paused ? '已暂停' : '采集中'}
               </Tag>
+              {groupName && (
+                <Link to={groupAssetsPath} aria-label={`查看集团「${groupName}」的资产`}>
+                  <Tag className={badgeCls('info')} icon={<Building2 className="h-3 w-3" />}>
+                    集团 · {groupName}
+                  </Tag>
+                </Link>
+              )}
             </div>
             <p className="text-muted-foreground mt-1 font-mono text-sm">
               {project.code} · {regionLabel(project.region)}
@@ -780,6 +807,25 @@ export default function ProjectDetailPage() {
         <StatCard icon={ShieldCheck} label="种子" value={formatNumber(project.seed_count)} />
         <StatCard icon={Calendar} label="采集周期" value={`${project.cycle_interval_days} 天`} />
       </div>
+
+      {/* 资产维度页签（§6.12）：六维组件复用资产搜索页的同一套，口径锁定本项目（uncontrolled 自持筛选） */}
+      <Card>
+        <SectionHeader
+          title="资产维度"
+          description="服务 / 证书 / 文件泄露 / C段 / 指纹统计 / WIH 六个维度，只统计本项目资产。"
+        />
+        <Tabs
+          className="mt-3"
+          items={[
+            { key: 'service', label: '服务', children: <ServiceDimension projectId={idNum} /> },
+            { key: 'cert', label: '证书', children: <CertDimension projectId={idNum} /> },
+            { key: 'fileleak', label: '文件泄露', children: <FileLeakDimension projectId={idNum} /> },
+            { key: 'cip', label: 'C段', children: <CipDimension projectId={idNum} /> },
+            { key: 'statfinger', label: '指纹统计', children: <StatfingerDimension projectId={idNum} /> },
+            { key: 'wih', label: 'WIH', children: <WihDimension projectId={idNum} /> },
+          ]}
+        />
+      </Card>
 
       <div className="grid gap-4 xl:grid-cols-3">
         {/* 左：任务 + 持续监控 */}
@@ -980,6 +1026,19 @@ export default function ProjectDetailPage() {
                 <span className="font-mono">{project.code}</span>
               </InfoRow>
               <InfoRow label="地区">{regionLabel(project.region)}</InfoRow>
+              <InfoRow label="归属集团">
+                {groupName ? (
+                  <Link
+                    to={groupAssetsPath}
+                    className="text-primary inline-flex items-center gap-1 hover:underline"
+                  >
+                    {groupName}
+                    <Building2 className="size-3" />
+                  </Link>
+                ) : (
+                  '未归集'
+                )}
+              </InfoRow>
               <InfoRow label="采集周期">{project.cycle_interval_days} 天</InfoRow>
               <InfoRow label="采集状态">
                 <Tag className={badgeCls(project.collection_paused ? 'warning' : 'success')}>

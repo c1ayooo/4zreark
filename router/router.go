@@ -68,6 +68,15 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 	registerPublicRoutes(r, apiGroup)
 	registerAccountRoutes(protected)
 	registerAssetRoutes(protected)
+	// 站点协作（P2：站点笔记 / 截图）：注册函数在 api 包内自建 handler、
+	// 自带权限档位（笔记登录即可，截图写 asset:write），不改中间件链。
+	api.RegisterSiteCollabRoutes(protected)
+	// 站点截图开关（app_settings assets.screenshot.enabled）：读登录即可，
+	// 写仅 admin（UI-DESIGN §6.15：内容采集类危险能力，开启需管理员）。
+	api.RegisterScreenshotSettingsRoutes(protected)
+	// 多维导出（P2：任务 / 资产 xlsx 工作簿）：/exports 命名空间，
+	// 权限档位（task:read / asset:read）在注册函数内，对齐既有导出端点。
+	api.RegisterExportRoutes(protected)
 	registerGovernanceRoutes(protected)
 	registerUserRoutes(protected)
 	registerTaskRoutes(protected)
@@ -171,6 +180,14 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.DELETE("/projects/:id/icon", middleware.RequirePermission("project:write"), projectOpsHandler.DeleteIcon)
 		protected.GET("/projects/:id/collection-state", middleware.RequirePermission("project:read"), projectOpsHandler.CollectionState)
 		protected.GET("/projects/:id/collect-overview", middleware.RequirePermission("project:read"), api.NewCollectOverviewHandler().GetCollectOverview)
+		// 集团层（ARL-Next 基线 contract §2/§8）：集团只归集不授权，不设新权限码，
+		// 档位与 /projects 对齐（读 project:read、写 project:write、删 project:delete）。
+		projectGroupHandler := api.NewProjectGroupHandler()
+		protected.GET("/project-groups", middleware.RequirePermission("project:read"), projectGroupHandler.ListGroups)
+		protected.POST("/project-groups", middleware.RequirePermission("project:write"), projectGroupHandler.CreateGroup)
+		protected.PUT("/project-groups/:id", middleware.RequirePermission("project:write"), projectGroupHandler.UpdateGroup)
+		protected.DELETE("/project-groups/:id", middleware.RequirePermission("project:delete"), projectGroupHandler.DeleteGroup)
+		protected.POST("/project-groups/:id/assign", middleware.RequirePermission("project:write"), projectGroupHandler.AssignProjects)
 		protected.GET("/system/update/status", middleware.RequirePermission("settings:write"), api.NewSystemUpdateHandler().UpdateStatus)
 		protected.GET("/task-logs", middleware.RequirePermission("task:read"), api.NewTaskLogHandler().List)
 		protected.GET("/task-logs/settings", middleware.RequirePermission("task:read"), api.NewTaskLogHandler().GetSettings)
@@ -200,6 +217,15 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.GET("/assets/technologies", middleware.RequirePermission("asset:read"), assetHandler.TechClusters)
 		protected.GET("/assets/apps", middleware.RequirePermission("asset:read"), assetHandler.AppOptions)
 		protected.GET("/assets/fingerprint-scores", middleware.RequirePermission("asset:read"), assetHandler.ListFingerprintScores)
+		// 资产补充维度（ARL-Next 12 维视图）：服务 / 证书 / 文件泄露 / WIH / C 段 / 指纹统计，
+		// 静态段 /assets/dimensions/* 与参数段 /assets/:id 同级，gin 静态优先（既有 /assets/export 已证明）。
+		dimHandler := api.NewAssetDimensionHandler()
+		protected.GET("/assets/dimensions/service", middleware.RequirePermission("asset:read"), dimHandler.ListServices)
+		protected.GET("/assets/dimensions/cert", middleware.RequirePermission("asset:read"), dimHandler.ListCerts)
+		protected.GET("/assets/dimensions/fileleak", middleware.RequirePermission("asset:read"), dimHandler.ListFileLeaks)
+		protected.GET("/assets/dimensions/wih", middleware.RequirePermission("asset:read"), dimHandler.ListWIH)
+		protected.GET("/assets/dimensions/cip", middleware.RequirePermission("asset:read"), dimHandler.ListCIP)
+		protected.GET("/assets/dimensions/statfinger", middleware.RequirePermission("asset:read"), dimHandler.ListFingerprintStats)
 		protected.POST("/assets/import", middleware.RequirePermission("asset:write"), assetHandler.ImportAssets)
 		protected.POST("/assets/import/preview", middleware.RequirePermission("asset:write"), assetHandler.PreviewImport)
 		protected.POST("/assets/import/commit", middleware.RequirePermission("asset:write"), assetHandler.CommitImport)
@@ -211,6 +237,8 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.POST("/verifications/batches", middleware.RequirePermission("asset:write"), verificationHandler.ExecuteBatch)
 		protected.GET("/assets/:id", middleware.RequirePermission("asset:read"), assetHandler.GetAsset)
 		protected.GET("/assets/:id/records", middleware.RequirePermission("asset:read"), assetHandler.ListSiteRecords)
+		// 资产画像（ARL-Next assetOverview）：以站点为中心聚合 11 维计数与样例。
+		protected.GET("/assets/:id/profile", middleware.RequirePermission("asset:read"), assetHandler.GetAssetProfile)
 		protected.POST("/assets/:id/verify", middleware.RequirePermission("asset:write"), assetHandler.VerifyAsset)
 		protected.GET("/events", middleware.RequirePermission("asset:read"), assetHandler.ListEvents)
 		protected.GET("/changes", compatHandler.Changes)

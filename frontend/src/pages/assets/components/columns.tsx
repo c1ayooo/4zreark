@@ -8,13 +8,14 @@ import {
   EyeOff,
   Globe,
   Lock,
-  Unlock,
   MoreHorizontal,
   Radar,
+  ScanSearch,
   ShieldAlert,
   ShieldCheck,
   Star,
   Trash2,
+  Unlock,
 } from 'lucide-react'
 import {
   assetApi,
@@ -156,6 +157,7 @@ export function buildAssetTableParts({
   star,
   ignore,
   setDetailSite,
+  onOpenProfile,
   navigate,
 }: {
   kind: AssetKind
@@ -173,6 +175,8 @@ export function buildAssetTableParts({
   star: { mutate: (v: { site: Site; starred: boolean }) => void }
   ignore: { mutate: (v: { site: Site; ignored: boolean }) => void }
   setDetailSite: (site: Site) => void
+  /** 行级画像入口（UI-DESIGN §6.10）：传入才渲染「画像」按钮，打开资产画像抽屉 */
+  onOpenProfile?: (site: Site) => void
   navigate: (path: string) => void
 }): AssetTableParts {
   const columns: TableProps<AssetRow>['columns'] = []
@@ -335,6 +339,18 @@ export function buildAssetTableParts({
                   icon={<Eye className="h-3.5 w-3.5" />}
                 />
               </Tooltip>
+              {onOpenProfile && (
+                <Tooltip title="画像">
+                  <Button
+                    size="small"
+                    type="text"
+                    aria-label="画像"
+                    onClick={() => onOpenProfile(s)}
+                    disabled={busy}
+                    icon={<ScanSearch className="h-3.5 w-3.5" />}
+                  />
+                </Tooltip>
+              )}
               <Tooltip title="探测">
                 <Button
                   size="small"

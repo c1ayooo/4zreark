@@ -203,6 +203,7 @@ type StreamingPipeline struct {
 	vhostModule       *VhostModule
 	wihModule         *WihProbeModule
 	httpProbeModule   *HttpProbeModule
+	screenshotHook    *ScreenshotHookModule
 
 	// 进度追踪
 	progressTracker *ProgressTracker
@@ -276,6 +277,9 @@ func (p *StreamingPipeline) wireModuleLogSink() {
 	}
 	if p.vulnScanModule != nil {
 		p.vulnScanModule.SetLogSink(sinkFor("VulnScan"))
+	}
+	if p.screenshotHook != nil {
+		p.screenshotHook.SetLogSink(sinkFor("ScreenshotHook"))
 	}
 }
 
@@ -538,6 +542,20 @@ func (p *StreamingPipeline) buildModuleChain() error {
 		p.vulnScanModule.SetInput(make(chan interface{}, 500))
 		p.vulnScanModule.SetProgressTracker(p.progressTracker)
 		lastModule = p.vulnScanModule
+	}
+
+	// 站点截图钩子：指纹/探活产物的可选旁路（assets.screenshot.enabled，默认关）。
+	// 链位置在指纹与下游之间：fingerprint 与 httpProbe 产出的 AssetHttp 全部
+	// 流经这里（链是线性的，探活产物也会穿过指纹段往下走）。开关关闭、任务
+	// 无项目归属或 worker 侧（无库）时构造返回 nil，链路零开销。
+	if hook := NewScreenshotHookModule(p.ctx, lastModule, p.task); hook != nil {
+		hook.SetInput(make(chan interface{}, 500))
+		// 纵深防御必须真的接上：截图是浏览器导航（主动发包），ModuleRun 以
+		// m.scope != nil 为前提做 URL 授权检查；漏接这行检查就是空操作，
+		// 红线 1 的范围守卫在新出站路径上只剩上游单层（评审 2026-12-27）。
+		hook.SetScope(p.scope)
+		p.screenshotHook = hook
+		lastModule = hook
 	}
 
 	// 指纹识别模块

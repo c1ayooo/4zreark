@@ -13,6 +13,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/recon/exposure"
 	"github.com/c1ayooo/4zreark/internal/recon/svcid"
 	"github.com/c1ayooo/4zreark/models"
+	"github.com/c1ayooo/4zreark/repo"
 )
 
 // T5：两类新任务。
@@ -131,17 +132,80 @@ func (e *TaskExecutor) probeOptions(task *models.Task) (time.Duration, int) {
 	return timeout, concurrency
 }
 
+// svcFinding 是一次服务识别结论的落库形态：除 scan_results 结果页外，
+// 还要并进资产域的 site_endpoints（服务/产品/版本三列，repo.AssetDimensionsRepo）。
+type svcFinding struct {
+	Host     string
+	Port     int
+	Protocol string
+	TLS      bool
+	Version  string
+}
+
+// svcFindingsFromServices 从 svcid 识别结论提取可落库的条目。
+func svcFindingsFromServices(host string, svcs []svcid.Service) []svcFinding {
+	out := make([]svcFinding, 0, len(svcs))
+	for _, s := range svcs {
+		if s.Port <= 0 || s.Protocol == "" || strings.EqualFold(s.Protocol, "unknown") {
+			continue
+		}
+		out = append(out, svcFinding{
+			Host: host, Port: s.Port, Protocol: s.Protocol, TLS: s.TLS, Version: s.Version,
+		})
+	}
+	return out
+}
+
+// saveEndpointServices 把服务识别结论并进 site_endpoints 的 service/product/version。
+// 用独立超时 ctx：与资产刷盘同一理由，收尾阶段任务 ctx 可能已被取消，
+// 不能让「结果页有了、资产维度没落」。站点不存在的结论静默跳过
+// （服务识别不建站点，repo 层有说明）。
+func (e *TaskExecutor) saveEndpointServices(task *models.Task, findings []svcFinding) {
+	if task.ProjectID <= 0 || len(findings) == 0 {
+		return
+	}
+	defRepo := repo.Default()
+	if defRepo == nil {
+		return
+	}
+	dims := defRepo.AssetDimensions()
+	writeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ok, skipped := 0, 0
+	for _, f := range findings {
+		attached, err := dims.UpsertEndpointService(writeCtx, task.ProjectID, repo.EndpointServiceInput{
+			Host: f.Host, Port: f.Port, Protocol: f.Protocol, TLS: f.TLS, Version: f.Version,
+		})
+		if err != nil {
+			log.Printf("[TaskExecutor] 服务识别并入资产失败: task=%s host=%s port=%d err=%v",
+				task.ID.Hex(), f.Host, f.Port, err)
+			continue
+		}
+		if attached {
+			ok++
+		} else {
+			skipped++
+		}
+	}
+	if ok > 0 || skipped > 0 {
+		log.Printf("[TaskExecutor] 服务识别并入资产: task=%s 端点 %d 条、无站点跳过 %d 条",
+			task.ID.Hex(), ok, skipped)
+	}
+}
+
 // runServiceIdentify 对每个目标做协议识别，返回可直接落库的结果。
-func (e *TaskExecutor) runServiceIdentify(ctx context.Context, task *models.Task) []models.ScanResult {
+func (e *TaskExecutor) runServiceIdentify(ctx context.Context, task *models.Task) ([]models.ScanResult, []svcFinding) {
 	timeout, concurrency := e.probeOptions(task)
 	basePorts := parsePortSpec(task.Config.PortRange)
 	results := make([]models.ScanResult, 0)
+	findings := make([]svcFinding, 0)
 	total := len(task.Targets)
 
 	for i, raw := range task.Targets {
 		select {
 		case <-ctx.Done():
-			return results
+			return results, findings
 		default:
 		}
 		host, portHint := splitTarget(raw)
@@ -157,6 +221,7 @@ func (e *TaskExecutor) runServiceIdentify(ctx context.Context, task *models.Task
 		svcs := svcid.Scan(scanCtx, host, ports, svcid.Options{Timeout: timeout, Concurrency: concurrency})
 		cancel()
 
+		findings = append(findings, svcFindingsFromServices(host, svcs)...)
 		for _, svc := range svcs {
 			if svc.Protocol == "" || strings.EqualFold(svc.Protocol, "unknown") {
 				continue
@@ -184,20 +249,22 @@ func (e *TaskExecutor) runServiceIdentify(ctx context.Context, task *models.Task
 			e.updateProgress(task, int(float64(i+1)/float64(total)*100))
 		}
 	}
-	return results
+	return results, findings
 }
 
 // runExposureScan 先识别服务，再做无凭据暴露面探测。
-func (e *TaskExecutor) runExposureScan(ctx context.Context, task *models.Task) []models.ScanResult {
+// 识别出的服务同样并入资产域（与 service_identify 同一落点）。
+func (e *TaskExecutor) runExposureScan(ctx context.Context, task *models.Task) ([]models.ScanResult, []svcFinding) {
 	timeout, concurrency := e.probeOptions(task)
 	basePorts := parsePortSpec(task.Config.PortRange)
 	results := make([]models.ScanResult, 0)
+	svcFindings := make([]svcFinding, 0)
 	total := len(task.Targets)
 
 	for i, raw := range task.Targets {
 		select {
 		case <-ctx.Done():
-			return results
+			return results, svcFindings
 		default:
 		}
 		host, portHint := splitTarget(raw)
@@ -215,6 +282,7 @@ func (e *TaskExecutor) runExposureScan(ctx context.Context, task *models.Task) [
 		findings := exposure.Scan(scanCtx, targets, exposure.Options{Timeout: timeout, Concurrency: concurrency})
 		cancel()
 
+		svcFindings = append(svcFindings, svcFindingsFromServices(host, svcs)...)
 		for _, f := range findings {
 			results = append(results, models.ScanResult{
 				TaskID:      task.ID,
@@ -238,7 +306,7 @@ func (e *TaskExecutor) runExposureScan(ctx context.Context, task *models.Task) [
 			e.updateProgress(task, int(float64(i+1)/float64(total)*100))
 		}
 	}
-	return results
+	return results, svcFindings
 }
 
 func (e *TaskExecutor) executeServiceIdentify(parent context.Context, task *models.Task, jobID int64) {
@@ -252,7 +320,7 @@ func (e *TaskExecutor) executeServiceIdentify(parent context.Context, task *mode
 	e.registerRunningTask(task.ID.Hex(), cancel, nil)
 	defer e.unregisterRunningTask(task.ID.Hex())
 
-	results := e.runServiceIdentify(ctx, task)
+	results, findings := e.runServiceIdentify(ctx, task)
 	e.saveResults(task, results)
 	if ctx.Err() != nil {
 		return
@@ -261,6 +329,8 @@ func (e *TaskExecutor) executeServiceIdentify(parent context.Context, task *mode
 		e.failTask(task, jobID, "扫描结果上传失败: "+err.Error())
 		return
 	}
+	// 服务识别的第二落点：结论并进资产域（site_endpoints 服务/产品/版本）。
+	e.saveEndpointServices(task, findings)
 	e.completeTask(task, jobID, len(results))
 }
 
@@ -275,7 +345,7 @@ func (e *TaskExecutor) executeExposureScan(parent context.Context, task *models.
 	e.registerRunningTask(task.ID.Hex(), cancel, nil)
 	defer e.unregisterRunningTask(task.ID.Hex())
 
-	results := e.runExposureScan(ctx, task)
+	results, svcFindings := e.runExposureScan(ctx, task)
 	e.saveResults(task, results)
 	if ctx.Err() != nil {
 		return
@@ -284,6 +354,8 @@ func (e *TaskExecutor) executeExposureScan(parent context.Context, task *models.
 		e.failTask(task, jobID, "扫描结果上传失败: "+err.Error())
 		return
 	}
+	// 与 service_identify 一致：识别出的服务并进资产域。
+	e.saveEndpointServices(task, svcFindings)
 	e.completeTask(task, jobID, len(results))
 	if len(results) == 0 {
 		log.Printf("[TaskExecutor] Exposure scan %s finished without findings on %v", task.ID.Hex(), task.Targets)

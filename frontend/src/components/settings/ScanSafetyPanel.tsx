@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Card, Input, Tag } from 'antd'
-import { Ban, Info, Save, ShieldAlert } from 'lucide-react'
+import { Button, Card, Input, Switch, Tag } from 'antd'
+import { Ban, Camera, Info, Save, ShieldAlert } from 'lucide-react'
 import { getErrorMessage } from '@/lib/errors'
 import { useToast } from '@/components/ui/use-toast'
+import { useConfirm } from '@/components/common/confirm-provider'
+import ErrorPanel from '@/components/common/ErrorPanel'
 import { scannerApi } from '@/api/scanner'
+import { screenshotSettingsApi } from '@/api/siteNotes'
 import { useAuthStore } from '@/store/auth'
 
 // 设置页整体已由 AdminMiddleware 保护，这里只按角色隐藏编辑控件。
@@ -14,9 +17,13 @@ const canEdit = (role?: string) => role === 'admin' || role === 'operator'
 // 禁扫黑名单改 config.yaml 重启生效——面板只做展示与引导，不提供假的可编辑态。
 export function ScanSafetyPanel() {
   const { toast } = useToast()
+  const confirm = useConfirm()
   const queryClient = useQueryClient()
   const role = useAuthStore((s) => s.user?.role)
   const canWrite = canEdit(role)
+  // 站点截图属内容采集类危险能力（UI-DESIGN §6.15）：开启需管理员，
+  // 档位比本面板其余可编辑控件更严（operator 只读）。
+  const isAdmin = role === 'admin'
 
   const [input, setInput] = useState('')
 
@@ -53,6 +60,35 @@ export function ScanSafetyPanel() {
     const merged = Array.from(new Set([...ids, ...parts])).sort()
     setIds(merged)
     setInput('')
+  }
+
+  // —— 站点截图开关（app_settings assets.screenshot.enabled，默认关）——
+  const shotQuery = useQuery({
+    queryKey: ['screenshot-settings'],
+    queryFn: screenshotSettingsApi.get,
+  })
+  const shotEnabled = shotQuery.data?.data.enabled ?? false
+
+  const shotMutation = useMutation({
+    mutationFn: (on: boolean) => screenshotSettingsApi.update(on),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['screenshot-settings'], res)
+      toast({ title: res.message || '站点截图开关已保存' })
+    },
+    onError: (e) => toast({ title: getErrorMessage(e, '保存失败'), variant: 'destructive' }),
+  })
+
+  const toggleShot = async (on: boolean) => {
+    // 危险能力开启走 useConfirm 二次确认；关闭直接生效（UI-DESIGN §6.15）。
+    if (on) {
+      const ok = await confirm({
+        title: '开启站点截图？',
+        description: '开启后指纹/探活阶段会对命中的站点截图（每任务预算 50 张），截图会对目标发起页面访问。',
+        confirmText: '开启',
+      })
+      if (!ok) return
+    }
+    shotMutation.mutate(on)
   }
 
   const denylist = denylistQuery.data?.data
@@ -168,6 +204,45 @@ export function ScanSafetyPanel() {
             )}
           </div>
         </div>
+      </Card>
+
+      <Card
+        title={
+          <div className="flex flex-col gap-1">
+            <span className="flex items-center gap-2">
+              <Camera className="h-4 w-4" />
+              站点截图
+            </span>
+            <span className="text-xs font-normal leading-relaxed text-muted-foreground">
+              开启后指纹/探活阶段对命中站点截图，预算每任务 50 张。关闭后新任务不再截图，
+              已存截图保留可看；改动即时生效。
+            </span>
+          </div>
+        }
+      >
+        {shotQuery.isError ? (
+          <ErrorPanel
+            error={shotQuery.error}
+            title="截图开关读取失败"
+            onRetry={() => shotQuery.refetch()}
+          />
+        ) : (
+          <div className="flex items-center justify-between">
+            <p className="text-sm">
+              {shotEnabled ? (
+                <span className="text-ok">已开启</span>
+              ) : (
+                <span className="text-muted-foreground">未开启{!isAdmin && '（仅管理员可修改）'}</span>
+              )}
+            </p>
+            <Switch
+              checked={shotEnabled}
+              disabled={!isAdmin}
+              loading={shotQuery.isPending || shotMutation.isPending}
+              onChange={toggleShot}
+            />
+          </div>
+        )}
       </Card>
     </div>
   )

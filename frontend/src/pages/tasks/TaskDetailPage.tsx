@@ -10,7 +10,8 @@ import {
   Tabs,
   Tag,
 } from 'antd'
-import { taskApi, type Task } from '@/api/tasks'
+import { taskApi, taskExportApi, type Task } from '@/api/tasks'
+import { csvEscape } from '@/lib/csv'
 import { collectionApi, type CollectionStage } from '@/api/collection'
 import { resultApi, type ResultType } from '@/api/results'
 import TaskTopologyView from '@/components/tasks/TaskTopologyView'
@@ -40,7 +41,7 @@ import {
 import { cn, formatDate, getStatusColor } from '@/lib/utils'
 import {
   ArrowLeft, Play, Pause, Square, Trash2, RotateCcw,
-  Search, Download, Settings, ChevronDown,
+  Search, Download, Settings, ChevronDown, FileSpreadsheet,
   RefreshCw, Pencil, Loader2, Check, CircleDashed
 } from 'lucide-react'
 
@@ -81,6 +82,8 @@ export default function TaskDetailPage() {
   const [statusCodeFilter, setStatusCodeFilter] = useState<string>('all')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
+  // 导出进行中（CSV / XLSX 共用）：按钮转圈并禁点，避免重复触发下载
+  const [exporting, setExporting] = useState(false)
 
   // 所有 hooks 必须在条件返回之前调用
   const { data, isLoading } = useQuery({
@@ -318,13 +321,15 @@ export default function TaskDetailPage() {
     setPage(1)
   }
 
+  // 导出 CSV（当前页签结果，现状保留）：转义与公式注入防护复用 lib/csv.ts（UI-DESIGN §9.4）
   const handleExport = async () => {
+    setExporting(true)
     try {
       const data = await resultApi.exportResults(id!, currentTab as ResultType)
       // 转换为CSV并下载
       const results = Array.isArray(data) ? data : (data as Record<string, unknown>)?.data || []
       const csvContent = convertToCSV(results as Record<string, unknown>[])
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+      const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
@@ -332,19 +337,35 @@ export default function TaskDetailPage() {
       link.click()
       URL.revokeObjectURL(url)
       toast({ title: '导出成功' })
-    } catch {
-      toast({ title: '导出失败', variant: 'destructive' })
+    } catch (e) {
+      toast({ title: getErrorMessage(e, '导出失败'), variant: 'destructive' })
+    } finally {
+      setExporting(false)
     }
   }
 
-  // 转换为CSV格式
+  // 导出 XLSX（全维度工作簿）：走新端点 /api/exports/tasks/:id.xlsx，
+  // 九张表（概览/站点/子域/IP/服务/证书/文件泄露/WIH/漏洞）由后端聚合生成。
+  const handleExportXlsx = async () => {
+    setExporting(true)
+    try {
+      await taskExportApi.exportXlsx(id!)
+      toast({ title: '导出成功' })
+    } catch (e) {
+      toast({ title: getErrorMessage(e, '导出失败'), variant: 'destructive' })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  // 转换为CSV格式：csvEscape 含引号/逗号/换行转义与公式注入防护（= + - @ 开头前置单引号）
   const convertToCSV = (data: Record<string, unknown>[]) => {
     if (data.length === 0) return ''
     const headers = Object.keys(data[0])
-    const rows = data.map(item => 
-      headers.map(h => JSON.stringify(item[h] ?? '')).join(',')
+    const rows = data.map(item =>
+      headers.map(h => csvEscape(String(item[h] ?? ''))).join(',')
     )
-    return [headers.join(','), ...rows].join('\n')
+    return [headers.map(csvEscape).join(','), ...rows].join('\n')
   }
 
   // 删除任务：危险操作，先确认（替代原 AlertDialog）
@@ -622,10 +643,21 @@ export default function TaskDetailPage() {
             <Search className="h-4 w-4 mr-2" />
             搜索
           </Button>
-          <Button type="primary" size="small" onClick={handleExport}>
-            <Download className="h-4 w-4 mr-2" />
-            导出
-          </Button>
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                { key: 'csv', label: 'CSV · 当前页签', icon: <Download className="h-4 w-4" />, onClick: handleExport },
+                { key: 'xlsx', label: 'XLSX · 全维度工作簿', icon: <FileSpreadsheet className="h-4 w-4" />, onClick: handleExportXlsx },
+              ],
+            }}
+          >
+            <Button type="primary" size="small" loading={exporting}>
+              <Download className="h-4 w-4 mr-2" />
+              导出
+              <ChevronDown className="h-4 w-4 ml-2" />
+            </Button>
+          </Dropdown>
           <Button
             size="small"
             icon={<RefreshCw className="h-4 w-4" />}

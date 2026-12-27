@@ -407,3 +407,40 @@ export const templateApi = {
     target_type: string
   }): Promise<ApiResponse<{ id: string }>> => api.post('/tasks/from-template', data),
 }
+
+// ---- 任务全维度导出（P2 多维导出，后端 api/export_handler.go）----
+// GET /api/exports/tasks/:id.xlsx：概览/站点/子域/IP/服务/证书/文件泄露/WIH/漏洞 九表工作簿，
+// 无查询参数；业务错误约定 HTTP 200 + code≠0（数据层错误 code 1007）。
+
+export const taskExportApi = {
+  /** xlsx 导出地址（axios baseURL 已含 /api）；24 位十六进制 ID，.xlsx 后缀由后端剥掉校验 */
+  url: (taskId: string) => `/exports/tasks/${encodeURIComponent(taskId)}.xlsx`,
+
+  /**
+   * 任务全维度工作簿下载：走 api 实例带 Authorization 拿 blob 再触发保存，
+   * 避免浏览器直接打开 JSON 错误页（同 sentinel / reports 导出套路）。
+   * 业务错误是 HTTP 200 + code≠0，responseType:'blob' 时拦截器认不出 JSON 体，
+   * 借 xlsx 的 zip 魔数（PK）区分：非 PK 开头按错误体解析后抛 message。
+   */
+  exportXlsx: async (taskId: string): Promise<void> => {
+    const blob = await api.get<unknown, Blob>(taskExportApi.url(taskId), { responseType: 'blob' })
+    const head = await blob.slice(0, 2).text()
+    if (head !== 'PK') {
+      let message = '导出失败'
+      try {
+        const body = JSON.parse(await blob.text()) as { message?: string }
+        if (body.message) message = body.message
+      } catch {
+        // 非 JSON 错误体（空响应等），走默认文案
+      }
+      throw new Error(message)
+    }
+    // 文件名与后端 Content-Disposition 同形：task-<id>-<时间戳>.xlsx
+    const ts = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '')
+    const a = document.createElement('a')
+    a.href = window.URL.createObjectURL(blob)
+    a.download = `task-${taskId}-${ts}.xlsx`
+    a.click()
+    window.URL.revokeObjectURL(a.href)
+  },
+}
