@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -194,9 +197,17 @@ func TestExtractRejectsPathTraversal(t *testing.T) {
 	}
 }
 
-// buildTestArchive 在 tmpDir 里放好 manifest/db.dump/files.tar.gz 并打包为 .zrebackup。
-// corruptDB 为 true 时让 db.dump 内容与 manifest 里登记的 sha256 不一致。
+// buildTestArchive 在 tmpDir 里放好 manifest/db.dump/files.tar.gz/settings.sql 并打包为
+// .zrebackup（当前格式版本）。corruptDB 为 true 时让 db.dump 内容与 manifest 里登记的
+// sha256 不一致。
 func buildTestArchive(t *testing.T, corruptDB bool) string {
+	t.Helper()
+	return buildArchiveVersion(t, FormatVersion, true, corruptDB)
+}
+
+// buildArchiveVersion 按指定格式版本与成员集合打包：withSettings=false 不带
+// settings.sql（v1 形态）；version 写进 manifest。
+func buildArchiveVersion(t *testing.T, version int, withSettings, corruptDB bool) string {
 	t.Helper()
 	root := writeTestTree(t)
 	t.Chdir(root)
@@ -222,7 +233,7 @@ func buildTestArchive(t *testing.T, corruptDB bool) string {
 	}
 	// manifest
 	m := Manifest{
-		Version:   FormatVersion,
+		Version:   version,
 		CreatedAt: time.Now(),
 		Tool:      toolName,
 		Source:    SourceInfo{Host: "127.0.0.1", Port: 25433, User: "zre", DBName: "zreark", Schema: "zre"},
@@ -231,6 +242,13 @@ func buildTestArchive(t *testing.T, corruptDB bool) string {
 			{Name: entryFiles, Size: int64(len(filesBuf.Bytes())), SHA256: hashBytes(filesBuf.Bytes())},
 		},
 		Files: fileList,
+	}
+	if withSettings {
+		sql := []byte(settingsSQL(nil, "zre", nil))
+		if err := os.WriteFile(filepath.Join(tmp, entrySettings), sql, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.Entries = append(m.Entries, EntryInfo{Name: entrySettings, Size: int64(len(sql)), SHA256: hashBytes(sql)})
 	}
 	mf, err := os.Create(filepath.Join(tmp, entryManifest))
 	if err != nil {
@@ -246,6 +264,216 @@ func buildTestArchive(t *testing.T, corruptDB bool) string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// TestValidateArchiveRequiresSettingsForV2 v2 起的归档必须带 settings.sql（db.dump 里
+// 没有 app_settings 的行，缺了它恢复出来就是设置全空的库）；v1 归档照旧可恢复。
+func TestValidateArchiveRequiresSettingsForV2(t *testing.T) {
+	if _, err := ValidateArchive(buildArchiveVersion(t, 2, false, false)); err == nil || !strings.Contains(err.Error(), entrySettings) {
+		t.Fatalf("v2 归档缺 settings.sql 应被拒绝，得到 %v", err)
+	}
+	if _, err := ValidateArchive(buildArchiveVersion(t, 2, true, false)); err != nil {
+		t.Fatalf("v2 归档带 settings.sql 应通过: %v", err)
+	}
+	if _, err := ValidateArchive(buildArchiveVersion(t, 1, false, false)); err != nil {
+		t.Fatalf("v1 归档（无 settings.sql）应继续可恢复: %v", err)
+	}
+	// settings.sql 被篡改同样被 sha256 拦下
+	p := buildArchiveVersion(t, 2, true, false)
+	if err := tamperArchiveMember(t, p, entrySettings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateArchive(p); err == nil {
+		t.Fatal("settings.sql 被改动后应校验失败")
+	}
+}
+
+// readArchiveMember 读出归档里指定文本成员的内容（用例核对落盘内容）。
+func readArchiveMember(t *testing.T, path, member string) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gz)
+	for {
+		hdr, rerr := tr.Next()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if hdr.Name != member {
+			continue
+		}
+		data, rerr := io.ReadAll(tr)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		return string(data)
+	}
+	t.Fatalf("归档里没有成员 %s", member)
+	return ""
+}
+
+// tamperArchiveMember 把归档里指定文本成员的末尾追加一行（破坏 sha256），重写归档。
+func tamperArchiveMember(t *testing.T, path, member string) error {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	for {
+		hdr, rerr := tr.Next()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+		data, rerr := io.ReadAll(tr)
+		if rerr != nil {
+			return rerr
+		}
+		if hdr.Name == member {
+			data = append(data, []byte("\n-- tampered\n")...)
+			hdr.Size = int64(len(data))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if _, err := tw.Write(data); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if err := gzw.Close(); err != nil {
+		return err
+	}
+	return os.WriteFile(path, buf.Bytes(), 0o600)
+}
+
+// TestReadManifestVersionRange 格式版本：[1, FormatVersion] 都接受（v1 归档要能继续
+// 恢复），其余拒绝并写明支持范围。
+func TestReadManifestVersionRange(t *testing.T) {
+	for _, v := range []int{1, 2, FormatVersion} {
+		var buf bytes.Buffer
+		fmt.Fprintf(&buf, `{"version": %d}`, v)
+		if _, err := ReadManifest(&buf); err != nil {
+			t.Errorf("version=%d 应被接受: %v", v, err)
+		}
+	}
+	for _, v := range []int{0, 3, 99} {
+		var buf bytes.Buffer
+		fmt.Fprintf(&buf, `{"version": %d}`, v)
+		_, err := ReadManifest(&buf)
+		if err == nil || !strings.Contains(err.Error(), "不支持的备份格式版本") {
+			t.Errorf("version=%d 应被拒绝并写明原因，得到 %v", v, err)
+		}
+	}
+}
+
+// TestRedactSettingValue 设置值脱敏：值里任何位置（嵌套对象 / 数组）带 userinfo 的
+// URL 都被剥离凭据；普通字符串、数字（含超过 float64 精度的大整数）、非 URL 的
+// 含 @ 字符串原样保留；没有改写时返回原字节。
+func TestRedactSettingValue(t *testing.T) {
+	raw := []byte(`{"global":{"enabled":true,"url":"http://alice:s3cret@proxy.example:8080"},` +
+		`"modules":{"recon":{"mode":"custom","url":"socks5://bob:hunter2@10.0.0.9:1080"},"notify":{"mode":"global"}},` +
+		`"list":["https://user:pw@host/a?x=1","plain@text"],"big":9007199254740993,"contact":"a@b.example"}`)
+	out, changed, err := redactSettingValue(raw)
+	if err != nil || !changed {
+		t.Fatalf("应改写并成功: changed=%v err=%v", changed, err)
+	}
+	s := string(out)
+	for _, secret := range []string{"s3cret", "alice", "hunter2", "bob", "user:pw"} {
+		if strings.Contains(s, secret) {
+			t.Fatalf("剥离后仍含凭据 %q: %s", secret, s)
+		}
+	}
+	for _, keep := range []string{"proxy.example:8080", "socks5://10.0.0.9:1080", `"mode":"global"`, "9007199254740993", "plain@text", "a@b.example", "https://host/a?x=1"} {
+		if !strings.Contains(s, keep) {
+			t.Fatalf("非凭据内容应保留 %q: %s", keep, s)
+		}
+	}
+	// 二次脱敏幂等：没有可剥离的内容时原字节原样返回
+	again, changed2, err := redactSettingValue(out)
+	if err != nil || changed2 || string(again) != string(out) {
+		t.Fatalf("二次脱敏应原样返回: changed=%v err=%v", changed2, err)
+	}
+	// 不是合法 JSON → 报错（调用方据此整行丢弃）
+	if _, _, err := redactSettingValue([]byte(`{broken`)); err == nil {
+		t.Fatal("非法 JSON 应报错")
+	}
+}
+
+// TestStripURLUserinfo 只动「带 userinfo 的 URL」：邮件、含 @ 的路径 / 查询串、
+// 无 scheme 的 host:port 都不算。
+func TestStripURLUserinfo(t *testing.T) {
+	cases := map[string]string{
+		"http://u:p@h:1/":     "http://h:1/",
+		"socks5://u@h":        "socks5://h",
+		"https://h/x?a=b@c.d": "",
+		"mailto:a@b":          "",
+		"h:8080":              "",
+		"weird :// x@y":       "",
+	}
+	for in, want := range cases {
+		got, ok := stripURLUserinfo(in)
+		if want == "" {
+			if ok {
+				t.Errorf("%q 不应被改写，得到 %q", in, got)
+			}
+			continue
+		}
+		if !ok || got != want {
+			t.Errorf("%q → (%q, %v)，期望 %q", in, got, ok, want)
+		}
+	}
+}
+
+// TestSettingsSQLQuoting 回填脚本：幂等 upsert、单事务、美元引号避开内容里已出现的
+// 标签、updated_at 缺省时不写该列。
+func TestSettingsSQLQuoting(t *testing.T) {
+	rows := []settingRow{
+		{Key: "network.proxy", Value: json.RawMessage(`{"url":"http://h"}`), UpdatedAt: "2026-12-27T10:00:00+00:00"},
+		{Key: "k2", Value: json.RawMessage(`"$zre$ not a terminator {"a":"it's \"quoted\"\n"}`)},
+		{Key: "empty", Value: json.RawMessage(`null`)},
+	}
+	sql := settingsSQL(rows, `zre"x`, []string{"network.proxy"})
+	for _, want := range []string{
+		"begin;", "commit;",
+		`insert into "zre""x"."app_settings" ("key", "value", "updated_at") values ($zre$network.proxy$zre$, $zre${"url":"http://h"}$zre$::jsonb, $zre$2026-12-27T10:00:00+00:00$zre$::timestamptz) on conflict ("key") do update set "value" = excluded."value", "updated_at" = excluded."updated_at";`,
+		// 值里有 $zre$ → 标签升到 $zrex$，内容原样保留
+		`values ($zre$k2$zre$, $zrex$"$zre$ not a terminator {"a":"it's \"quoted\"\n"}$zrex$::jsonb)`,
+		// 无 updated_at 的行：列清单与 DO UPDATE 都不带该列
+		`values ($zre$empty$zre$, $zre$null$zre$::jsonb) on conflict ("key") do update set "value" = excluded."value";`,
+		"已剥离代理 URL 内嵌凭据的设置：network.proxy",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("回填脚本缺少 %q:\n%s", want, sql)
+		}
+	}
+	if strings.Count(sql, "insert into") != 3 {
+		t.Errorf("每行一条 insert，实得 %d", strings.Count(sql, "insert into"))
+	}
 }
 
 func TestValidateArchiveOK(t *testing.T) {

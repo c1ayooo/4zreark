@@ -181,6 +181,11 @@ func main() {
 	// 出网代理解析的数据源：规则同步/工具下载/情报等出网点从这里取代理设置。
 	outbound.SetStore(repo.Default().Settings())
 
+	// 代理节点池的出口提供者（P4）：三域策略（network.proxy.policies）引用的
+	// 节点经这里解析成出口 URL（service 层解密凭据、过滤禁用节点）。worker
+	// 在此之前已返回（不连数据库），不会执行到。
+	outbound.SetNodeProvider(service.NewProxyPoolService())
+
 	// spacemap 引擎自定义端点：数据源 endpoint 同步写在 app_settings 的
 	// spacemap.baseurl.<引擎> 键（如 zoomeye 国内账号配 api.zoomeye.org）。
 	// 这里注入回读钩子；repo 不可用（worker）时保持 nil = 内置默认端点。
@@ -862,6 +867,11 @@ func main() {
 			wsHub.BroadcastTryNonBlocking(payload)
 		}
 	}
+
+	// 队列并发热调（P4）：管理器持各 River 客户端，PUT /api/queue/capacity 运行期
+	// 换容量（Queues().Remove+Add，受并发预算钳制）；通用队列在路由注册时挂入。
+	// 只加装配：启动顺序与优雅停机链不动，worker 角色（上方已 return）不装配。
+	service.InitQueueCapacityManager(cfg, budget, taskExecutor)
 
 	// Setup router with WebSocket hub
 	r := router.SetupRouterWithWebSocket(wsHub, nodeHub)

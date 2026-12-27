@@ -206,6 +206,14 @@ func (q *SentinelQueue) Stop(ctx context.Context) error {
 	return q.client.Stop(ctx)
 }
 
+// RiverClient 返回底层 River 客户端（队列并发热调管理器用）。
+func (q *SentinelQueue) RiverClient() *river.Client[pgx.Tx] {
+	if q == nil {
+		return nil
+	}
+	return q.client
+}
+
 // EnqueueCollect 把仓库采集放进队列；同一仓库的活跃作业按参数去重。
 func (q *SentinelQueue) EnqueueCollect(ctx context.Context, repoID string) error {
 	if q == nil || q.client == nil {

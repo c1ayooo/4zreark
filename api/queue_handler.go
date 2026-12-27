@@ -49,6 +49,12 @@ func (h *QueueHandler) GetTaskQueue() *queue.TaskQueue {
 	return h.taskQueue
 }
 
+// DefaultQueueHandler 返回进程内创建的队列处理器；未创建（数据层未就绪）时为 nil。
+// 队列并发热调（router 装配）用它把通用队列的在线改法挂进管理器。
+func DefaultQueueHandler() *QueueHandler {
+	return defaultQueueHandler
+}
+
 // GetStats 获取队列统计
 // @Summary 获取队列统计信息
 // @Tags Queue

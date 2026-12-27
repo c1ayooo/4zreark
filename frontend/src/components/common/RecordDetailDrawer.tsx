@@ -28,7 +28,7 @@ async function copyText(text: string) {
     await navigator.clipboard.writeText(text)
     return
   }
-  // 非 HTTPS 环境下 clipboard API 不可用，退回到临时 textarea（同 MCPAccessPanel）。
+  // 非 HTTPS 环境下 clipboard API 不可用，退回到临时 textarea（同 ApiKeyManager）。
   const el = document.createElement('textarea')
   el.value = text
   document.body.appendChild(el)

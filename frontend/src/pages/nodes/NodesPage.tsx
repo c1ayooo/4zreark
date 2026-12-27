@@ -160,7 +160,7 @@ export default function NodesPage() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: NodeUpdateInput }) => nodeApi.updateNode(id, data),
     onSuccess: () => {
-      toast({ title: '节点配置已更新' })
+      toast({ title: '节点配置已更新', description: '并发上限即时生效；实际生效值以节点卡片显示为准' })
       queryClient.invalidateQueries({ queryKey: ['nodes'] })
       queryClient.invalidateQueries({ queryKey: ['node-stats'] })
       setEditing(null)
@@ -294,6 +294,9 @@ export default function NodesPage() {
     () => (stats ? stats.online + stats.busy : 0),
     [stats]
   )
+  // 配置弹窗打开期间跟随列表轮询刷新：调高被连接池预算钳制时，
+  // 这里回显节点心跳回写的实际生效值
+  const editingLive = editing ? nodes.find((n) => n.id === editing.id) ?? null : null
 
   const openConfig = (node: ScannerNode) => {
     setEditing(node)
@@ -502,7 +505,7 @@ export default function NodesPage() {
         }
       >
         <p className="text-sm text-muted-foreground">
-          启用/停用与并发上限即时生效；worker 只需要平台地址和节点密钥，不需要数据库账号。
+          启用/停用与并发上限保存即生效，无需重启；worker 只需要平台地址和节点密钥，不需要数据库账号。
         </p>
         <div className="space-y-4 mt-4">
           <div className="grid gap-2">
@@ -522,9 +525,12 @@ export default function NodesPage() {
               value={form.maxTasks}
               onChange={(e) => setForm((f) => ({ ...f, maxTasks: Number(e.target.value) }))}
             />
+            {editingLive && editingLive.maxConcurrency !== Number(form.maxTasks) && (
+              <p className="text-xs text-muted-foreground">当前实际生效 {editingLive.maxConcurrency}</p>
+            )}
             <p className="text-xs text-muted-foreground">
-              调低约 1 个心跳周期生效，不会中断正在执行的任务；调高不能超过节点启动时的
-              并发容量（需重启）。节点重启后回到启动配置。
+              保存即生效：调低立即让出并发、在跑任务继续完成；调高经扫描队列热调，有在跑任务时
+              在空窗后自动放行。超出连接池预算会被钳制，节点卡片显示的并发即实际生效值。
             </p>
           </div>
           <div className="grid gap-2">

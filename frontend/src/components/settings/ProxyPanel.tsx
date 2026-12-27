@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Card, Input, Select, Switch, Tag } from 'antd'
-import { FlaskConical, Globe, Save } from 'lucide-react'
+import { FlaskConical, Globe, RotateCcw, Save } from 'lucide-react'
 import { getErrorMessage } from '@/lib/errors'
 import { useToast } from '@/components/ui/use-toast'
+import { useConfirm } from '@/components/common/confirm-provider'
+import { useDirtyReporter } from '@/components/settings/useDirtyState'
 import {
   proxyApi,
   ProxyConfig,
@@ -64,8 +66,14 @@ function cardTitle(title: string, desc: string) {
   )
 }
 
-export function ProxyPanel() {
+export interface ProxyPanelProps {
+  /** 面板内待保存改动条数上抛（0 = 无脏改动）；设置页据此渲染改动徽标并挂 beforeunload（§6.19）。 */
+  onDirty?: (count: number) => void
+}
+
+export function ProxyPanel({ onDirty }: ProxyPanelProps) {
   const { toast } = useToast()
+  const confirm = useConfirm()
   const queryClient = useQueryClient()
   const [cfg, setCfg] = useState<ProxyConfig | null>(null)
   // 连通性测试结果按位置存（global 或模块 key），同一时间只有一处展示自己的结果。
@@ -116,6 +124,33 @@ export function ProxyPanel() {
     },
     onSettled: () => setTestingKey(null),
   })
+
+  // —— 脏状态（§6.19）：草稿与已保存值的规范化比较（缺省模块项 ≡ 跟随全局，不算改动）——
+  const dirtyCount = useMemo(() => {
+    const saved = configQuery.data
+    if (!cfg || !saved) return 0
+    let n = 0
+    if (cfg.global.enabled !== saved.global.enabled) n++
+    if (cfg.global.url !== saved.global.url) n++
+    const keys = new Set([...Object.keys(cfg.modules ?? {}), ...Object.keys(saved.modules ?? {})])
+    for (const k of keys) {
+      const a = cfg.modules?.[k] ?? { mode: 'global' as ProxyOverrideMode, url: '' }
+      const b = saved.modules?.[k] ?? { mode: 'global' as ProxyOverrideMode, url: '' }
+      if (a.mode !== b.mode) n++
+      else if (a.mode === 'custom' && a.url !== b.url) n++
+    }
+    return n
+  }, [cfg, configQuery.data])
+  useDirtyReporter(dirtyCount, onDirty)
+
+  const resetDraft = async () => {
+    if (dirtyCount === 0) return
+    const ok = await confirm({
+      title: `放弃 ${dirtyCount} 项改动？`,
+      description: '未保存的修改将被丢弃，恢复为已保存值。',
+    })
+    if (ok && configQuery.data) setCfg(configQuery.data)
+  }
 
   if (!cfg) {
     return (
@@ -255,9 +290,13 @@ export function ProxyPanel() {
           type="primary"
           icon={<Save className="h-4 w-4" />}
           loading={save.isPending}
+          disabled={dirtyCount === 0}
           onClick={() => save.mutate(cfg)}
         >
-          保存设置
+          保存{dirtyCount > 0 ? ` ${dirtyCount} 项改动` : ''}
+        </Button>
+        <Button icon={<RotateCcw className="h-4 w-4" />} disabled={dirtyCount === 0} onClick={resetDraft}>
+          重置
         </Button>
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
           <Globe className="h-3 w-3" />

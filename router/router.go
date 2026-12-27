@@ -91,6 +91,7 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 	registerSentinelRoutes(protected)
 	registerCruiseAndQueueRoutes(protected)
 	registerScheduleRoutes(protected)
+	registerQueueCapacityRoutes(protected)
 
 	return r
 }
@@ -206,6 +207,17 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.PUT("/llm/settings", middleware.RequirePermission("settings:write"), llmSettingsHandler.Save)
 		protected.POST("/llm/settings/test", middleware.RequirePermission("settings:write"), llmSettingsHandler.Test)
 		protected.POST("/system/update", middleware.RequirePermission("settings:write"), api.NewSystemUpdateHandler().StartUpdate)
+		// 备份与恢复（P4）：pg_dump/pg_restore 编排，备份含平台全部数据、恢复
+		// 会整库重建，五条只给管理员；恢复/上传即恢复走 confirm 门
+		// （system_backup_handler）。备份/恢复与自更新在 service 层共用一把维护
+		// 互斥位（maintenanceMu）：更新在途拒绝备份/恢复，备份/恢复在途拒绝触发更新，
+		// 两边冲突都回 409。
+		backupHandler := api.NewSystemBackupHandler()
+		protected.GET("/system/backups", middleware.AdminMiddleware(), backupHandler.List)
+		protected.POST("/system/backups", middleware.AdminMiddleware(), backupHandler.Create)
+		protected.GET("/system/backups/:name/download", middleware.AdminMiddleware(), backupHandler.Download)
+		protected.POST("/system/backups/restore", middleware.AdminMiddleware(), backupHandler.Restore)
+		protected.POST("/system/backups/upload", middleware.AdminMiddleware(), backupHandler.Upload)
 		protected.DELETE("/projects/:id", middleware.RequirePermission("project:delete"), projectOpsHandler.DeleteProject)
 		protected.GET("/assets", middleware.RequirePermission("asset:read"), assetHandler.ListAssets)
 		protected.GET("/assets/export", middleware.RequirePermission("asset:read"), assetHandler.ExportAssets)
@@ -669,6 +681,21 @@ func registerInfraRoutes(protected *gin.RouterGroup, nodeHub *api.NodeHub) {
 		proxyGroup.GET("", networkProxyHandler.GetConfig)
 		proxyGroup.PUT("", networkProxyHandler.UpdateConfig)
 		proxyGroup.POST("/test", networkProxyHandler.TestProxy)
+	}
+
+	// 代理节点池与三域（scan/osint/intel）出口策略（P4）：节点凭据 secretbox
+	// 加密落库、接口只出掩码视图；复用同组 AdminMiddleware——改全局出网
+	// 行为只给管理员，与上面的代理设置同档位。
+	proxyPoolHandler := api.NewProxyPoolHandler()
+	{
+		proxyGroup.GET("/nodes", proxyPoolHandler.ListNodes)
+		proxyGroup.POST("/nodes", proxyPoolHandler.CreateNode)
+		proxyGroup.PUT("/nodes/:id", proxyPoolHandler.UpdateNode)
+		proxyGroup.DELETE("/nodes/:id", proxyPoolHandler.DeleteNode)
+		proxyGroup.POST("/nodes/:id/probe", proxyPoolHandler.ProbeNode)
+		proxyGroup.POST("/probe-all", proxyPoolHandler.ProbeAll)
+		proxyGroup.GET("/policies", proxyPoolHandler.GetPolicies)
+		proxyGroup.PUT("/policies", proxyPoolHandler.UpdatePolicies)
 	}
 
 	// 数据源会话托管（扫码/Cookie/账号密码）+ 无头托管扫码登录
@@ -1136,6 +1163,31 @@ func registerCruiseAndQueueRoutes(protected *gin.RouterGroup) {
 		log.Printf("[Router] Queue handler not available: %v", err)
 	}
 }
+
+// registerQueueCapacityRoutes 队列并发热调（P4）：运行期改各队列的 MaxWorkers。
+// 读挂登录态即可（容量状态不含敏感数据）；写仅 admin——容量关乎全平台吞吐与
+// pgxpool 连接预算，不给操作员。River 队列由 main 装配的 QueueCapacityManager
+// 处理；通用队列（task_jobs，进程内 worker 池）不是 River，在这里把它的
+// SetWorkers 闭包挂进管理器（数据层未就绪 / 管理器未装配时跳过，其余组照常）。
+func registerQueueCapacityRoutes(protected *gin.RouterGroup) {
+	capHandler := api.NewQueueCapacityHandler()
+	capGroup := protected.Group("/queue/capacity")
+	{
+		capGroup.GET("", capHandler.Get)
+		capGroup.PUT("", middleware.AdminMiddleware(), capHandler.Put)
+	}
+
+	if h := api.DefaultQueueHandler(); h != nil && h.GetTaskQueue() != nil {
+		if mgr := service.DefaultQueueCapacityManager(); mgr != nil {
+			tq := h.GetTaskQueue()
+			mgr.RegisterLegacyQueueCapacity(
+				func(n int) error { tq.SetWorkers(n); return nil },
+				func() int { return tq.Workers() },
+			)
+		}
+	}
+}
+
 func SetupRouterWithWebSocket(hub *api.Hub, nodeHub *api.NodeHub) *gin.Engine {
 	r := setupRouter(nodeHub)
 

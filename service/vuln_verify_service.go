@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"github.com/c1ayooo/4zreark/internal/datadir"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/extractor"
+	"github.com/c1ayooo/4zreark/internal/outbound"
 	"github.com/c1ayooo/4zreark/internal/vulnverify"
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/oid"
@@ -79,7 +82,32 @@ func (s *VulnVerifyService) init() {
 		ScopeCheck:    checkProjectScope,
 		Recall:        recallTemplates(cacheDir),
 		RecordHit:     recordAutoVerifyHit,
+		// 扫描域（P4）显式接入：自动验证的引擎流量按 scan 域出口策略走代理池
+		// （直连｜指定节点｜轮转）。出口按「本次任务的目标」解析（scanExitProxy）：
+		// 内网段字面 IP / 自定义 NO_PROXY 命中即直连，不经外部代理节点出网。策略
+		// 未配置时返回空串 = 直连，与存量行为（ProxyURLFunc 缺省 nil → 直连）一致。
+		ProxyURLFunc: scanExitProxy,
 	})
+}
+
+// scanExitProxy 自动验证引擎的出站代理：按任务目标取 scan 域出口（节点出口含解密
+// 凭据，只进引擎，不落日志）。目标命中旁路（内网段 / 自定义 NO_PROXY）、域未配置或
+// 显式 direct 时都返回空串 = 直连。入参是 vulnverify.Task.Target（URL 或 host[:port]）。
+func scanExitProxy(target string) string {
+	return outbound.ExitURLForHost(outbound.DomainScan, targetHost(target))
+}
+
+// targetHost 从验证目标里取 host 供旁路判定；解析不出时原样返回（bypassHost 对非 IP、
+// 未登记后缀的 host 一律不旁路，等价于按目标整体判一次）。
+func targetHost(target string) string {
+	t := strings.TrimSpace(target)
+	if u, err := url.Parse(t); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	if h, _, err := net.SplitHostPort(t); err == nil {
+		return h
+	}
+	return t
 }
 
 // Start 启动 worker。未启用时也会启动（入队侧还是会拦），但不会真的执行。

@@ -186,6 +186,44 @@ func TestProcessHitFlow(t *testing.T) {
 	}
 }
 
+// TestProcessProxyURLFuncReceivesTarget 出口代理按「本次任务的目标」解析：接缝拿到的是
+// task.Target（供上层按目标 host 判旁路），每次任务恰调用一次，返回值作为引擎代理。
+func TestProcessProxyURLFuncReceivesTarget(t *testing.T) {
+	srv := newVerifyTarget(t)
+	root := t.TempDir()
+	rel := "http/cves/2099/CVE-2099-0001.yaml"
+	materializeRecall(t, root, rel, verifyHitTemplate)
+	refs := []TemplateRef{{ID: "CVE-2099-0001", Path: rel, Severity: "critical"}}
+
+	var mu sync.Mutex
+	var got []string
+	store := &memJobStore{}
+	svc := New(Options{
+		Store:         store,
+		Cfg:           func() Config { return Config{} },
+		TemplatesRoot: func() string { return root },
+		ScopeCheck:    func(context.Context, string, string) error { return nil },
+		Recall:        func(context.Context, string, string) ([]TemplateRef, error) { return refs, nil },
+		RecordHit:     func(context.Context, HitResult) (string, error) { return "vuln-123", nil },
+		ProxyURLFunc: func(target string) string {
+			mu.Lock()
+			got = append(got, target)
+			mu.Unlock()
+			return "" // 直连：httptest 目标
+		},
+	})
+	svc.process(context.Background(), Task{ProjectID: "p1", Target: srv.URL, Product: "log4j"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != srv.URL {
+		t.Fatalf("ProxyURLFunc 应恰好以任务目标调用一次，得到 %v（目标 %s）", got, srv.URL)
+	}
+	if len(store.finish) != 1 || !strings.HasPrefix(store.finish[0], "hit|") {
+		t.Fatalf("按目标解析出口后验证应照常命中: %v", store.finish)
+	}
+}
+
 // TestProcessDenyListFiltered 黑名单模板不再验证：唯一召回被拉黑 → miss。
 func TestProcessDenyListFiltered(t *testing.T) {
 	srv := newVerifyTarget(t)

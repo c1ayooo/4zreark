@@ -202,7 +202,7 @@ REQUIRED_TABLES=(
     cruise_tasks cruise_logs dictionaries
     projects sites raw_records asset_events
     seeds monitoring_plans runs run_targets site_endpoints
-    project_groups site_notes
+    project_groups site_notes proxy_nodes
     icp_queries icp_filings
     fingerprint_rules fingerprint_candidates fingerprint_publish_log
     repo commit judgment finding artifact

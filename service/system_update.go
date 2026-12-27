@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +18,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/c1ayooo/4zreark/config"
+	"github.com/c1ayooo/4zreark/models"
+	"github.com/c1ayooo/4zreark/repo"
 )
 
 // 平台本体自更新（Web 进程从 GitHub Release 拉取新版本）：
@@ -64,6 +69,7 @@ type UpdateState struct {
 var (
 	updateMu       sync.Mutex
 	updateState    = UpdateState{Stage: UpdateIdle}
+	updateGen      uint64 // updateMu 保护的触发代数：KV 校验拒绝触发后按代数回滚，防误滚后来触发的状态位
 	latestCacheMu  sync.RWMutex
 	latestCache    *ghRelease
 	latestCacheAt  time.Time
@@ -243,26 +249,292 @@ func setUpdateState(stage UpdateStage, percent float64, downloaded, total int64,
 	}
 }
 
-// StartSelfUpdate 启动自更新（幂等：进行中直接返回当前状态）。
-func StartSelfUpdate(targetVersion string) (UpdateState, error) {
+// ---------------------------------------------------------------------------
+// 更新互斥：进程内 CAS（updateMu 保护下的 stage 比较-置换）＋ 维护互斥位
+// （maintenanceMu，与备份/恢复互斥，见 backup_service.go）＋ app_settings KV 标记。
+// 进程内 CAS 是真正的互斥位；KV 标记记录实例标识 + started_at，负责跨进程实例
+// 拒绝与进程异常死亡后的残留清理。
+// ---------------------------------------------------------------------------
+
+// updateMarkerKey 是「更新进行中」KV 标记在 app_settings 里的键。
+const updateMarkerKey = "system.updating"
+
+// updateMarkerTTL 是残留标记的过期时长。自更新整体硬上限 45 分钟（runSelfUpdate
+// 的 ctx 超时），取 60 分钟兜底：正常完成/失败都会在退出前主动清标记，只有
+// kill -9 / 断电等非正常退出才会留下按 TTL 过期的残留。
+const updateMarkerTTL = 60 * time.Minute
+
+// ErrUpdateInProgress 表示已有一个更新在途（本进程或另一实例）。处理器把它映射为
+// 真实 HTTP 409——见 api/system_update_handler.go 的取舍注释。
+var ErrUpdateInProgress = errors.New("更新已在进行中")
+
+// updateMarker 是 KV 标记体。Instance 是写标记进程的实例标识（updateInstanceID），
+// StartedAt 用 UTC RFC3339，只用于过期判定与提示展示。
+type updateMarker struct {
+	Instance  string `json:"instance"`
+	StartedAt string `json:"started_at"`
+	Version   string `json:"version,omitempty"`
+}
+
+// updateProcStart 是本进程的启动时刻，包初始化即定格、存活期内不变。
+var updateProcStart = time.Now()
+
+// updateInstanceID 是本进程的实例标识：节点 ID（config 加载前为空时退主机名）
+// ＋ 进程启动时间戳（纳秒精度，同机同秒启动的两个进程也不会撞）。启动即定、
+// 存活期内不变，取代 pid 做标记归属判定——容器里两个实例的 pid 都是 1，按 pid
+// 判「同进程」会把另一实例的在途标记当残留清掉，跨实例互斥失效。
+var updateInstanceID = sync.OnceValue(func() string {
+	node := ""
+	if cfg := config.Loaded(); cfg != nil {
+		node = strings.TrimSpace(cfg.Node.ID)
+	}
+	if node == "" {
+		if host, herr := os.Hostname(); herr == nil {
+			node = "host:" + host
+		}
+	}
+	return node + "@" + updateProcStart.UTC().Format(time.RFC3339Nano)
+})
+
+// readUpdateMarker 读 KV 标记；无标记返回 (nil, nil)。数据层不可用时不报错
+// （KV 只是第二道保险，不可用它不阻塞触发，退化为仅进程内 CAS）。
+func readUpdateMarker(ctx context.Context) (*updateMarker, error) {
+	r := repo.Default()
+	if r == nil || r.Pool() == nil {
+		return nil, nil
+	}
+	var m updateMarker
+	found, err := r.Settings().Get(ctx, updateMarkerKey, &m)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// writeUpdateMarker 写 KV 标记（尽力而为：失败只记日志，进程内 CAS 兜底）。
+func writeUpdateMarker(ctx context.Context, targetVersion string) {
+	r := repo.Default()
+	if r == nil || r.Pool() == nil {
+		return
+	}
+	m := updateMarker{
+		Instance:  updateInstanceID(),
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		Version:   targetVersion,
+	}
+	if err := r.Settings().Set(ctx, updateMarkerKey, m); err != nil {
+		log.Printf("[self-update] 写更新互斥标记失败（继续，仅进程内互斥生效）: %v", err)
+	}
+}
+
+// clearUpdateMarker 清 KV 标记（尽力而为，完成/失败/残留清理共用）。
+func clearUpdateMarker(ctx context.Context) {
+	r := repo.Default()
+	if r == nil || r.Pool() == nil {
+		return
+	}
+	if err := r.Settings().Delete(ctx, updateMarkerKey); err != nil {
+		log.Printf("[self-update] 清除更新互斥标记失败: %v", err)
+	}
+}
+
+// isMarkerResidue 判断 KV 标记是否为可清理的残留：
+//   - 实例标识相同：调用方刚赢下进程内 CAS——即「实例标识相同且本进程 stage
+//     空闲」——本进程没有在途更新，同实例标记只可能是上次失败退出时
+//     clearUpdateMarker 没清掉的残迹（新进程启动时间戳不同，不会被认成同实例）；
+//   - 实例不同但已超过 TTL：写标记的实例早已死亡（正常退出会主动清标记）；
+//   - 时间戳损坏：按残留处理，保证标记总能自愈。
+//
+// 实例不同且未过期 → 不是残留，视为另一实例可能在途，触发侧据此返回 409。异实例
+// 只按 TTL 清理，不看 pid（容器里 pid 都是 1，判不出是不是同一个进程）；旧格式
+// 标记（只有 pid、没有 instance）同样按「异实例」走 TTL。
+func isMarkerResidue(m *updateMarker, now time.Time) bool {
+	if m == nil {
+		return true
+	}
+	if m.Instance != "" && m.Instance == updateInstanceID() {
+		return true
+	}
+	started, err := time.Parse(time.RFC3339, m.StartedAt)
+	if err != nil {
+		return true // 时间戳损坏按残留处理，保证标记总能自愈
+	}
+	return now.Sub(started) > updateMarkerTTL
+}
+
+// updateInProgress 报告本进程是否有自更新在途（stage 处于过渡态）；在途时返回
+// 状态快照。备份/恢复的准入闸（enterMaintenance）据此拒绝。
+func updateInProgress() (UpdateState, bool) {
+	updateMu.Lock()
+	defer updateMu.Unlock()
+	switch updateState.Stage {
+	case UpdateIdle, UpdateDone, UpdateError:
+		return updateState, false
+	}
+	return updateState, true
+}
+
+// SetUpdateStageForTest 设置更新阶段并返回还原函数：仅供 service / api 两层的单测
+// 驱动「更新在途」这一进程内状态（备份/恢复 ↔ 自更新互斥与 409 映射的用例）。
+func SetUpdateStageForTest(st UpdateState) (restore func()) {
+	updateMu.Lock()
+	old := updateState
+	updateState = st
+	updateMu.Unlock()
+	return func() {
+		updateMu.Lock()
+		updateState = old
+		updateMu.Unlock()
+	}
+}
+
+// otherInstanceUpdating 读 KV 标记：另一实例在途（未过期、非本实例）时返回冲突
+// 错误（既是 ErrUpdateInProgress 也是 ErrBackupBusy，处理器映射 409）。本实例的
+// 残迹、已过期、时间戳损坏都不拦；读失败也不拦——KV 只是跨实例的第二道保险，
+// 读不到时由进程内的 stage 与互斥位把守，不让数据层抖动卡死备份恢复。
+func otherInstanceUpdating(ctx context.Context) error {
+	marker, err := readUpdateMarker(ctx)
+	if err != nil || marker == nil {
+		return nil
+	}
+	if isMarkerResidue(marker, time.Now()) {
+		return nil
+	}
+	return &maintenanceBusyError{fmt.Sprintf(
+		"另一实例（%s）自 %s 起在更新中，期间不能执行恢复：恢复会重写共享库，对方重启后新版本会对着半恢复的库跑启动期 DDL。该实例若已异常退出，标记将在 %v 后过期自愈",
+		marker.Instance, marker.StartedAt, updateMarkerTTL)}
+}
+
+// TaskBusyInfo 是触发更新时的任务占位快照：更新会替换二进制并重启进程，在队与
+// 运行中的侦察任务会被中断。数字来自既有 repo 统计（taskRepo.StatusCounts 全局
+// 口径）；数据层不可用时 Known=false，只提示不阻断。
+type TaskBusyInfo struct {
+	Queued  int  `json:"queued"`
+	Running int  `json:"running"`
+	Known   bool `json:"known"`
+}
+
+// taskBusySnapshot 取全局任务占用计数（pending=在队，running=运行中）。
+func taskBusySnapshot(ctx context.Context) TaskBusyInfo {
+	r := repo.Default()
+	if r == nil || r.Pool() == nil {
+		return TaskBusyInfo{}
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	counts, err := r.Tasks().StatusCounts(cctx, "")
+	if err != nil {
+		log.Printf("[self-update] 任务占用统计失败（忽略，不阻断触发）: %v", err)
+		return TaskBusyInfo{}
+	}
+	return TaskBusyInfo{
+		Queued:  counts[string(models.TaskStatusPending)],
+		Running: counts[string(models.TaskStatusRunning)],
+		Known:   true,
+	}
+}
+
+// Hint 生成响应里的中文提示；无任务占用时返回空串（界面做减法，不堆文案）。
+func (t TaskBusyInfo) Hint() string {
+	if !t.Known || (t.Queued == 0 && t.Running == 0) {
+		return ""
+	}
+	return fmt.Sprintf("当前有 %d 个在队、%d 个运行中任务，更新重启会中断它们", t.Queued, t.Running)
+}
+
+// StartSelfUpdate 启动自更新。互斥四步：进程内 CAS 拒绝本进程在途重触发 →
+// 抢维护互斥位（有备份/恢复在途则拒绝）→ KV 标记拒绝另一实例在途（残留按
+// 过期清理）→ 落新标记后放行。互斥位自放行起由本次更新持有，直到 runSelfUpdate
+// 返回（失败路径的 defer）或进程退出（成功路径）。
+// 返回值携带任务占用快照，供响应提示（触发不被占用阻断）。
+func StartSelfUpdate(targetVersion string) (UpdateState, TaskBusyInfo, error) {
+	busy := taskBusySnapshot(context.Background())
+
 	updateMu.Lock()
 	if updateState.Stage != UpdateIdle && updateState.Stage != UpdateDone && updateState.Stage != UpdateError {
 		st := updateState
 		updateMu.Unlock()
-		return st, nil
+		return st, busy, fmt.Errorf("%w（开始于 %s）", ErrUpdateInProgress, st.StartedAt)
 	}
+	// 维护互斥位（备份/恢复 ↔ 自更新）：在同一个 updateMu 区间里「查 stage →
+	// 抢位 → 置 stage」一步完成。enterMaintenance（备份/恢复侧）先在 updateMu 内读
+	// stage、再抢位，于是两边必然分出先后：那边看到空闲后抢位，要么抢在这里之前
+	//（随后这里抢位失败、直接拒绝），要么这里已经持位（那边抢位失败）。TryLock 不
+	// 阻塞，不存在持 updateMu 等位的死锁。抢不到位 = 有备份/恢复在途：不动 stage。
+	if !maintenanceMu.TryLock() {
+		updateMu.Unlock()
+		return UpdateState{Stage: UpdateIdle}, busy, &maintenanceBusyError{
+			"更新未启动：已有备份或恢复任务在进行中。自更新会替换二进制并重启进程，打断恢复会留下半恢复的库，请等待其完成后再试",
+		}
+	}
+	// CAS 成功即置位，并记下代数：KV 校验若拒绝触发，只有代数仍匹配时才回滚——
+	// 防 KV 读超时（最长 5s）期间另一触发已接管状态位，被本次误滚回。
+	updateGen++
+	gen := updateGen
 	updateState = UpdateState{Stage: UpdateChecking, StartedAt: time.Now().Format("2006-01-02 15:04:05"), TargetVersion: targetVersion}
 	updateMu.Unlock()
+	rollback := func() {
+		updateMu.Lock()
+		if updateGen == gen {
+			updateState = UpdateState{Stage: UpdateIdle}
+		}
+		updateMu.Unlock()
+		// 互斥位由本次触发持有，本次没启动成更新就得还回去（runSelfUpdate 不会跑）。
+		maintenanceMu.Unlock()
+	}
 
-	go runSelfUpdate(targetVersion)
-	return GetUpdateState(), nil
+	// KV 标记第二道保险：另一实例的在途标记（未过期、非本实例）→ 拒绝；
+	// 残留（本实例 / 已过期 / 时间戳损坏）→ 清掉放行。数据层不可用时跳过。
+	mctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	marker, merr := readUpdateMarker(mctx)
+	if merr != nil {
+		log.Printf("[self-update] 读取更新互斥标记失败（继续，仅进程内互斥生效）: %v", merr)
+	}
+	if marker != nil {
+		if isMarkerResidue(marker, time.Now()) {
+			log.Printf("[self-update] 清理残留更新标记（instance=%s started_at=%s）", marker.Instance, marker.StartedAt)
+			clearUpdateMarker(mctx)
+		} else {
+			rollback()
+			return UpdateState{Stage: UpdateIdle}, busy, fmt.Errorf(
+				"%w：另一实例（%s）自 %s 起在更新中；该实例若已异常退出，标记将在 %v 后过期自愈",
+				ErrUpdateInProgress, marker.Instance, marker.StartedAt, updateMarkerTTL)
+		}
+	}
+	writeUpdateMarker(mctx, targetVersion)
+
+	// 后台协程走 GoSafe（§6.1）：panic 时先走 runSelfUpdate 的 defer 还互斥位、清
+	// 标记，再被 GoSafe 收掉，不再裸写 go func。互斥位随之交接给更新协程。
+	GoSafe("self-update", func() { runSelfUpdate(targetVersion) })
+	return GetUpdateState(), busy, nil
 }
 
+// runSelfUpdate 是更新协程的外壳：定总时限，持有维护互斥位与 KV 标记的整个生命周期；
+// 更新本体在 performSelfUpdate。
 func runSelfUpdate(targetVersion string) {
 	// 45 分钟总上限：出网代理速度 ~15KB/s 时 25MB 资产要跑 28 分钟，
 	// 10 分钟的旧上限会在下载中段把整体 ctx 掐死（表现为"两路均失败"）。
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
+
+	// 维护互斥位由 StartSelfUpdate 交接而来：失败/panic 路径在此归还；成功路径进程
+	// 直接退出，无需归还。归还前 stage 已是终态（UpdateError），备份/恢复不会撞上
+	// 在途更新。
+	defer maintenanceMu.Unlock()
+
+	// 无论成功/失败/panic 都要清掉 KV 互斥标记（os.Exit 路径在下方 AfterFunc 里
+	// 单独清——os.Exit 不走 defer）。
+	defer clearUpdateMarker(context.Background())
+
+	selfUpdateJob(ctx, targetVersion)
+}
+
+// selfUpdateJob 是更新本体（检测 → 下载 → 校验 → 替换 → 延迟退出）。单独成变量供
+// 单测替换为阻塞桩：验证互斥位的交接与归还时，外壳 runSelfUpdate 的 defer 原样执行。
+var selfUpdateJob = performSelfUpdate
+
+func performSelfUpdate(ctx context.Context, targetVersion string) {
 
 	// 1. 找到目标版本对应平台架构的 tar.gz 资产
 	rel, err := fetchLatestRelease(ctx)
@@ -381,7 +653,8 @@ func runSelfUpdate(targetVersion string) {
 	setUpdateState(UpdateRestarting, 100, downloaded, tarSize, targetVersion, "")
 	log.Printf("[self-update] 已替换为新版本 %s，2 秒后退出重启", rel.TagName)
 	time.AfterFunc(2*time.Second, func() {
-		os.Exit(0) // supervise 循环自动拉起新二进制
+		clearUpdateMarker(context.Background()) // 先清标记再退出，避免残留到新进程
+		os.Exit(0)                              // supervise 循环自动拉起新二进制
 	})
 }
 

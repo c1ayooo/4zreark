@@ -65,6 +65,9 @@ var requiredTables = []string{
 	// 通知域（schema_notify.sql；notify_cooldowns 由 migration_notify_cooldowns.sql
 	// 与运行期 Ensure 双通道建）
 	"notify_configs", "notifications", "notify_cooldowns",
+	// 网络出口域（migration_proxy_nodes.sql；与 docs/sql/apply_all.sh
+	// REQUIRED_TABLES 两处同笔）
+	"proxy_nodes",
 }
 
 var defaultRepo *Repo

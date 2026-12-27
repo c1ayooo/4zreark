@@ -21,8 +21,9 @@ import { getErrorMessage } from '@/lib/errors'
 import { formatDate } from '@/lib/utils'
 
 // API key 管理（/api/api-keys CRUD）：列表、签发（明文只显示一次）、启停、删除。
-// 从 MCPAccessPanel 拆出共享——系统设置的「MCP 接入」页签与 MCP 中心「密钥」页签
-// 用同一份实现，避免两处漂移（docs/UI-DESIGN.md §6.8）。
+// 共享组件——MCP 中心「密钥」页签与系统设置「系统运维 → API Key」页签用同一份
+// 实现，避免两处漂移（docs/UI-DESIGN.md §6.8；P4 五域重组后设置页「MCP 接入」
+// 页签已移除，入口收敛到 /mcp）。
 // 列表加载 / 错误 / 空三态显式处理（§5.17）：错误给中文文案 ＋ 重试，
 // 不落到「还没有 API key」空态误导；删除走 useConfirm（§9.8）。
 

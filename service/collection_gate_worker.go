@@ -249,6 +249,14 @@ func DefaultCollectionGateQueue() *CollectionGateQueue {
 	return collectionGateQ
 }
 
+// RiverClient 返回底层 River 客户端（队列并发热调管理器用）。
+func (q *CollectionGateQueue) RiverClient() *river.Client[pgx.Tx] {
+	if q == nil {
+		return nil
+	}
+	return q.client
+}
+
 func NewCollectionGateQueue(ctx context.Context, pool *pgxpool.Pool, gate *CollectionGate, workers int, workerMode bool) (*CollectionGateQueue, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("Gate 队列缺少 PostgreSQL 连接池")

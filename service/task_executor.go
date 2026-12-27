@@ -195,10 +195,15 @@ type TaskExecutor struct {
 	// localFallback=true 时（role=all），没有远程节点就退回本地执行。
 	localFallback bool
 	remote        bool
-	// workers 是节点启动时的并发容量（River MaxWorkers），SetMaxTasks 不能超过它。
-	workers int
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	// workers 是当前并发容量上限（River scan 队列 MaxWorkers 的镜像）。启动时
+	// 固定；QueueCapacityManager 热调 scan 队列后同步抬高。跨 goroutine 访问
+	// （节点心跳 vs HTTP handler），走 atomic。
+	workers atomic.Int64
+	// capacityRaiser 由 QueueCapacityManager 注入：SetMaxTasks 收到超过当前容量
+	// 的值时经它热调 River scan 队列，返回 River 接受的容量（0=不可用，夹回旧值）。
+	capacityRaiser func(n int) int
+	stopCh         chan struct{}
+	wg             sync.WaitGroup
 	// nodeID/nodeName 标识扫描作业属于哪个节点，写入 tasks.node_id。
 	nodeID   string
 	nodeName string
@@ -227,11 +232,11 @@ func NewTaskExecutor(workers int) *TaskExecutor {
 		taskService:   NewTaskService(),
 		resultService: NewResultService(),
 		assets:        localAssetStore{},
-		workers:       workers,
 		stopCh:        make(chan struct{}),
 		runningTasks:  make(map[string]*runningTask),
 		processStart:  time.Now(),
 	}
+	e.workers.Store(int64(workers))
 	e.maxTasks.Store(int64(workers))
 	return e
 }
@@ -266,11 +271,11 @@ func NewRemoteTaskExecutor(workers int, remote *RemoteClient) *TaskExecutor {
 		resultService: newRemoteResultStore(remote),
 		assets:        remoteAssetStore{client: remote},
 		remote:        true,
-		workers:       workers,
 		stopCh:        make(chan struct{}),
 		runningTasks:  make(map[string]*runningTask),
 		processStart:  time.Now(),
 	}
+	e.workers.Store(int64(workers))
 	e.maxTasks.Store(int64(workers))
 	return e
 }
@@ -285,17 +290,59 @@ func (e *TaskExecutor) SetPaused(paused bool) {
 	e.paused.Store(paused)
 }
 
-// SetMaxTasks 在线调低并发上限；超过启动容量的值会被夹回 workers 并返回实际值。
-// 调低时正在执行的任务继续完成，新作业由 River Work 返回 snooze 让出。
+// SetMaxTasks 在线调整并发上限并返回实际接受的值。调低即时生效（正在执行的
+// 任务继续完成，新作业由 River Work 返回 snooze 让出）；调大时 River scan 队列
+// 的 MaxWorkers 是并发硬闸，须经 QueueCapacityManager 热调（有在跑作业时新容量
+// 在空窗/作业收尾后生效，这里返回的是已被 River 接受的目标值）。管理器不可用
+// （未装配 / worker 远程模式）时超过容量的值被夹回 workers——即旧行为
+// 「节点页调大被夹回」。
 func (e *TaskExecutor) SetMaxTasks(n int) int {
 	if n < 0 {
 		n = 0
 	}
-	if n > e.workers {
-		n = e.workers
+	if n > MaxNodeWorkers {
+		n = MaxNodeWorkers
+	}
+	if cur := int(e.workers.Load()); n > cur {
+		if raised := e.raiseCapacity(n); raised > cur {
+			e.workers.Store(int64(raised))
+		}
+		if n > int(e.workers.Load()) {
+			n = int(e.workers.Load())
+		}
 	}
 	e.maxTasks.Store(int64(n))
 	return n
+}
+
+// SetCapacityRaiser 注入 River scan 队列热调回调（main 装配管理器时调用）。
+func (e *TaskExecutor) SetCapacityRaiser(f func(n int) int) {
+	e.capacityRaiser = f
+}
+
+func (e *TaskExecutor) raiseCapacity(n int) int {
+	if e.capacityRaiser == nil {
+		return 0
+	}
+	return e.capacityRaiser(n)
+}
+
+// RaiseCapacityCeiling 抬高执行器容量上限（scan 队列热调生效后同步）。上限未被
+// 管理员手动调低（maxTasks==workers）时跟随抬高实际允许并发；被手动调低过的
+// 保持不动，节点页把 max_tasks 调大即可吃到新容量。
+func (e *TaskExecutor) RaiseCapacityCeiling(n int) {
+	for {
+		cur := e.workers.Load()
+		if int(cur) >= n {
+			return
+		}
+		if e.workers.CompareAndSwap(cur, int64(n)) {
+			if e.maxTasks.Load() == cur {
+				e.maxTasks.Store(int64(n))
+			}
+			return
+		}
+	}
 }
 
 // acquireSlot 占一个并发槽。CAS 保证多 worker 同时执行时不会超过上限。
@@ -333,7 +380,7 @@ func (e *TaskExecutor) Start() {
 	if e.remote {
 		e.wg.Add(1)
 		go e.taskStatusMonitor()
-		log.Printf("[TaskExecutor] 远程 worker 执行器已启动（max_tasks=%d）", e.workers)
+		log.Printf("[TaskExecutor] 远程 worker 执行器已启动（max_tasks=%d）", e.workers.Load())
 		return
 	}
 	if e.jobs == nil {
@@ -359,7 +406,7 @@ func (e *TaskExecutor) Start() {
 	e.wg.Add(1)
 	go e.watchdog()
 
-	log.Printf("[TaskExecutor] 维护循环已启动（node=%q, river max_workers=%d）", e.nodeName, e.workers)
+	log.Printf("[TaskExecutor] 维护循环已启动（node=%q, river max_workers=%d）", e.nodeName, e.workers.Load())
 }
 
 // Stop 停止执行器。

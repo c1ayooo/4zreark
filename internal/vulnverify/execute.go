@@ -95,7 +95,9 @@ func (s *Service) process(ctx context.Context, task Task) {
 	engine := &pocengine.Engine{}
 	proxy := ""
 	if s.opts.ProxyURLFunc != nil {
-		proxy = strings.TrimSpace(s.opts.ProxyURLFunc())
+		// 出口按「本次任务的目标」解析：引擎的代理是整次运行一个串（neutron 的
+		// ProxyURL），旁路只能按目标 host 判定；目标页内跨 host 的跳转不逐跳重判。
+		proxy = strings.TrimSpace(s.opts.ProxyURLFunc(task.Target))
 	}
 	for _, root := range roots {
 		if lerr := engine.LoadTemplateDir(root, pocengine.FilterOptions{

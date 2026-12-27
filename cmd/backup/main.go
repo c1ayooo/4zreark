@@ -1,7 +1,9 @@
 // backup：4zreark 平台全量备份/恢复 CLI。
 //
-// 产物是单个 <名>.zrebackup（tar.gz：manifest.json + db.dump + files.tar.gz），
-// 数据库走 pg_dump/pg_restore，文件卷覆盖 config/dicts、pocs、configs。
+// 产物是单个 <名>.zrebackup（tar.gz：manifest.json + db.dump + files.tar.gz +
+// settings.sql），数据库走 pg_dump/pg_restore，文件卷覆盖 config/dicts、pocs、configs。
+// app_settings 的行不进 db.dump：导出时剥离代理 URL 内嵌凭据后以 settings.sql 随归档
+// 走，恢复时回填（硬规则 6，见 internal/backup 包注释）。
 //
 // 用法：
 //

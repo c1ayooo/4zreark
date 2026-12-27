@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Badge, Button, Modal, Progress, Tag } from 'antd'
-import { ArrowUpCircle, RefreshCw } from 'lucide-react'
+import { ArrowUpCircle, RefreshCw, AlertTriangle } from 'lucide-react'
 
 import { systemApi, type UpdateState, type VersionInfo } from '@/api/system'
+import { taskApi } from '@/api/tasks'
 import { useAuthStore } from '@/store/auth'
 import { safeExternalURL } from '@/lib/safeUrl'
+import { getErrorMessage, isConflictError } from '@/lib/errors'
 import { useToast } from '@/components/ui/use-toast'
 
 const stageText: Record<string, string> = {
@@ -18,6 +20,9 @@ const stageText: Record<string, string> = {
   done: '更新完成',
   error: '更新失败',
 }
+
+/** 触发撞上在途更新时的统一文案（后端 409 没带更具体的原因时兜底）。 */
+const CONFLICT_HINT = '已有更新在执行中，请等待当前更新完成后再试。'
 
 function fmtBytes(n: number) {
   if (n <= 0) return '0'
@@ -64,7 +69,9 @@ export function SystemUpdateButton() {
 }
 
 // 更新弹窗：版本对照 + 一键更新 + 进度条（1s 轮询后端下载/校验/替换/重启状态）。
-function SystemUpdateDialog({ open, onClose, info, loading }: {
+// 导出给设置域 SystemUpdatePanel 复用同一弹窗（UI-DESIGN §6.21：只补前置检与
+// 在途互斥，不重建弹窗）。
+export function SystemUpdateDialog({ open, onClose, info, loading }: {
   open: boolean
   onClose: () => void
   info?: VersionInfo
@@ -75,7 +82,29 @@ function SystemUpdateDialog({ open, onClose, info, loading }: {
   const isAdmin = user?.role === 'admin'
   const [state, setState] = useState<UpdateState | null>(null)
   const [countdown, setCountdown] = useState<number | null>(null)
+  // 409 在途互斥：触发撞上已有更新（utils.Conflict）时置位——展示冲突原因并接管在途进度
+  const [conflict, setConflict] = useState(false)
+  // 冲突原因取后端 409 的 message：更新在途是统一文案；撞上备份/恢复在途时更新并未启动，
+  // 后端会说明真实占用方（service 层维护互斥位），不能一律说成「已有更新在执行中」。
+  const [conflictMsg, setConflictMsg] = useState(CONFLICT_HINT)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  // 前置检（UI-DESIGN §6.21）：弹窗打开时查在队/运行中任务数，提示但不阻断——
+  // 后端同一取舍（api/system_update_handler.go：任务占用不阻断触发、只并入提示，
+  // 更新重启会中断在途任务，风险由管理员自行判断）；检查失败降级为警告、不卡入口。
+  const busyQuery = useQuery({
+    queryKey: ['task-stats', 'update-precheck'],
+    queryFn: () => taskApi.getStats(),
+    enabled: open,
+    refetchOnMount: 'always',
+    staleTime: 15_000,
+  })
+  const queued = busyQuery.data?.data?.pending ?? 0
+  const runningTasks = busyQuery.data?.data?.running ?? 0
+  const busyHint =
+    busyQuery.isSuccess && queued + runningTasks > 0
+      ? `当前有 ${queued} 个在队、${runningTasks} 个运行中任务，更新重启会中断它们，建议等待完成后再更新`
+      : ''
 
   // 更新进行中：1s 轮询进度
   useEffect(() => {
@@ -116,13 +145,32 @@ function SystemUpdateDialog({ open, onClose, info, loading }: {
     return () => clearInterval(t)
   }, [state?.stage])
 
+  // 关闭弹窗即清掉冲突提示：下次打开不带着上一轮的 409 状态
+  useEffect(() => {
+    if (!open) setConflict(false)
+  }, [open])
+
   const start = async () => {
     try {
       const res = await systemApi.startUpdate(info?.latest ?? '')
       setState(res.data)
+      setConflict(false)
       toast({ title: '更新已启动' })
-    } catch (e: any) {
-      toast({ title: '启动失败', description: e?.response?.data?.message || e?.message, variant: 'destructive' })
+    } catch (e) {
+      if (isConflictError(e)) {
+        // 在途互斥（HTTP 409，api/system_update_handler.go）：展示后端给出的冲突原因，
+        // 并拉一次状态——确有更新在途时接管进度展示，而不是停在可重试的错误态。
+        setConflict(true)
+        setConflictMsg(getErrorMessage(e, CONFLICT_HINT))
+        try {
+          const res = await systemApi.updateStatus()
+          setState(res.data)
+        } catch {
+          // 状态拉取失败不吞掉冲突提示：文案已可见，下次打开弹窗会再取
+        }
+        return
+      }
+      toast({ title: '启动失败', description: getErrorMessage(e, '启动失败'), variant: 'destructive' })
     }
   }
 
@@ -190,6 +238,28 @@ function SystemUpdateDialog({ open, onClose, info, loading }: {
               ? '当前为源码构建（dev），无法与 Release 比较；仍可手动更新到最新 Release。'
               : '已是最新版本。'}
           </p>
+        )}
+
+        {/* 前置检提示（UI-DESIGN §6.21）：任务占用不阻断触发（后端同取舍），但更新前必须看得见 */}
+        {isAdmin && !running && busyHint && (
+          <div className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
+            <AlertTriangle className="text-warn-icon mt-0.5 h-4 w-4 shrink-0" />
+            <span>{busyHint}</span>
+          </div>
+        )}
+        {isAdmin && !running && busyQuery.isError && (
+          <p className="text-muted-foreground flex items-center gap-2 text-xs">
+            <AlertTriangle className="h-3.5 w-3.5" />
+            任务占用检查失败，无法确认是否有在途任务；稳妥起见可稍后再更新。
+          </p>
+        )}
+
+        {/* 在途互斥（HTTP 409）：后端给出的冲突原因；接管到在途进度（running）后此条隐藏 */}
+        {conflict && !running && (
+          <div className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
+            <AlertTriangle className="text-warn-icon mt-0.5 h-4 w-4 shrink-0" />
+            <span>{conflictMsg}</span>
+          </div>
         )}
 
         {running && (

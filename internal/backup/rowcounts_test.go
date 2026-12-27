@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -227,12 +228,13 @@ func writeStub(t *testing.T, dir, name, body string) string {
 }
 
 // buildArchiveWithManifest 按 buildTestArchive 的套路手工打包 .zrebackup；
-// mutate 允许用例定制 manifest（注入/省略 row_counts 等）。文件卷恒为空，
-// 让 Restore 走"没有文件卷，跳过"分支，聚焦行数比对。
-func buildArchiveWithManifest(t *testing.T, mutate func(m *Manifest)) string {
+// mutate 允许用例定制 manifest（注入/省略 row_counts、改格式版本等）。文件卷恒为空，
+// 让 Restore 走"没有文件卷，跳过"分支，聚焦行数比对。withSettings=false 不带
+// settings.sql（v1 形态，配合 mutate 把版本改回 1）。
+func buildArchiveWithManifest(t *testing.T, mutate func(m *Manifest), withSettings bool) string {
 	t.Helper()
 	tmp := t.TempDir()
-	// 空文件卷成员（writeArchiveFile 要求三成员齐全）
+	// 空文件卷成员（writeArchiveFile 要求成员齐全）
 	var filesBuf bytes.Buffer
 	if _, err := ArchiveDirs(nil, &filesBuf, os.Stderr); err != nil {
 		t.Fatal(err)
@@ -253,6 +255,13 @@ func buildArchiveWithManifest(t *testing.T, mutate func(m *Manifest)) string {
 			{Name: entryDB, Size: int64(len(dbContent)), SHA256: hashBytes(dbContent)},
 			{Name: entryFiles, Size: int64(len(filesBuf.Bytes())), SHA256: hashBytes(filesBuf.Bytes())},
 		},
+	}
+	if withSettings {
+		sql := []byte(settingsSQL(nil, "zre", nil))
+		if err := os.WriteFile(filepath.Join(tmp, entrySettings), sql, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.Entries = append(m.Entries, EntryInfo{Name: entrySettings, Size: int64(len(sql)), SHA256: hashBytes(sql)})
 	}
 	if mutate != nil {
 		mutate(&m)
@@ -281,12 +290,21 @@ done
 
 // countPsqlStubBody 生成按 schema 限定表名分发行数的 psql 桩：
 // busy 检查回 0、扩展清单回空、表名→行数按 case 分发，fail 表注入 exit 1
-// （模拟单表统计失败）。sh 的 case 模式里引号会被剥掉，要写成 \" 才匹配字面引号。
+// （模拟单表统计失败）；app_settings 导出回两行设置（network.proxy 的代理 URL 带
+// 内嵌凭据 ＋ 一行普通设置），行数回 2；--file= 调用（回填脚本）把文件内容存到
+// ZRE_TEST_APPLIED_SQL 指向的路径，供用例核对实际执行的脚本。
+// sh 的 case 模式里引号会被剥掉，要写成 \" 才匹配字面引号。
 func countPsqlStubBody(counts map[string]int64, fail string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\ncase \"$*\" in\n")
 	b.WriteString("  *pg_stat_activity*) echo 0 ;;\n")
 	b.WriteString("  *pg_extension*) ;;\n")
+	b.WriteString("  *json_build_object*)\n")
+	b.WriteString(`    echo '{"k": "network.proxy", "v": {"global": {"enabled": true, "url": "http://alice:s3cret@proxy.example:8080"}, "modules": {"recon": {"mode": "custom", "url": "socks5://bob:hunter2@10.0.0.9:1080"}}}, "u": "2026-12-27T10:00:00+00:00"}'` + "\n")
+	b.WriteString(`    echo '{"k": "task_log.settings", "v": {"days": 30}, "u": "2026-12-27T10:00:00+00:00"}'` + "\n")
+	b.WriteString("    ;;\n")
+	b.WriteString("  *app_settings*) echo " + settingsStubRows + " ;;\n")
+	b.WriteString("  *--file=*) for a in \"$@\"; do case \"$a\" in --file=*) cp \"${a#--file=}\" \"${ZRE_TEST_APPLIED_SQL:-/dev/null}\" ;; esac; done ;;\n")
 	for _, table := range CoreTables { // 固定顺序生成，桩输出确定
 		if table == fail {
 			fmt.Fprintf(&b, "  *\\\"zre\\\".\\\"%s\\\"*) exit 1 ;;\n", table)
@@ -299,6 +317,9 @@ func countPsqlStubBody(counts map[string]int64, fail string) string {
 	b.WriteString("  *) echo 0 ;;\nesac\n")
 	return b.String()
 }
+
+// settingsStubRows 是 psql 桩里 app_settings 导出的行数（与上面回显的行数一致）。
+const settingsStubRows = "2"
 
 func TestRowCountsCreateRestoreE2E(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -355,6 +376,36 @@ func TestRowCountsCreateRestoreE2E(t *testing.T) {
 	if v := persisted.RowCounts["users"]; v == nil || *v != 5 {
 		t.Fatalf("归档内 manifest 的 row_counts 不完整: %v", persisted.RowCounts)
 	}
+	// v2：app_settings 的行脱离 db.dump，改走剥离凭据后的 settings.sql
+	if res.Manifest.Version != 2 || res.Manifest.SettingsCount != 2 {
+		t.Fatalf("应为 v2 且导出 2 行设置: version=%d settings_count=%d", res.Manifest.Version, res.Manifest.SettingsCount)
+	}
+	if len(res.Manifest.RedactedSettings) != 1 || res.Manifest.RedactedSettings[0] != "network.proxy" {
+		t.Fatalf("只有 network.proxy 该被记为已剥离凭据: %v", res.Manifest.RedactedSettings)
+	}
+	if res.Manifest.SettingsNote != "" {
+		t.Fatalf("全部行可脱敏时 note 应为空, 实得 %q", res.Manifest.SettingsNote)
+	}
+	sqlText := readArchiveMember(t, res.Path, entrySettings)
+	for _, secret := range []string{"s3cret", "hunter2", "alice", "bob"} {
+		if strings.Contains(sqlText, secret) || strings.Contains(cbuf.String(), secret) {
+			t.Fatalf("凭据 %q 不得出现在归档成员或告警输出里:\n%s\n%s", secret, sqlText, cbuf.String())
+		}
+	}
+	for _, keep := range []string{
+		`insert into "zre"."app_settings" ("key", "value", "updated_at")`,
+		`$zre$network.proxy$zre$, $zre${`,
+		`"url":"http://proxy.example:8080"`,
+		`"url":"socks5://10.0.0.9:1080"`,
+		`$zre$task_log.settings$zre$, $zre${"days": 30}$zre$::jsonb`,
+	} {
+		if !strings.Contains(sqlText, keep) {
+			t.Fatalf("回填脚本缺少 %q:\n%s", keep, sqlText)
+		}
+	}
+	if !strings.Contains(cbuf.String(), "已剥离 1 项设置里的凭据：network.proxy") {
+		t.Fatalf("备份输出应说明剥离了哪些设置: %s", cbuf.String())
+	}
 
 	// --- Create 降级：tasks 采数失败 → 记 null + note，备份本身不失败 ---
 	degradedBin := t.TempDir()
@@ -395,6 +446,9 @@ exit 0
 	writeStub(t, restoreBin, "psql", countPsqlStubBody(map[string]int64{
 		"users": 9, "projects": 6, "sites": 7, "site_endpoints": 8, "tasks": 2, "vulnerabilities": 10,
 	}, ""))
+	// 回填脚本执行点：桩把 --file= 指向的脚本存到这个路径，用例核对实际执行的内容
+	appliedSQL := filepath.Join(tree, "applied-settings.sql")
+	t.Setenv("ZRE_TEST_APPLIED_SQL", appliedSQL)
 	var rbuf bytes.Buffer
 	res3, err := Restore(context.Background(), RestoreOptions{
 		File:     res.Path,
@@ -405,6 +459,23 @@ exit 0
 	})
 	if err != nil {
 		t.Fatalf("Restore 失败: %v\n%s", err, rbuf.String())
+	}
+	// v2：settings.sql 在 pg_restore 之后被执行，内容就是归档里那份脱敏脚本
+	applied, rerr := os.ReadFile(appliedSQL)
+	if rerr != nil {
+		t.Fatalf("恢复应执行归档内的 %s: %v\n%s", entrySettings, rerr, rbuf.String())
+	}
+	if string(applied) != sqlText {
+		t.Fatalf("执行的回填脚本应与归档成员一致:\n%s\n---\n%s", applied, sqlText)
+	}
+	if res3.SettingsRows != 2 {
+		t.Fatalf("回填后应统计到 2 行设置, 实得 %d", res3.SettingsRows)
+	}
+	if strings.Contains(rbuf.String(), "app_settings 行数") {
+		t.Fatalf("行数一致时不应告警: %s", rbuf.String())
+	}
+	if !strings.Contains(rbuf.String(), "剥离了以下设置里代理 URL 内嵌的凭据（network.proxy）") {
+		t.Fatalf("恢复输出应提示哪些设置的凭据需要重填: %s", rbuf.String())
 	}
 	if res3.BusyConns != 0 {
 		t.Fatalf("桩回 0 个活跃连接, 实得 %d", res3.BusyConns)
@@ -422,8 +493,34 @@ exit 0
 		t.Fatalf("不一致应有告警: %s", rbuf.String())
 	}
 
-	// --- 旧格式备份：manifest 没有 row_counts → 跳过比对并在结果注明，不报错 ---
-	oldArchive := buildArchiveWithManifest(t, nil)
+	// --- 回填行数与 manifest 不一致：只告警、不改变恢复成败，结果带上实际行数 ---
+	mismatchBin := t.TempDir()
+	writeStub(t, mismatchBin, "pg_restore", `#!/bin/sh
+if [ "$1" = "--list" ]; then echo "1; 0 0 TABLE DATA - zre users"; exit 0; fi
+exit 0
+`)
+	writeStub(t, mismatchBin, "psql", strings.ReplaceAll(
+		countPsqlStubBody(map[string]int64{"users": 5, "projects": 6, "sites": 7, "site_endpoints": 8, "tasks": 2, "vulnerabilities": 10}, ""),
+		"*app_settings*) echo "+settingsStubRows+" ;;", "*app_settings*) echo 1 ;;"))
+	var mbuf bytes.Buffer
+	resM, err := Restore(context.Background(), RestoreOptions{
+		File:     res.Path,
+		Target:   target,
+		PGBinDir: mismatchBin,
+		Root:     filepath.Join(tree, "restored"),
+		Warn:     &mbuf,
+	})
+	if err != nil {
+		t.Fatalf("行数不一致不应让恢复失败: %v\n%s", err, mbuf.String())
+	}
+	if resM.SettingsRows != 1 || !strings.Contains(mbuf.String(), "app_settings 行数 1 与 manifest 记录的 2 不一致") {
+		t.Fatalf("应告警行数不一致并带实际行数: rows=%d\n%s", resM.SettingsRows, mbuf.String())
+	}
+
+	// --- v1 归档（无 settings.sql，设置随 db.dump 走）：继续可恢复，不做设置回填与统计 ---
+	oldArchive := buildArchiveWithManifest(t, func(m *Manifest) { m.Version = MinFormatVersion }, false)
+	t.Setenv("ZRE_TEST_APPLIED_SQL", appliedSQL)
+	_ = os.Remove(appliedSQL)
 	var rbuf2 bytes.Buffer
 	res4, err := Restore(context.Background(), RestoreOptions{
 		File:     oldArchive,
@@ -433,15 +530,42 @@ exit 0
 		Warn:     &rbuf2,
 	})
 	if err != nil {
-		t.Fatalf("旧格式备份应能继续恢复: %v\n%s", err, rbuf2.String())
+		t.Fatalf("v1 归档应能继续恢复: %v\n%s", err, rbuf2.String())
 	}
 	if !res4.RowCountsSkipped {
-		t.Fatal("旧格式备份应注明 skipped")
+		t.Fatal("v1 备份应注明跳过行数比对")
 	}
 	if len(res4.RowCountDiffs) != 0 {
-		t.Fatalf("旧格式备份不应有 diff, 实得 %v", res4.RowCountDiffs)
+		t.Fatalf("v1 备份不应有 diff, 实得 %v", res4.RowCountDiffs)
 	}
 	if !strings.Contains(rbuf2.String(), "跳过行数交叉比对") {
 		t.Fatalf("跳过应有说明: %s", rbuf2.String())
+	}
+	if res4.SettingsRows != -1 {
+		t.Fatalf("v1 归档不回填设置，SettingsRows 应为 -1, 实得 %d", res4.SettingsRows)
+	}
+	if _, serr := os.Stat(appliedSQL); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("v1 归档不应执行任何回填脚本: %v", serr)
+	}
+
+	// --- psql 缺失：备份与 v2 恢复都拒绝（fail-closed）——清空 PATH 排除宿主机装了
+	// psql 的环境，桩都按绝对路径调用、不受影响 ---
+	t.Setenv("PATH", "")
+	noPsqlBin := t.TempDir()
+	writeStub(t, noPsqlBin, "pg_dump", pgDumpStubBody) // 只给 pg_dump，不给 psql
+	if _, err := Create(context.Background(), CreateOptions{
+		Target: target, OutDir: filepath.Join(tree, "backups"), Name: "zre-no-psql", PGBinDir: noPsqlBin, Warn: &bytes.Buffer{},
+	}); err == nil || !strings.Contains(err.Error(), "需要 psql 导出 app_settings") {
+		t.Fatalf("缺 psql 时备份应被拒绝并说明原因，得到 %v", err)
+	}
+	noPsqlRestore := t.TempDir()
+	writeStub(t, noPsqlRestore, "pg_restore", `#!/bin/sh
+if [ "$1" = "--list" ]; then echo "1; 0 0 TABLE DATA - zre users"; exit 0; fi
+exit 0
+`)
+	if _, err := Restore(context.Background(), RestoreOptions{
+		File: res.Path, Target: target, PGBinDir: noPsqlRestore, Root: filepath.Join(tree, "restored"), Warn: &bytes.Buffer{},
+	}); err == nil || !strings.Contains(err.Error(), "需要 psql 回填 app_settings") {
+		t.Fatalf("缺 psql 时 v2 恢复应被拒绝（否则恢复出设置全空的库），得到 %v", err)
 	}
 }
