@@ -171,6 +171,13 @@ func main() {
 	if err := repo.Default().Intels().EnsureHuntingSchema(context.Background()); err != nil {
 		log.Printf("[WARN] 高危待捕检索列初始化失败（PoC 检索将不运行）: %v", err)
 	}
+	// GitHub 泄露监控的两张表（github_monitor_rules / github_monitor_settings）不在迁移
+	// 文件里，由运行期 Ensure 创建，读写方法首次调用时自动执行。下面的 M13 凭据迁移
+	// 启动得比监控的首次使用早，全新库上会读到「relation "github_monitor_settings"
+	// does not exist」——这里先建好。失败不阻断启动，各读写方法仍会在首次使用时重试。
+	if err := repo.Default().GitHubMonitor().EnsureSchema(context.Background()); err != nil {
+		log.Printf("[WARN] GitHub 监控表初始化失败（首次使用时重试）: %v", err)
+	}
 
 	if n, err := service.SeedSentinelSkills(context.Background()); err != nil {
 		log.Printf("[WARN] 内置审计技能写入失败（界面将回退到内置清单）: %v", err)
