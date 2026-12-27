@@ -22,6 +22,9 @@
 - 限流：`llm.ErrRateLimited` → `river.JobSnooze(5m)`；配置错误/永久错误 → `river.JobCancel`；
   其它错误交回 River 默认退避。
 - 扫描任务落库为 `failed` 后主动 `JobCancel`，避免 River 反复重跑；人工重试会重新入队。
+- 判定入队时机：采集作业采到新提交后立即入队（`SentinelQueue.EnqueueRepoJudges`，预评分高的
+  排前），调度器每个采集间隔再把仍待判定的提交兜底捡一次；上传导入按人工优先级立即入队。
+  同一提交的判定作业按 `commit_id` 去重，两条路同时触发也只会有一个作业。
 - AI 判定失败状态机（`commit.judge_attempts/last_judge_error/next_judge_at`）：
   - 永久错误/未配置密钥 → 终态 `failed`，不再自动重投；
   - 限流 → 保留 `pending`，5 分钟后由调度器重投；

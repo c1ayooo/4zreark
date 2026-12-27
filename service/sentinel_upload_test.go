@@ -5,7 +5,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,5 +118,61 @@ func TestSanitizeUploadName(t *testing.T) {
 		if got != wantPrefix {
 			t.Errorf("sanitizeUploadName(%q) = %q, want %q", in, got, wantPrefix)
 		}
+	}
+}
+
+// cloneUploadMirror：上传包里的仓库是本机临时目录，runGit 的环境把 file 传输挡在 user 之外
+// （git ≥ 2.38.1），克隆必须显式放开——否则上传导入在所有新版 git 上都失败。两种来源都压：
+// 带提交的仓库原样克隆；纯源码目录先由 synthesizeGitRepo 合成单提交再克隆。
+// 本机没有 git 时跳过。
+func TestCloneUploadMirrorFromLocalDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("跳过：本机没有 git")
+	}
+	ctx := context.Background()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{
+			"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+		}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v 失败: %v\n%s", args, err, out)
+		}
+	}
+
+	src := t.TempDir()
+	git(src, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(src, "add", ".")
+	git(src, "commit", "-q", "-m", "import: uploaded code")
+
+	plain := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plain, "b.go"), []byte("package b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := synthesizeGitRepo(ctx, plain, "b.zip"); err != nil {
+		t.Fatalf("合成仓库失败: %v", err)
+	}
+
+	for name, root := range map[string]string{"带提交的仓库": src, "合成的仓库": plain} {
+		mirror := filepath.Join(t.TempDir(), "mirror.git")
+		if err := cloneUploadMirror(ctx, root, mirror); err != nil {
+			t.Fatalf("%s：克隆 mirror 失败: %v", name, err)
+		}
+		if _, err := runGit(ctx, mirror, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+			t.Errorf("%s：mirror 里应能解析出 HEAD: %v", name, err)
+		}
+	}
+
+	// 来源不存在时报错并清掉半成品，不留空目录占着 mirror 路径。
+	stale := filepath.Join(t.TempDir(), "stale.git")
+	if err := cloneUploadMirror(ctx, filepath.Join(t.TempDir(), "nope"), stale); err == nil {
+		t.Errorf("来源不存在应报错")
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("失败后不应留下 mirror 目录")
 	}
 }

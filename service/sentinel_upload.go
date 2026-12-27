@@ -107,9 +107,8 @@ func (s *SentinelSource) ImportArchive(ctx context.Context, name, filename strin
 	if _, err := os.Stat(mirror); err == nil {
 		return nil, errors.New("mirror 路径冲突，请重试")
 	}
-	if _, err := runGit(ctx, "", "clone", "--bare", "--quiet", gitRoot, mirror); err != nil {
-		_ = os.RemoveAll(mirror)
-		return nil, fmt.Errorf("导入 git 仓库失败: %w", err)
+	if err := cloneUploadMirror(ctx, gitRoot, mirror); err != nil {
+		return nil, err
 	}
 	branch, berr := mirrorDefaultBranch(ctx, mirror)
 	if berr != nil {
@@ -146,6 +145,21 @@ func (s *SentinelSource) ImportArchive(ctx context.Context, name, filename strin
 		}
 	}
 	return res, nil
+}
+
+// cloneUploadMirror 把上传包解出来的仓库克隆成 bare mirror；失败时清掉半成品。
+//
+// gitRoot 是本机临时目录：file 传输被 runGit 的 GIT_PROTOCOL_FROM_USER=0 挡在 user 之外
+// （git ≥ 2.38.1 的默认策略），不放行则上传导入永远失败。只对这一次本地 clone 显式放开，
+// 与 template_publisher 对本地镜像的做法一致；clone_url 的 https + 主机白名单校验是
+// 另一条路，不受影响。
+func cloneUploadMirror(ctx context.Context, gitRoot, mirror string) error {
+	if _, err := runGit(ctx, "", "-c", "protocol.file.allow=always",
+		"clone", "--bare", "--quiet", gitRoot, mirror); err != nil {
+		_ = os.RemoveAll(mirror)
+		return fmt.Errorf("导入 git 仓库失败: %w", err)
+	}
+	return nil
 }
 
 // locateGitRoot 在解包结果里定位 git 仓库根：根目录 .git → 解包目录本身；

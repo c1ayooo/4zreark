@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,9 +131,14 @@ func NewSentinelJudge(cfg config.SentinelConfig, llmCfg config.LLMConfig) *Senti
 	return j
 }
 
-// llmFingerprint 是模型配置的身份：只有终结点/模型/密钥变化才值得重建图。
+// llmFingerprint 是模型配置的身份：「设置 → 模型接入」能改的每一项都算进去——终结点、
+// 模型名、密钥、温度、最大输出、超时，任何一项变了就重建判定图。密钥只取哈希前缀，
+// 指纹里不留明文。此前只看密钥长度：换一把等长的密钥（密钥轮换的常见情形）不会触发
+// 重建，判定继续拿旧密钥请求，直到模型名、终结点变化或进程重启。
 func llmFingerprint(cfg config.LLMConfig) string {
-	return fmt.Sprintf("%s|%s|%d", cfg.BaseURL, cfg.Model, len(cfg.APIKey))
+	sum := sha256.Sum256([]byte(cfg.APIKey))
+	return fmt.Sprintf("%s|%s|%x|%g|%d|%d",
+		cfg.BaseURL, cfg.Model, sum[:8], cfg.Temperature, cfg.MaxTokens, cfg.TimeoutSeconds)
 }
 
 // currentEvaluator 返回当前配置对应的评测器；配置变了就地重建。

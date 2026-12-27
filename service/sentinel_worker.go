@@ -51,6 +51,12 @@ func (SentinelJudgeArgs) Kind() string { return SentinelJudgeJobKind }
 type sentinelCollectWorker struct {
 	river.WorkerDefaults[SentinelCollectArgs]
 	source *SentinelSource
+	// afterCollect 采集成功后的衔接：把仓库里新落库的提交送去判定。
+	afterCollect func(ctx context.Context, repoID string)
+}
+
+func newSentinelCollectWorker(source *SentinelSource, afterCollect func(ctx context.Context, repoID string)) *sentinelCollectWorker {
+	return &sentinelCollectWorker{source: source, afterCollect: afterCollect}
 }
 
 func (w *sentinelCollectWorker) Work(ctx context.Context, job *river.Job[SentinelCollectArgs]) error {
@@ -58,8 +64,17 @@ func (w *sentinelCollectWorker) Work(ctx context.Context, job *river.Job[Sentine
 		return sentinelJobError(err)
 	}
 	defer sentinelGate.Release()
-	_, err := w.source.Collect(ctx, job.Args.RepoID)
-	return sentinelJobError(err)
+	result, err := w.source.Collect(ctx, job.Args.RepoID)
+	if err != nil {
+		return sentinelJobError(err)
+	}
+	// 采到新提交就立刻接上判定。只靠调度器的话，新提交要等满一个采集间隔
+	//（仓库默认 60 分钟）才被捡起——提交哨兵的价值就在「推上来很快能看到判定」。
+	// 衔接失败只记日志：采集本身已经成功，不能因为入队失败让采集作业重跑。
+	if result != nil && result.Inserted > 0 && w.afterCollect != nil {
+		w.afterCollect(ctx, job.Args.RepoID)
+	}
+	return nil
 }
 
 type sentinelJudgeWorker struct {
@@ -159,6 +174,9 @@ func NewSentinelQueue(ctx context.Context, pool *pgxpool.Pool, cfg config.Sentin
 		return nil, fmt.Errorf("执行提交哨兵 River 迁移失败: %w", err)
 	}
 
+	// 队列对象先于 worker 构造：采集 worker 收尾时要调它的 EnqueueRepoJudges 接上判定。
+	q := &SentinelQueue{pool: pool, workerMode: workerMode, cfg: cfg, judge: judge}
+
 	riverCfg := &river.Config{
 		MaxAttempts:          3,
 		JobTimeout:           30 * time.Minute,
@@ -170,7 +188,9 @@ func NewSentinelQueue(ctx context.Context, pool *pgxpool.Pool, cfg config.Sentin
 			return nil, errors.New("worker 模式需要采集与判定服务")
 		}
 		workers := river.NewWorkers()
-		river.AddWorker(workers, &sentinelCollectWorker{source: source})
+		river.AddWorker(workers, newSentinelCollectWorker(source, func(ctx context.Context, repoID string) {
+			q.EnqueueRepoJudges(ctx, repoID)
+		}))
 		river.AddWorker(workers, &sentinelJudgeWorker{judge: judge})
 		river.AddWorker(workers, &sentinelArtifactsWorker{judge: judge})
 		// repro worker 仅在 pocsmith 进程消费；主进程注册哑实现只为通过
@@ -190,7 +210,8 @@ func NewSentinelQueue(ctx context.Context, pool *pgxpool.Pool, cfg config.Sentin
 	if err != nil {
 		return nil, fmt.Errorf("创建提交哨兵 River 客户端失败: %w", err)
 	}
-	return &SentinelQueue{client: client, pool: pool, workerMode: workerMode, cfg: cfg, judge: judge}, nil
+	q.client = client
+	return q, nil
 }
 
 // Start 启动 Work 循环（非 worker 模式为空操作）。
@@ -357,16 +378,42 @@ func (q *SentinelQueue) scheduleOnce(ctx context.Context) {
 		return
 	}
 	for _, c := range pending {
-		// 预评分高的提交（标题/路径像安全修复主题）排更高优先级，
-		// 让疑似高危的先判定；评分只是启发式，不据此丢弃任何提交。
-		priority := SentinelJudgePriorityBulk
-		if c.Score >= 5 {
-			priority = SentinelJudgePriorityHot
-		}
-		if err := q.EnqueueJudgePriority(ctx, c.ID, priority); err != nil {
+		if err := q.EnqueueJudgePriority(ctx, c.ID, sentinelJudgePriority(c.Score)); err != nil {
 			log.Printf("[Sentinel] 提交 %d 入队失败: %v", c.ID, err)
 		}
 	}
+}
+
+// EnqueueRepoJudges 把一个仓库里待判定的提交立即入队，返回入队条数。优先级口径与
+// 调度器一致。采集作业收尾时调用：新提交不必等下一轮调度周期。入队失败逐条记日志，
+// 不中断后面的提交。
+func (q *SentinelQueue) EnqueueRepoJudges(ctx context.Context, repoID string) int {
+	if q == nil || q.client == nil {
+		return 0
+	}
+	pending, err := repo.Default().Sentinel().ListPendingCommits(ctx, repoID, q.cfg.MaxCommitsPerRun)
+	if err != nil {
+		log.Printf("[Sentinel] 查询仓库 %s 待判定提交失败: %v", repoID, err)
+		return 0
+	}
+	enqueued := 0
+	for _, c := range pending {
+		if err := q.EnqueueJudgePriority(ctx, c.ID, sentinelJudgePriority(c.Score)); err != nil {
+			log.Printf("[Sentinel] 提交 %d 入队失败: %v", c.ID, err)
+			continue
+		}
+		enqueued++
+	}
+	return enqueued
+}
+
+// sentinelJudgePriority 按提交预评分定判定优先级：标题 / 路径像安全修复主题的排前面，
+// 让疑似高危的先判定；评分只是启发式，不据此丢弃任何提交。
+func sentinelJudgePriority(score int) int {
+	if score >= 5 {
+		return SentinelJudgePriorityHot
+	}
+	return SentinelJudgePriorityBulk
 }
 
 // ---- pocsmith 差分复现（v0.3 §7.6-7.9）----
