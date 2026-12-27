@@ -2,13 +2,14 @@ package api
 
 import (
 	"context"
-	"github.com/c1ayooo/4zreark/internal/datadir"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/c1ayooo/4zreark/internal/datadir"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/scanner/vulnscan"
 	"github.com/c1ayooo/4zreark/scanner/vulnscan/nuclei"
@@ -352,4 +353,42 @@ func (h *NucleiHandler) ValidateTemplate(c *gin.Context) {
 		"tags":     tpl.Info.Tags,
 		"poc_id":   poc.ID.Hex(),
 	})
+}
+
+// DebugWorkbench 在线单目标调试（自建模板工作台）：单模板 × 单目标，
+// 30 秒墙钟硬上限。目标过元数据字面量拦截 + 禁扫黑名单 + safehttp 判定
+// （DNS 解析后逐 IP 复检）；执行走 internal/pocengine 三层防护（每模板
+// recover + 目标×模板硬超时 + 全局节流），不 shell 出 nuclei 二进制。
+// 模板内容不写日志，错误摘要截断返回、不回显原始堆栈。
+// 安全边界见 service/nuclei_workbench.go。
+// @Summary 在线单目标调试 nuclei 模板
+// @Tags Nuclei
+// @Security ApiKeyAuth
+// @Param request body object true "{template_yaml, target}"
+// @Success 200 {object} utils.Response
+// @Router /api/nuclei/workbench/debug [post]
+func (h *NucleiHandler) DebugWorkbench(c *gin.Context) {
+	var req struct {
+		TemplateYAML string `json:"template_yaml" binding:"required"`
+		Target       string `json:"target" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		utils.BadRequest(c, "参数错误: "+err.Error())
+		return
+	}
+
+	res, err := service.NewNucleiWorkbenchService().DebugTemplate(c.Request.Context(), req.TemplateYAML, req.Target)
+	if err != nil {
+		var safety *service.TemplateSafetyError
+		if errors.As(err, &safety) {
+			// 守卫拒绝：逐条列出命中协议块与原因
+			utils.BadRequest(c, err.Error())
+			return
+		}
+		utils.BadRequest(c, "调试失败: "+err.Error())
+		return
+	}
+
+	utils.Success(c, res)
 }

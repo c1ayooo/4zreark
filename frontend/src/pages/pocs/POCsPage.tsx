@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import {keepPreviousData, useQuery, useMutation, useQueryClient} from '@tanstack/react-query'
-import { pocApi, POC, CreatePOCRequest } from '@/api/pocs'
+import { pocApi, POC } from '@/api/pocs'
 import { Button, Dropdown, Input, Modal, Select, Switch, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
 import { useConfirm } from '@/components/common/confirm-provider'
@@ -8,9 +8,15 @@ import EmptyState from '@/components/common/EmptyState'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatDate, getSeverityColor } from '@/lib/utils'
-import { Search, Plus, Eye, Upload, RefreshCw, Trash2, FileArchive, FileText, ChevronDown } from 'lucide-react'
+import { Search, Plus, Eye, Upload, RefreshCw, Trash2, FileArchive, FileText, ChevronDown, Play, PenLine } from 'lucide-react'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { statusTagClass } from '@/components/ui/StatusTag'
+import { ROLE_OPS } from '@/components/layout/nav'
+import { useAuthStore } from '@/store/auth'
+import { getErrorMessage } from '@/lib/errors'
+import TemplateEditorModal, { emptyTemplate, type TemplateEditorInitial } from './components/TemplateEditorModal'
+import DebugPanelModal from './components/DebugPanelModal'
+import { pocHasRestrictedProtocols } from './restricted'
 
 // shadcn Badge variant → antd Tag 的主题配色（沿用原 CSS 变量，保持视觉不变）
 const badgeCls = statusTagClass
@@ -20,6 +26,8 @@ export default function POCsPage() {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const zipInputRef = useRef<HTMLInputElement>(null)
+  // 在线调试是真实探测（§6.18），入口只对 operator+ 展示
+  const canDebug = ROLE_OPS.includes(useAuthStore((s) => s.user?.role ?? 'viewer'))
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebouncedValue(search)
   useEffect(() => { setPage(1) }, [debouncedSearch])
@@ -27,20 +35,14 @@ export default function POCsPage() {
   useEffect(() => { setPage(1) }, [origin])
   const [page, setPage] = useState(1)
   const [selectedPOC, setSelectedPOC] = useState<POC | null>(null)
-  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
+  const [debugPOC, setDebugPOC] = useState<POC | null>(null)
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [editingPOC, setEditingPOC] = useState<POC | null>(null)
+  const [editorInitial, setEditorInitial] = useState<TemplateEditorInitial>(emptyTemplate)
   const [isImporting, setIsImporting] = useState(false)
+  // ZIP 导入的逐文件失败原因（含受限协议拦截明细，§6.18 poison 提示条）
+  const [importErrors, setImportErrors] = useState<string[] | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [newPOC, setNewPOC] = useState<CreatePOCRequest>({
-    name: '',
-    type: 'custom',
-    severity: 'medium',
-    description: '',
-    content: '',
-    cveId: '',
-    tags: [],
-    author: '',
-    enabled: true,
-  })
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['pocs', page, debouncedSearch, origin],
@@ -63,29 +65,6 @@ export default function POCsPage() {
     },
     onError: () => {
       toast({ title: '切换状态失败', variant: 'destructive' })
-    },
-  })
-
-  const createMutation = useMutation({
-    mutationFn: pocApi.create,
-    onSuccess: () => {
-      toast({ title: 'POC 创建成功' })
-      setIsCreateDialogOpen(false)
-      setNewPOC({
-        name: '',
-        type: 'custom',
-        severity: 'medium',
-        description: '',
-        content: '',
-        cveId: '',
-        tags: [],
-        author: '',
-        enabled: true,
-      })
-      queryClient.invalidateQueries({ queryKey: ['pocs'] })
-    },
-    onError: () => {
-      toast({ title: 'POC 创建失败', variant: 'destructive' })
     },
   })
 
@@ -152,12 +131,30 @@ export default function POCsPage() {
     }
   }
 
+  /** 打开模板编辑器：编辑回填行数据；新建传默认值或导入解析结果（校验在弹层内做） */
+  const openEditor = (poc: POC | null, initial?: TemplateEditorInitial) => {
+    setEditingPOC(poc)
+    setEditorInitial(
+      initial ??
+        (poc
+          ? {
+              name: poc.name,
+              type: poc.type,
+              severity: poc.severity,
+              description: poc.description,
+              content: poc.content,
+              cveId: poc.cveId || '',
+              tags: poc.tags || [],
+              author: poc.author || '',
+              enabled: poc.enabled,
+            }
+          : emptyTemplate),
+    )
+    setEditorOpen(true)
+  }
+
   const handleCreate = () => {
-    if (!newPOC.name || !newPOC.content) {
-      toast({ title: '请填写名称和内容', variant: 'destructive' })
-      return
-    }
-    createMutation.mutate(newPOC)
+    openEditor(null)
   }
 
   const handleImport = () => {
@@ -176,19 +173,18 @@ export default function POCsPage() {
     reader.onload = (event) => {
       const content = event.target?.result as string
 
-      // 尝试解析 Nuclei YAML 模板
+      // 尝试解析 Nuclei YAML 模板，回填进模板编辑器（保存前过校验与协议检查）
       const parsedPOC = parseNucleiTemplate(content, file.name)
 
-      setNewPOC(parsedPOC)
-      setIsCreateDialogOpen(true)
+      openEditor(null, parsedPOC)
     }
     reader.readAsText(file)
     e.target.value = ''
   }
 
   // 解析 Nuclei 模板 YAML
-  const parseNucleiTemplate = (content: string, filename: string): CreatePOCRequest => {
-    const result: CreatePOCRequest = {
+  const parseNucleiTemplate = (content: string, filename: string): TemplateEditorInitial => {
+    const result: TemplateEditorInitial = {
       name: filename.replace(/\.(yaml|yml|json)$/, ''),
       type: 'nuclei',
       severity: 'medium',
@@ -316,10 +312,13 @@ export default function POCsPage() {
         title: 'ZIP 导入完成',
         description: `成功导入 ${imported} 个POC，失败 ${failed} 个，跳过 ${skipped} 个`,
       })
+      // 有失败文件时逐条展示原因（含「模板安全守卫拒绝…命中受限协议块…」，
+      // §6.18 poison 提示条）；部分成功也算完成，横幅随下一次导入或手动关闭消失
+      setImportErrors(failed > 0 && (result.errors?.length ?? 0) > 0 ? result.errors ?? [] : null)
       // 失效缓存即可，观察中的查询会自动重取
       await queryClient.invalidateQueries({ queryKey: ['pocs'] })
     } catch (error) {
-      toast({ title: '导入失败', variant: 'destructive' })
+      toast({ title: '导入失败', description: getErrorMessage(error, '请检查文件格式与内容'), variant: 'destructive' })
     } finally {
       setIsImporting(false)
       e.target.value = ''
@@ -346,7 +345,20 @@ export default function POCsPage() {
       dataIndex: 'name',
       key: 'name',
       ellipsis: true,
-      render: (v: string) => <span className="font-medium max-w-xs truncate">{v}</span>,
+      render: (v: string, poc) => (
+        <div className="flex items-center gap-1.5">
+          <span className="font-medium max-w-xs truncate">{v}</span>
+          {/* 已带受限协议的历史模板：可查看不可执行（§6.18） */}
+          {pocHasRestrictedProtocols(poc) && (
+            <span
+              title="含 code/headless/file/workflows 协议块，本平台不可执行"
+              className="shrink-0 rounded-chip border border-poison bg-poison-bg/40 px-1.5 py-px text-xs text-poison-text"
+            >
+              受限协议
+            </span>
+          )}
+        </div>
+      ),
     },
     {
       title: '类型',
@@ -408,23 +420,50 @@ export default function POCsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 100,
+      width: 150,
       render: (_, poc) => (
         <div className="flex gap-1">
           <Button
             type="text"
             size="small"
             aria-label="查看POC"
+            title="查看"
             icon={<Eye className="h-4 w-4" />}
             onClick={() => setSelectedPOC(poc)}
+          />
+          {/* 在线调试（§6.18）：真实探测，operator+ 可见；nuclei 专属——
+              xray/custom 模板缺 info.severity/YAML 形态，后端守卫必拒，
+              不渲染必败入口 */}
+          {canDebug && poc.type === 'nuclei' && (
+            <Button
+              type="text"
+              size="small"
+              aria-label="调试POC"
+              title="在线调试"
+              icon={<Play className="h-4 w-4" />}
+              onClick={() => setDebugPOC(poc)}
+            />
+          )}
+          <Button
+            type="text"
+            size="small"
+            aria-label="编辑POC源码"
+            title="编辑源码"
+            icon={<PenLine className="h-4 w-4" />}
+            onClick={() => openEditor(poc)}
           />
           <Button
             type="text"
             size="small"
             danger
             aria-label="删除POC"
+            title="删除"
             icon={<Trash2 className="h-4 w-4" />}
-            onClick={() => deleteMutation.mutate(poc.id)}
+            onClick={async () => {
+              if (await confirm({ title: `确定删除「${poc.name}」吗？`, destructive: true })) {
+                deleteMutation.mutate(poc.id)
+              }
+            }}
           />
         </div>
       ),
@@ -482,9 +521,9 @@ export default function POCsPage() {
               <ChevronDown className="h-4 w-4 ml-2" />
             </Button>
           </Dropdown>
-          <Button size="small" type="primary" onClick={() => setIsCreateDialogOpen(true)}>
+          <Button size="small" type="primary" onClick={handleCreate}>
             <Plus className="h-4 w-4 mr-2" />
-            新建POC
+            新建模板
           </Button>
           <Button
             danger
@@ -497,6 +536,34 @@ export default function POCsPage() {
           </Button>
         </div>
       </div>
+
+      {/* ZIP 导入的逐文件失败明细（§6.18：受限协议拦截逐条列出模板名＋原因） */}
+      {importErrors && importErrors.length > 0 && (
+        <div role="alert" className="space-y-1.5 rounded-card border border-poison bg-poison-bg/40 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-medium text-poison-text">
+              导入失败 {importErrors.length} 个文件（未入库，原因如下）
+            </p>
+            <button
+              type="button"
+              onClick={() => setImportErrors(null)}
+              className="shrink-0 text-xs text-poison-text underline-offset-2 hover:underline"
+            >
+              关闭
+            </button>
+          </div>
+          <ul className="space-y-0.5">
+            {importErrors.slice(0, 10).map((msg, i) => (
+              <li key={i} className="break-words text-sm text-poison-text">
+                {msg}
+              </li>
+            ))}
+          </ul>
+          {importErrors.length > 10 && (
+            <p className="text-xs text-poison-text">还有 {importErrors.length - 10} 条未展示</p>
+          )}
+        </div>
+      )}
 
       {/* Search */}
       <div className="flex gap-4 items-center">
@@ -612,96 +679,17 @@ export default function POCsPage() {
         </div>
       </Modal>
 
-      {/* Create POC Dialog */}
-      <Modal
-        open={isCreateDialogOpen}
-        title="新建 POC"
-        width={768}
-        onCancel={() => setIsCreateDialogOpen(false)}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setIsCreateDialogOpen(false)}>取消</Button>
-            <Button type="primary" onClick={handleCreate} loading={createMutation.isPending}>
-              创建
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-4 py-2">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">名称 *</label>
-              <Input
-                value={newPOC.name}
-                onChange={(e) => setNewPOC({ ...newPOC, name: e.target.value })}
-                placeholder="POC 名称"
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium">类型</label>
-              <Select
-                className="w-full"
-                value={newPOC.type}
-                onChange={(v) => setNewPOC({ ...newPOC, type: v })}
-                options={[
-                  { value: 'nuclei', label: 'Nuclei' },
-                  { value: 'xray', label: 'Xray' },
-                  { value: 'custom', label: '自定义' },
-                ]}
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium">严重程度</label>
-              <Select
-                className="w-full"
-                value={newPOC.severity}
-                onChange={(v) => setNewPOC({ ...newPOC, severity: v })}
-                options={[
-                  { value: 'critical', label: '严重' },
-                  { value: 'high', label: '高危' },
-                  { value: 'medium', label: '中危' },
-                  { value: 'low', label: '低危' },
-                  { value: 'info', label: '信息' },
-                ]}
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium">CVE ID</label>
-              <Input
-                value={newPOC.cveId}
-                onChange={(e) => setNewPOC({ ...newPOC, cveId: e.target.value })}
-                placeholder="CVE-XXXX-XXXX"
-              />
-            </div>
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">描述</label>
-            <Input
-              value={newPOC.description}
-              onChange={(e) => setNewPOC({ ...newPOC, description: e.target.value })}
-              placeholder="POC 描述"
-            />
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">标签 (逗号分隔)</label>
-            <Input
-              value={newPOC.tags?.join(', ')}
-              onChange={(e) => setNewPOC({ ...newPOC, tags: e.target.value.split(',').map(t => t.trim()).filter(Boolean) })}
-              placeholder="web, rce, sql"
-            />
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">POC 内容 *</label>
-            <Input.TextArea
-              value={newPOC.content}
-              onChange={(e) => setNewPOC({ ...newPOC, content: e.target.value })}
-              placeholder="POC YAML/JSON 内容"
-              rows={10}
-              className="font-mono text-sm"
-            />
-          </div>
-        </div>
-      </Modal>
+      {/* 模板编辑器（新建 / 编辑源码 / 单文件导入回填共用） */}
+      <TemplateEditorModal
+        open={editorOpen}
+        editing={editingPOC}
+        initial={editorInitial}
+        onCancel={() => setEditorOpen(false)}
+        onSaved={() => setEditorOpen(false)}
+      />
+
+      {/* 在线调试面板（单模板 × 单目标，真实探测） */}
+      <DebugPanelModal poc={debugPOC} onClose={() => setDebugPOC(null)} />
     </div>
   )
 }

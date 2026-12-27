@@ -81,15 +81,10 @@ export default function LocalDocumentsPage() {
   }
 
   return (
-    <div className="space-y-5 p-6">
-      {/* 工作区页内页签：项目工作区（项目列表 / 种子 / 企业身份 / 数字资产 / 本地文档） */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">本地文档</h1>
-          <p className="text-sm text-muted-foreground">
-            HAR / JSON / CSV / TXT / XLSX 解析 → 预览 → 确认入库；只读文本，不重放请求、不执行页面 JS
-          </p>
-        </div>
+    // 企业测绘「本地文档」页签体（旧地址 /local-documents 重定向到 /enterprise?tab=docs）：
+    // 页头由宿主 EnterprisePage 提供，这里只保留项目选择行，不再叠 p-6
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Select
           className="w-48"
           value={projectId}

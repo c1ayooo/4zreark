@@ -12,3 +12,7 @@ Copyright (C) 2026 c1ayoo
 * neutron（https://github.com/chainreactors/neutron 的 c1ayooo/neutron fork）——
   PoC 执行引擎，源码 vendor 于 third_party/neutron（本地 replace，钉版见该目录
   COMMIT 文件）。其许可随上游携带。
+* go-sql-driver/mysql（https://github.com/go-sql-driver/mysql v1.6.0）——
+  MySQL 弱口令验证（scanner/vulnscan/weakcred_mysql.go）经 database/sql 引入。
+  许可 MPL-2.0：文件级弱 copyleft，仅修改该库源码自身才触发开源义务，作为本仓
+  AGPL-3.0 工程的依赖使用无传染问题。

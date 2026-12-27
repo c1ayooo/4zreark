@@ -300,6 +300,17 @@ func (a *AssetRepo) GetProject(ctx context.Context, id int64) (*Project, error) 
 	return scanProject(a.r.pool.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects p WHERE p.id = $1`, id))
 }
 
+// FindProjectByName 按项目名称精确查找；查不到返回 ErrNotFound。
+// projects.name 没有唯一索引（只有 code 唯一），企业向导用它做「同名资产组」
+// 的幂等检查——重名是业务规则而非数据库约束，检查与写入之间理论上仍有并发窗口，
+// 真正的防重底线由 code 唯一键兜住。
+func (a *AssetRepo) FindProjectByName(ctx context.Context, name string) (*Project, error) {
+	if a == nil || a.r == nil {
+		return nil, fmt.Errorf("资产仓储未初始化")
+	}
+	return scanProject(a.r.pool.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects p WHERE p.name = $1`, name))
+}
+
 func (a *AssetRepo) CreateProject(ctx context.Context, in ProjectInput) (*Project, error) {
 	if a == nil || a.r == nil {
 		return nil, fmt.Errorf("资产仓储未初始化")

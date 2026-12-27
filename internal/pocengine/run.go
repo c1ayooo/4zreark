@@ -199,8 +199,9 @@ func (e *Engine) selectTemplates(all []*neuttemplates.Template, opts RunOptions)
 			if filter.allows(tpl) {
 				if cerr := tpl.Compile(&neutprotocols.ExecuterOptions{
 					Options: &neutprotocols.Options{
-						Timeout:  filter.TimeoutSeconds,
-						ProxyURL: filter.Proxy,
+						Timeout:     filter.TimeoutSeconds,
+						ProxyURL:    filter.Proxy,
+						DialContext: safeDialContext(filter.Proxy, filter.TimeoutSeconds),
 					},
 				}); cerr == nil {
 					if !seen[tpl] {

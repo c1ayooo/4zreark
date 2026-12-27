@@ -58,9 +58,7 @@ const WatchPage = lazy(() => import('@/pages/watch/WatchPage'))
 const EventsPage = lazy(() => import('@/pages/events/EventsPage'))
 const RelationsPage = lazy(() => import('@/pages/relations/RelationsPage'))
 const VerificationsPage = lazy(() => import('@/pages/verifications/VerificationsPage'))
-const DigitalAssetsPage = lazy(() => import('@/pages/digital-assets/DigitalAssetsPage'))
 const EnterprisePage = lazy(() => import('@/pages/enterprise/EnterprisePage'))
-const LocalDocumentsPage = lazy(() => import('@/pages/local-documents/LocalDocumentsPage'))
 const FingerprintsPage = lazy(() => import('@/pages/fingerprints/FingerprintsPage'))
 const AuditPage = lazy(() => import('@/pages/audit/AuditPage'))
 const SourcesPage = lazy(() => import('@/pages/sources/SourcesPage'))
@@ -203,9 +201,10 @@ function App() {
               <Route path="/vulnerabilities" element={<RoleRoute roles={ROLE_OPS}><VulnerabilitiesPage /></RoleRoute>} />
               <Route path="/vulnerabilities/:id" element={<RoleRoute roles={ROLE_OPS}><VulnerabilityDetailPage /></RoleRoute>} />
               <Route path="/github-leaks" element={<RoleRoute roles={ROLE_OPS}><GitHubLeakMonitorPage /></RoleRoute>} />
-              <Route path="/digital-assets" element={<RoleRoute roles={ROLE_OPS}><DigitalAssetsPage /></RoleRoute>} />
+              {/* 数字资产 / 本地文档并入企业测绘页签（UI-DESIGN §6.16）：旧地址重定向，组件文件由页签复用 */}
+              <Route path="/digital-assets" element={<Navigate to="/enterprise?tab=digital" replace />} />
               <Route path="/enterprise" element={<RoleRoute roles={ROLE_OPS}><EnterprisePage /></RoleRoute>} />
-              <Route path="/local-documents" element={<RoleRoute roles={ROLE_OPS}><LocalDocumentsPage /></RoleRoute>} />
+              <Route path="/local-documents" element={<Navigate to="/enterprise?tab=docs" replace />} />
               <Route path="/fingerprints" element={<RoleRoute roles={ROLE_OPS}><FingerprintsPage /></RoleRoute>} />
               <Route path="/dictionaries" element={<RoleRoute roles={ROLE_OPS}><DictionariesPage /></RoleRoute>} />
               <Route path="/sources" element={<RoleRoute roles={ROLE_OPS}><SourcesPage /></RoleRoute>} />

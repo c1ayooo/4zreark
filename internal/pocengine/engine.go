@@ -11,6 +11,11 @@
 //     nuclei -rate-limit 语义（模板内部的多次 mutation 请求不受控，如实
 //     记录为近似）。
 //
+// 另有连接级加固：编译选项注入 safehttp 安全拨号器（safedial.go），全部实际
+// 出站连接（http/network/ssl，含 redirects: true 的每一跳）在 connect 前逐 IP
+// 复检 SSRF——请求前预检（safehttp.CheckHost）与它两层叠加，关掉预检的
+// DNS 重绑定与重定向窗口。
+//
 // 兼容性边界（neutron 不支持，含这些块的模板在编译期被剔除并记数）：
 // unsafe / race / headless / workflow / dns / file / code / interactsh。
 package pocengine
@@ -141,12 +146,17 @@ func (e *Engine) LoadTemplateDir(dir string, filter FilterOptions) error {
 	e.loadErrors = loadErrors
 	e.mu.Unlock()
 
+	// 连接级 SSRF 校验随编译选项注入（safedial.go）：所有实际出站连接
+	// （含 redirects: true 的每一跳）在 connect 前逐 IP 复检，关掉预检的
+	// DNS 重绑定窗口。
+	dial := safeDialContext(filter.Proxy, timeout)
 	compiled := make([]*neuttemplates.Template, 0, len(tpls))
 	for _, tpl := range tpls {
 		opts := &neutprotocols.ExecuterOptions{
 			Options: &neutprotocols.Options{
-				Timeout:  timeout,
-				ProxyURL: filter.Proxy,
+				Timeout:     timeout,
+				ProxyURL:    filter.Proxy,
+				DialContext: dial,
 			},
 		}
 		if cerr := tpl.Compile(opts); cerr != nil {
@@ -184,8 +194,9 @@ func (e *Engine) LoadTemplateFile(path string, filter FilterOptions) (string, er
 	}
 	opts := &neutprotocols.ExecuterOptions{
 		Options: &neutprotocols.Options{
-			Timeout:  timeout,
-			ProxyURL: filter.Proxy,
+			Timeout:     timeout,
+			ProxyURL:    filter.Proxy,
+			DialContext: safeDialContext(filter.Proxy, timeout),
 		},
 	}
 	if cerr := tpl.Compile(opts); cerr != nil {

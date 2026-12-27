@@ -161,9 +161,16 @@ type TaskConfig struct {
 	LearnedPaths          []string `json:"learned_paths,omitempty" bson:"learned_paths,omitempty"`
 
 	// Bruteforce Config
-	ServiceType string `json:"service_type,omitempty" bson:"service_type,omitempty"`
-	UserDict    string `json:"user_dict,omitempty" bson:"user_dict,omitempty"`
-	PassDict    string `json:"pass_dict,omitempty" bson:"pass_dict,omitempty"`
+	// UserDict/PassDict 指向字典库的凭据字典（dictionaries.id，类型
+	// username/password）；UserWordlist/PassWordlist 是 master 派单前物化好的
+	// 词表内容——worker 不连数据库，只消费随任务下发的词表（与
+	// SubdomainWordlist/DirWordlist 同机制）。弱口令验证（WeakCred）默认关，
+	// 只有 scan_types 显式勾选 weak_pwd/bruteforce 的任务才消费这些词表。
+	ServiceType  string   `json:"service_type,omitempty" bson:"service_type,omitempty"`
+	UserDict     string   `json:"user_dict,omitempty" bson:"user_dict,omitempty"`
+	PassDict     string   `json:"pass_dict,omitempty" bson:"pass_dict,omitempty"`
+	UserWordlist []string `json:"user_wordlist,omitempty" bson:"user_wordlist,omitempty"`
+	PassWordlist []string `json:"pass_wordlist,omitempty" bson:"pass_wordlist,omitempty"`
 
 	// Crawler Config
 	MaxDepth int `json:"max_depth,omitempty" bson:"max_depth,omitempty"`

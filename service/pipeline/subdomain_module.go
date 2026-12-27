@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	reconfp "github.com/c1ayooo/4zreark/internal/recon/fingerprint"
 	"github.com/c1ayooo/4zreark/scanner/scope"
 	"github.com/c1ayooo/4zreark/scanner/subdomain"
 	"github.com/c1ayooo/4zreark/scanner/webscan"
@@ -27,6 +28,14 @@ type SubdomainScanModule struct {
 	// expectedTotal 任务目标总数：每个注入目标恰被本模块处理一次
 	//（枚举或旁路），拿它当进度分母，避免流式软进度在任务页显示 total=0。
 	expectedTotal int
+	// sanMu/sanRefeeded 任务级已回灌集合（§3.3 证书 SAN 回灌）：同一 SAN
+	// 域名整任务只回灌一次。指纹阶段每扫一个站点都会带出证书 SAN，没有这个
+	// 集合，同一批 SAN 会随站点反复送进解析（也构成回灌环）。
+	sanMu       sync.Mutex
+	sanRefeeded map[string]bool
+	// ipResolver 解析接缝：nil 时用默认 resolveIPs（多 resolver 轮试），
+	// 测试注入桩实现，不触网。
+	ipResolver func(string) []string
 }
 
 // SetScope 设置任务授权边界。
@@ -539,6 +548,76 @@ func (m *SubdomainScanModule) resolveIPs(domain string) []string {
 	}
 
 	return nil
+}
+
+// sslCertSource SAN 回灌产物的来源标记（既有 domain 来源标记体系的一个值）。
+const sslCertSource = "ssl_cert"
+
+// CollectCertSANs 证书 SAN 回灌（§3.3）：把指纹/证书采集阶段提取的 SAN 域名
+// 回灌一轮子域解析，产物以 source=ssl_cert 标记返回，由指纹模块经自己的结果
+// 通道下发（子域模块的通道在枚举收尾即关闭——指纹 backlog 往往活得更久，
+// 从这里发通道会撞 send-on-closed；产物走 handleResult 的既有 domain 落点，
+// 与枚举产物同库同标记）。
+//
+// 硬规则 1（授权边界）：先过任务 scope + 全局禁扫名单（allowsHost），再过
+// 形态清洗与任务级防环集合；越界域名直接丢弃，连解析请求都不发。
+// 只做一轮解析、不触发枚举/爆破——SAN 是发现信号，不是新的扫描入口。
+func (m *SubdomainScanModule) CollectCertSANs(domains []string) []SubdomainResult {
+	m.sanMu.Lock()
+	if m.sanRefeeded == nil {
+		m.sanRefeeded = make(map[string]bool, 8)
+	}
+	m.sanMu.Unlock()
+
+	var out []SubdomainResult
+	for _, name := range reconfp.NormalizeCertSANs(domains) {
+		if m.ctx.Err() != nil {
+			return out
+		}
+		// 授权边界：scope + DenyList。回灌产物同样要发解析请求，必须与
+		// 枚举结果同一条硬规则把守。
+		if !m.allowsHost(name) {
+			continue
+		}
+		// 形态兜底： NormalizeCertSANs 已清洗，这里只挡极端畸形输入。
+		if !IsPlausibleDomainTarget(name) {
+			continue
+		}
+		// 任务级已回灌集合：同一 SAN 整任务只回灌一次（防环）。
+		m.sanMu.Lock()
+		if m.sanRefeeded[name] {
+			m.sanMu.Unlock()
+			continue
+		}
+		m.sanRefeeded[name] = true
+		m.sanMu.Unlock()
+
+		// 与枚举产物去重：已发现的子域不再重复回灌。
+		if m.dupChecker.IsSubdomainDuplicate(name) {
+			continue
+		}
+
+		// 回灌一轮子域解析；解析不出 IP 的 SAN（过期记录/内网名）没有下游
+		// 价值，不产出。
+		resolver := m.ipResolver
+		if resolver == nil {
+			resolver = m.resolveIPs
+		}
+		ips := resolver(name)
+		if len(ips) == 0 {
+			continue
+		}
+		root := reconfp.RegistrableDomain(name)
+		log.Printf("[%s] 证书 SAN 回灌: %s (%v)", m.name, name, ips)
+		out = append(out, SubdomainResult{
+			Host:       name,
+			Domain:     root,
+			RootDomain: root,
+			Source:     sslCertSource,
+			IPs:        ips,
+		})
+	}
+	return out
 }
 
 // DomainVerifyModule 子域名安全检测模块

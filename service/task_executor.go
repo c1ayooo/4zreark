@@ -1051,6 +1051,16 @@ func (e *TaskExecutor) buildCustomConfig(task *models.Task) *pipeline.PipelineCo
 		config.ApiProbe = true
 	}
 
+	// 弱口令验证（硬规则 4：默认关，显式勾选才开）。吃端口扫描产出的
+	// SSH/MySQL/Redis 服务端口，需要端口扫描但不需要指纹。
+	if scanTypes["weak_pwd"] || scanTypes["bruteforce"] || scanTypes["weakpwd"] || scanTypes["weak_cred"] {
+		config.WeakCred = true
+		if !config.PortScan {
+			config.PortScan = true
+			config.PortScanMode = "quick"
+		}
+	}
+
 	// JS 审计依赖爬虫产出的 JS URL，单勾它没有输入
 	if scanTypes["js_audit"] || scanTypes["js_secret"] {
 		config.JsAudit = true
@@ -1437,6 +1447,27 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 
 	// 任务级字典：master 派单前已把条目物化进 config；节点侧直接用，
 	// 只有 master 本地执行（没物化）时才回落到数据库读取。
+	// 凭据词表只在弱口令验证开启时消费（默认关，不读不载）。
+	if config.WeakCred {
+		if len(task.Config.UserWordlist) > 0 {
+			config.WeakUserDict = task.Config.UserWordlist
+		} else if strings.TrimSpace(task.Config.UserDict) != "" {
+			if values, derr := loadTaskDictionary(ctx, task.Config.UserDict, "username", 2000); derr == nil {
+				config.WeakUserDict = values
+			} else {
+				log.Printf("[TaskExecutor] 加载用户名字典失败（弱口令验证用默认词表）: %v", derr)
+			}
+		}
+		if len(task.Config.PassWordlist) > 0 {
+			config.WeakPassDict = task.Config.PassWordlist
+		} else if strings.TrimSpace(task.Config.PassDict) != "" {
+			if values, derr := loadTaskDictionary(ctx, task.Config.PassDict, "password", 2000); derr == nil {
+				config.WeakPassDict = values
+			} else {
+				log.Printf("[TaskExecutor] 加载口令字典失败（弱口令验证用默认词表）: %v", derr)
+			}
+		}
+	}
 	if config.SubdomainScan && len(config.SubdomainWordlist) == 0 {
 		if len(task.Config.SubdomainWordlist) > 0 {
 			config.SubdomainWordlist = task.Config.SubdomainWordlist

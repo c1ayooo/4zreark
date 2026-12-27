@@ -316,3 +316,29 @@ func (h *EnterpriseHandler) RejectCandidates(c *gin.Context) {
 	}
 	utils.SuccessWithMessage(c, "已忽略候选域名", gin.H{"rejected": rejected})
 }
+
+// Wizard POST /api/enterprise/wizard
+// 企业测绘向导：勾选候选域名 → 新建资产组（projects）＋ domain 种子，
+// 可选挂 P2 集团、可选立即首扫（信息收集预设，漏洞模块关）。
+// 权限 admin/operator（与企业既有写档位 digital:write 对齐，路由装配处挂）。
+func (h *EnterpriseHandler) Wizard(c *gin.Context) {
+	var body service.EnterpriseWizardInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		utils.BadRequest(c, "参数错误: "+err.Error())
+		return
+	}
+	res, err := h.svc.CreateGroupFromCandidates(c.Request.Context(), body, c.GetString("username"), c.ClientIP())
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrWizardDuplicateName):
+			utils.Error(c, utils.ErrCodeDuplicate, err.Error())
+		case errors.Is(err, service.ErrGroupNotFound):
+			utils.NotFound(c, err.Error())
+		default:
+			// ErrWizardInput 与各步编排错误都带中文语义；企业域既有惯例落 400
+			utils.BadRequest(c, err.Error())
+		}
+		return
+	}
+	utils.SuccessWithMessage(c, "资产组已创建", res)
+}

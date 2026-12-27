@@ -145,9 +145,12 @@ require (
 	gopkg.in/ini.v1 v1.67.0 // indirect
 )
 
-// neutron（c1ayooo/neutron fork）进程内 PoC 引擎：源码 vendor 在
-// third_party/neutron（本地目录 replace 不校验 module path——fork 沿用
-// upstream 路径 github.com/chainreactors/neutron）。钉版见 third_party/neutron/COMMIT。
-require github.com/chainreactors/neutron v0.0.0-00010101000000-000000000000
+require (
+	// neutron（c1ayooo/neutron fork）进程内 PoC 引擎：源码 vendor 在
+	// third_party/neutron（本地目录 replace 不校验 module path——fork 沿用
+	// upstream 路径 github.com/chainreactors/neutron）。钉版见 third_party/neutron/COMMIT。
+	github.com/chainreactors/neutron v0.0.0-00010101000000-000000000000
+	github.com/go-sql-driver/mysql v1.6.0
+)
 
 replace github.com/chainreactors/neutron => ./third_party/neutron

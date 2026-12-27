@@ -9,14 +9,18 @@ package webscan
 //  3. 软 404 基线：每 origin 先用随机路径建基线，与基线同形（同状态码且
 //     长度接近）的候选一律丢弃。
 //
-// 请求预算：每 origin 探测路径数固定（probes 内置，不接外部字典），
-// 不会随任务规模放大对目标的压力。
+// 请求预算：每 origin 探测路径数固定（24 条内置路径 + ≤32 条按站点动态生成
+// 的备份候选，不接外部字典），不会随任务规模放大对目标的压力。
+// 动态备份字典（§3.3）：站点域名切词 × 路径末段 × 8 个备份后缀（对齐 ARL
+// fileLeak 的动态字典思路）——站点自身的备份文件常以域名/主路径命名
+// （example.com.zip、/login 页面的 login.bak），固定路径捞不到。
 
 import (
 	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -201,7 +205,7 @@ var fileLeakProbes = []fileLeakProbe{
 		}},
 }
 
-// archiveMagic 判定响应体是否为真实压缩包（zip/gzip/7z/rar 魔数）。
+// archiveMagic 判定响应体是否为真实压缩包（zip/gzip/7z/rar/tar 魔数）。
 func archiveMagic(b []byte) (string, bool) {
 	switch {
 	case len(b) < 8:
@@ -214,6 +218,23 @@ func archiveMagic(b []byte) (string, bool) {
 		return "7z magic", true
 	case bytes.HasPrefix(b, []byte("Rar!")):
 		return "rar magic", true
+	case len(b) > 262 && bytes.Equal(b[257:262], []byte("ustar")):
+		// 无压缩 tar：魔数在偏移 257（ustar / GNU ustar）
+		return "ustar magic", true
+	}
+	return "", false
+}
+
+// textDumpMagic .bak/.old 备份的内容特征：源码/标记语言片段 + 非空长度。
+// 纯 200 不算数（三道闸原则），必须有内容证据。
+func textDumpMagic(b []byte) (string, bool) {
+	if len(b) < 64 {
+		return "", false
+	}
+	for _, kw := range []string{"<?php", "<!DOCTYPE", "<html", "#!/bin/", "package ", "import ", "def ", "function "} {
+		if bytes.Contains(b, []byte(kw)) {
+			return kw + " in backup", true
+		}
 	}
 	return "", false
 }
@@ -244,6 +265,138 @@ func openapiMagic(b []byte) (string, bool) {
 	return "", false
 }
 
+// 动态备份字典参数：8 个后缀、token 上限 4（4×8=32 ≈ 每站 30 条候选）、
+// 动态候选总量封顶（含与静态路径去重后的净增）。
+var backupSuffixes = [...]string{".zip", ".tar.gz", ".tar", ".rar", ".7z", ".sql", ".bak", ".old"}
+
+const (
+	fileLeakMaxTokens       = 4
+	fileLeakMaxDynamicLen   = 40
+	fileLeakMaxDynamicProbe = 32
+)
+
+// dynamicBackupTokens 站点域名切词 × 路径末段生成备份文件名 token（封顶 4 个）。
+// 优先级：注册域 label → 最近一级子域 → 多级子域链 → 路径末段（去扩展名）
+// → 完整域名。非法/纯数字/www/IP 主机一律丢弃。
+func dynamicBackupTokens(originURL string) []string {
+	host := siteKeyOfURL(originURL)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if host == "" || net.ParseIP(host) != nil {
+		return nil
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return nil
+	}
+	valid := func(s string) bool {
+		if s == "" || len(s) > fileLeakMaxDynamicLen || s == "www" {
+			return false
+		}
+		allDigit := true
+		for _, r := range s {
+			ok := r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.'
+			if !ok {
+				return false
+			}
+			if r < '0' || r > '9' {
+				allDigit = false
+			}
+		}
+		return !allDigit
+	}
+	tokens := make([]string, 0, fileLeakMaxTokens)
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if !valid(s) || len(tokens) >= fileLeakMaxTokens {
+			return
+		}
+		for _, t := range tokens {
+			if t == s {
+				return
+			}
+		}
+		tokens = append(tokens, s)
+	}
+	add(labels[len(labels)-2]) // 注册域: example
+	if len(labels) > 2 {
+		add(labels[0]) // 最近一级子域: api
+		if len(labels) > 3 {
+			add(strings.Join(labels[:len(labels)-2], ".")) // 子域链: dev.api
+		}
+	}
+	// 路径末段（去扩展名）：/login/admin.php → admin
+	if u, err := url.Parse(strings.TrimSpace(originURL)); err == nil && u.Path != "" && u.Path != "/" {
+		seg := strings.Trim(u.Path, "/")
+		if i := strings.LastIndexByte(seg, '/'); i >= 0 {
+			seg = seg[i+1:]
+		}
+		if dot := strings.LastIndexByte(seg, '.'); dot > 0 {
+			seg = seg[:dot]
+		}
+		add(seg)
+	}
+	add(host) // 完整域名: api.example.com
+	return tokens
+}
+
+// backupMatchFor 按后缀选内容判定：压缩包走魔数、SQL 走导出特征、
+// .bak/.old 走源码/标记片段特征。
+func backupMatchFor(suffix string) func(int, []byte) (string, bool) {
+	switch suffix {
+	case ".sql":
+		return func(_ int, b []byte) (string, bool) { return sqlDumpMagic(b) }
+	case ".bak", ".old":
+		return func(_ int, b []byte) (string, bool) { return textDumpMagic(b) }
+	default:
+		return func(_ int, b []byte) (string, bool) { return archiveMagic(b) }
+	}
+}
+
+// backupSeverityFor 高危压缩包/SQL，中危 .bak/.old 文本备份。
+func backupSeverityFor(suffix string) string {
+	if suffix == ".bak" || suffix == ".old" {
+		return "medium"
+	}
+	return "high"
+}
+
+// dynamicBackupProbes 按站点动态生成备份探测规则（域名切词 × 8 后缀）。
+// 与静态路径去重，总量封顶 fileLeakMaxDynamicProbe。
+func dynamicBackupProbes(origin string) []fileLeakProbe {
+	tokens := dynamicBackupTokens(origin)
+	if len(tokens) == 0 {
+		return nil
+	}
+	taken := make(map[string]bool, len(fileLeakProbes))
+	for _, p := range fileLeakProbes {
+		taken[p.path] = true
+	}
+	out := make([]fileLeakProbe, 0, len(tokens)*len(backupSuffixes))
+	for _, tok := range tokens {
+		for _, suffix := range backupSuffixes {
+			if len(out) >= fileLeakMaxDynamicProbe {
+				return out
+			}
+			path := "/" + tok + suffix
+			if taken[path] {
+				continue
+			}
+			taken[path] = true
+			out = append(out, fileLeakProbe{
+				path:     path,
+				kind:     "backup",
+				name:     "站点名备份文件泄露",
+				severity: backupSeverityFor(suffix),
+				match:    backupMatchFor(suffix),
+			})
+		}
+	}
+	return out
+}
+
 // FileLeakScanner 对单个 origin 做备份/敏感文件探测。
 type FileLeakScanner struct {
 	client *http.Client
@@ -268,18 +421,27 @@ type fileLeakBaseline struct {
 }
 
 // ScanOrigin 探测一个 origin（如 https://example.com）。
-// 返回通过三道闸的命中列表。
+// 返回通过三道闸的命中列表。探测路径 = 24 条内置 + 按站点动态生成的
+// 备份候选（域名切词 × 路径末段 × 8 后缀，封顶 32 条）。
 func (s *FileLeakScanner) ScanOrigin(ctx context.Context, origin string) []FileLeakHit {
 	if origin == "" || !strings.HasPrefix(origin, "http") {
 		return nil
 	}
+	probes := make([]fileLeakProbe, 0, len(fileLeakProbes)+fileLeakMaxDynamicProbe)
+	probes = append(probes, fileLeakProbes...)
+	probes = append(probes, dynamicBackupProbes(origin)...)
+	return s.scanOriginProbes(ctx, origin, probes)
+}
+
+// scanOriginProbes 按给定规则表探测一个 origin（测试注入动态规则用）。
+func (s *FileLeakScanner) scanOriginProbes(ctx context.Context, origin string, probes []fileLeakProbe) []FileLeakHit {
 	base := s.baseline(ctx, origin)
 	if base.created && base.status == http.StatusOK {
 		// 基线是 200：这个 origin 对任意路径返回统一页（WAF 挑战/SPA fallback），
 		// 特征判定仍有意义，但需要更严的长度差。
 	}
 	hits := make([]FileLeakHit, 0, 2)
-	for _, p := range fileLeakProbes {
+	for _, p := range probes {
 		select {
 		case <-ctx.Done():
 			return hits

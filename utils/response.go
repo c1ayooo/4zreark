@@ -93,6 +93,15 @@ func NotFound(c *gin.Context, message string) {
 	})
 }
 
+// Conflict returns 409 error response（并发状态冲突等：请求本身合法，但与当前
+// 资源状态相抵触——客户端应刷新后重试，不是参数错误也不该 500）
+func Conflict(c *gin.Context, message string) {
+	c.JSON(http.StatusConflict, Response{
+		Code:    409,
+		Message: message,
+	})
+}
+
 // InternalError returns 500 error response
 func InternalError(c *gin.Context, message string) {
 	c.JSON(http.StatusInternalServerError, Response{

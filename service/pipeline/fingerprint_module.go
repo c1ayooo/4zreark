@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/c1ayooo/4zreark/internal/infrafp"
 	"github.com/c1ayooo/4zreark/scanner/fingerprint"
 	"github.com/c1ayooo/4zreark/scanner/scope"
 )
@@ -20,7 +21,16 @@ type FingerprintModule struct {
 	concurrency        int
 	scope              *scope.Scope
 	targetDelay        time.Duration
+	// sanFeed 证书 SAN 回灌出口（§3.3）：指纹阶段每拿到一份证书，把清洗后
+	// 的 SAN 交给子域模块做授权过滤与一轮解析（CollectCertSANs），产物由本
+	// 模块经自己的结果通道下发——scanFingerprint 挂在本模块 allWg 下，通道
+	// 必活（子域模块的通道在枚举收尾即关闭，从那边发会撞 send-on-closed）。
+	// 流水线装配接线；nil = 不回灌。
+	sanFeed func([]string) []SubdomainResult
 }
+
+// SetCertSANFeed 接线证书 SAN 回灌出口（传子域模块的 CollectCertSANs）。
+func (m *FingerprintModule) SetCertSANFeed(fn func([]string) []SubdomainResult) { m.sanFeed = fn }
 
 // SetScope 设置任务授权边界。
 func (m *FingerprintModule) SetScope(s *scope.Scope) { m.scope = s }
@@ -185,6 +195,18 @@ func (m *FingerprintModule) scanFingerprint(pa PortAlive) {
 		return
 	}
 
+	// 证书 SAN 回灌（§3.3）：站点证书里的兄弟域名交子域模块回灌解析
+	//（scope 校验、防环、source=ssl_cert 都在回灌侧），产物经本模块通道下发。
+	if len(result.CertSANs) > 0 && m.sanFeed != nil {
+		for _, r := range m.sanFeed(result.CertSANs) {
+			select {
+			case <-m.ctx.Done():
+				return
+			case m.resultChan <- r:
+			}
+		}
+	}
+
 	// 构建 AssetHttp 结果
 	asset := AssetHttp{
 		Host:            pa.Host,
@@ -204,6 +226,7 @@ func (m *FingerprintModule) scanFingerprint(pa PortAlive) {
 		IconMMH3:        result.IconMMH3,
 		IconContentType: result.IconType,
 		IconData:        result.IconData,
+		BodyLength:      int64(result.BodyLength),
 	}
 
 	// 提取技术栈
@@ -215,6 +238,11 @@ func (m *FingerprintModule) scanFingerprint(pa PortAlive) {
 	for _, fp := range result.Fingerprints {
 		asset.Fingerprints = append(asset.Fingerprints, fp.Name)
 	}
+
+	// 基础设施指纹判定（ARL-Next v1.5.4 autoTag 的思路，词表自建）：
+	// 只命中 CDN/WAF/网关类指纹的站点打 infra_only 标，供 catch-all 去噪
+	// 决定业务特赦与后续误杀防护使用。
+	tagInfraOnly(&asset)
 
 	log.Printf("[%s] Found HTTP asset: %s (Title: %s, Status: %d, Tech: %v)",
 		m.name, target, asset.Title, asset.StatusCode, asset.Technologies)
@@ -277,6 +305,20 @@ func (m *FingerprintModule) buildTarget(pa PortAlive) string {
 		// 默认尝试 HTTP
 		return fmt.Sprintf("http://%s:%s", host, port)
 	}
+}
+
+// tagInfraOnly 基础设施指纹特赦判定（供指纹与探活两个生产端共用）：
+// 指纹与技术栈里没有任何业务指纹、且至少命中一条时置 InfraOnly。判定词表
+// 在 internal/infrafp（CDN/WAF/网关，自建）；tag 方向只增信息不改资产身份，
+// 下游 catch-all 去噪据此决定业务特赦。
+func tagInfraOnly(a *AssetHttp) {
+	if len(a.Fingerprints) == 0 && len(a.Technologies) == 0 {
+		return
+	}
+	names := make([]string, 0, len(a.Fingerprints)+len(a.Technologies))
+	names = append(names, a.Fingerprints...)
+	names = append(names, a.Technologies...)
+	a.InfraOnly = infrafp.OnlyInfra(names)
 }
 
 // stringToInt 字符串转整数

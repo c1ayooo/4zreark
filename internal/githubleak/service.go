@@ -326,12 +326,34 @@ func (s *Service) Get(ctx context.Context, id string) (Finding, error) {
 	return finding, nil
 }
 
-// UpdateStatus 状态更新（窗口外历史命中不可处置，与读取口径一致）。
-func (s *Service) UpdateStatus(ctx context.Context, id, status string) (Finding, error) {
-	if _, err := s.Get(ctx, id); err != nil {
+// SetFindingStatus 处置命中（状态机入口，流转合法性见 status.go）：
+//  1. 读取当前状态（回溯窗口口径——窗口外历史命中不可处置，与读取一致）；
+//  2. service 层校验流转合法性，非法流转给可直接展示的中文错误；
+//  3. 持久层条件更新（CAS）：仅当库内状态仍在合法来源集合内时生效，
+//     迟到/并发写入返回 ErrStatusConflict，终态不被静默覆盖。
+//     changed_by / reason 记入处置审计列（超限截断、控制字符剔除）。
+func (s *Service) SetFindingStatus(ctx context.Context, id, status, changedBy, reason string) (Finding, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
 		return Finding{}, err
 	}
+	if err = ValidateStatusTransition(current.Status, status); err != nil {
+		return Finding{}, err
+	}
+	changedBy = sanitizeStatusMeta(changedBy, maxStatusChangedBy)
+	reason = sanitizeStatusMeta(reason, maxStatusReason)
+	if guard, ok := s.store.(interface {
+		UpdateFindingStatus(context.Context, string, string, string, string) (Finding, error)
+	}); ok {
+		return guard.UpdateFindingStatus(ctx, id, status, changedBy, reason)
+	}
+	// 兜底：持久层未实现守卫更新（测试桩场景）→ 旧无守卫路径。
 	return s.store.UpdateStatus(ctx, id, status)
+}
+
+// UpdateStatus 状态更新（兼容入口；流转校验与 CAS 守卫同 SetFindingStatus）。
+func (s *Service) UpdateStatus(ctx context.Context, id, status string) (Finding, error) {
+	return s.SetFindingStatus(ctx, id, status, "", "")
 }
 
 // BackfillSecretValues 为未记录明文的历史命中找回原文：按 blob_sha 拉取文件、

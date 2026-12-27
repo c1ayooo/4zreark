@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {keepPreviousData, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import { Building2, DownloadCloud, FileSearch, Gauge, GitBranch, Link2, List, Network, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { Building2, Compass, DownloadCloud, Gauge, GitBranch, Link2, List, Network, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { Button, Input, Segmented, Select, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
 
@@ -13,10 +14,11 @@ import {
   type EnterpriseCandidate,
   type EnterpriseProvider,
 } from '@/api/enterprise'
-import { icpApi, type ICPQuery } from '@/api/icp'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useToast } from '@/components/ui/use-toast'
+import { SegmentedControl } from '@/components/intel'
+import EnterpriseWizard from '@/components/enterprise/EnterpriseWizard'
 import { formatDate } from '@/lib/utils'
 import { statusTagClass } from '@/components/ui/StatusTag'
 import {
@@ -26,13 +28,26 @@ import {
   CreateEntityModal,
   DeepCollectModal,
   EntityTreeView,
-  IcpResultModal,
   ImportEntitiesModal,
 } from './components/modals'
+import IcpPanel from './components/IcpPanel'
+import DigitalAssetsPage from '@/pages/digital-assets/DigitalAssetsPage'
+import LocalDocumentsPage from '@/pages/local-documents/LocalDocumentsPage'
 
 const PAGE_SIZE = 50
 // 树形视图一次装载的上限（后端列表接口 pageSize 上限 500）
 const TREE_PAGE_SIZE = 500
+
+// 页签（UI-DESIGN §6.16）：企业身份 / 数字资产 / 本地文档 / 备案查询，写 ?tab=，默认企业身份。
+// /digital-assets、/local-documents 旧地址分别重定向到 ?tab=digital、?tab=docs（App.tsx）。
+type EnterpriseTab = 'identity' | 'digital' | 'docs' | 'icp'
+
+const TAB_DEFAULT: EnterpriseTab = 'identity'
+
+function parseTab(raw: string | null): EnterpriseTab {
+  if (raw === 'digital' || raw === 'docs' || raw === 'icp') return raw
+  return TAB_DEFAULT
+}
 
 
 // shadcn Badge variant → antd Tag 的主题配色（沿用原 CSS 变量，保持视觉不变）
@@ -42,6 +57,12 @@ export default function EnterprisePage() {
   const confirm = useConfirm()
   const { toast } = useToast()
   const queryClient = useQueryClient()
+
+  // 页签态写 URL（?tab=），刷新与分享后停在原页签
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = parseTab(searchParams.get('tab'))
+  const setTab = (next: EnterpriseTab) =>
+    setSearchParams(next === TAB_DEFAULT ? {} : { tab: next }, { replace: true })
 
   const [projectId, setProjectId] = useState('0')
   const [q, setQ] = useState('')
@@ -53,6 +74,7 @@ export default function EnterprisePage() {
   // 实体展示形态：list=分页表格，tree=按采集任务分组的股权树
   const [view, setView] = useState<'list' | 'tree'>('list')
 
+  const [wizardOpen, setWizardOpen] = useState(false)
   const [open, setOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [collectOpen, setCollectOpen] = useState(false)
@@ -60,15 +82,16 @@ export default function EnterprisePage() {
   const [limitsOpen, setLimitsOpen] = useState(false)
   const [candStatus, setCandStatus] = useState('')
   const [selectedCandIds, setSelectedCandIds] = useState<string[]>([])
-  const [icpInput, setIcpInput] = useState('')
-  const [icpSelected, setIcpSelected] = useState<string | null>(null)
   const [aligned, setAligned] = useState<EnterpriseEntity | null>(null)
 
+  // 企业身份页签独占的查询：切走后不再发请求（数字资产 / 本地文档 / 备案各自管理自己的查询）
+  const onIdentity = tab === TAB_DEFAULT
   const projects = useQuery({ queryKey: ['asset-projects'], queryFn: () => projectApi.list() })
   const list = useQuery({
     queryKey: ['enterprise-entities', projectId, debouncedQ, status, page],
     // 切筛选/翻页时保留上一份数据渲染，列表不塌陷（消除点击闪烁）
     placeholderData: keepPreviousData,
+    enabled: onIdentity,
     queryFn: () =>
       enterpriseApi.list({
         project_id: Number(projectId) || undefined,
@@ -81,7 +104,7 @@ export default function EnterprisePage() {
   // 树形视图的数据面：不做分页（一次拉满 500），筛选仍然生效
   const treeList = useQuery({
     queryKey: ['enterprise-entities-tree', projectId, debouncedQ, status],
-    enabled: view === 'tree',
+    enabled: onIdentity && view === 'tree',
     placeholderData: keepPreviousData,
     queryFn: () =>
       enterpriseApi.list({
@@ -101,28 +124,17 @@ export default function EnterprisePage() {
     queryKey: ['enterprise-jobs', projectId],
     queryFn: () => enterpriseApi.jobs(Number(projectId) || undefined, 30),
     // 树形视图的任务分组头也需要 jobs（全部项目时 jobs 接口不带过滤）
-    enabled: Number(projectId) > 0 || view === 'tree',
+    enabled: onIdentity && (Number(projectId) > 0 || view === 'tree'),
     refetchInterval: (query) =>
       (query.state.data?.data?.items ?? []).some((j) => j.status === 'running') ? 3000 : false,
   })
   const candidates = useQuery({
     queryKey: ['enterprise-candidates', projectId, candStatus],
     queryFn: () => enterpriseApi.candidates(Number(projectId) || undefined, candStatus, 200),
-    enabled: Number(projectId) > 0,
+    enabled: onIdentity && Number(projectId) > 0,
     refetchInterval: (jobs.data?.data?.items ?? []).some((j) => j.status === 'running')
       ? 3000
       : false,
-  })
-  const icpQueries = useQuery({
-    queryKey: ['icp-queries', projectId],
-    queryFn: () => icpApi.list(Number(projectId) || undefined, 30),
-    enabled: Number(projectId) > 0,
-    refetchInterval: (query) =>
-      (query.state.data?.data?.items ?? []).some(
-        (q) => q.status === 'queued' || q.status === 'running'
-      )
-        ? 3000
-        : false,
   })
 
   const invalidate = () => {
@@ -145,35 +157,6 @@ export default function EnterprisePage() {
     onSuccess: () => {
       toast({ title: '已请求取消' })
       queryClient.invalidateQueries({ queryKey: ['enterprise-jobs'] })
-    },
-    onError: (e: any) =>
-      toast({ title: '取消失败', description: e?.message, variant: 'destructive' }),
-  })
-
-  const enqueueICP = useMutation({
-    mutationFn: () => {
-      if (Number(projectId) <= 0) throw new Error('先选择归属项目')
-      return icpApi.enqueue({
-        project_id: Number(projectId),
-        query: icpInput.trim(),
-        service_type: 1,
-        page_size: 40,
-      })
-    },
-    onSuccess: () => {
-      toast({ title: '备案查询已入队', description: '官方站限速，单次查询约 15–60 秒' })
-      setIcpInput('')
-      queryClient.invalidateQueries({ queryKey: ['icp-queries'] })
-    },
-    onError: (e: any) =>
-      toast({ title: '查询失败', description: e?.message, variant: 'destructive' }),
-  })
-
-  const cancelICP = useMutation({
-    mutationFn: (id: string) => icpApi.cancel(id),
-    onSuccess: () => {
-      toast({ title: '已请求取消' })
-      queryClient.invalidateQueries({ queryKey: ['icp-queries'] })
     },
     onError: (e: any) =>
       toast({ title: '取消失败', description: e?.message, variant: 'destructive' }),
@@ -219,14 +202,6 @@ export default function EnterprisePage() {
   const providerList: EnterpriseProvider[] = providers.data?.data?.items ?? []
   const jobItems = jobs.data?.data?.items ?? []
   const candidateItems = candidates.data?.data?.items ?? []
-  const icpItems = icpQueries.data?.data?.items ?? []
-  const icpStatusLabel: Record<string, string> = {
-    queued: '排队中',
-    running: '查询中',
-    done: '已完成',
-    error: '失败',
-    canceled: '已取消',
-  }
   const jobStatusLabel: Record<string, string> = {
     running: '采集中',
     done: '已完成',
@@ -480,79 +455,10 @@ export default function EnterprisePage() {
     },
   ]
 
-  const icpColumns: TableProps<ICPQuery>['columns'] = [
-    {
-      title: '关键词',
-      dataIndex: 'query',
-      key: 'query',
-      render: (_, r) => <span className="text-sm">{r.query}</span>,
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      key: 'status',
-      width: 90,
-      render: (_, r) => (
-        <Tag
-          className={badgeCls(
-            r.status === 'error'
-              ? 'destructive'
-              : r.status === 'running' || r.status === 'queued'
-                ? 'default'
-                : 'outline'
-          )}
-          title={r.error || undefined}
-        >
-          {icpStatusLabel[r.status] ?? r.status}
-        </Tag>
-      ),
-    },
-    {
-      title: '总数',
-      dataIndex: 'total',
-      key: 'total',
-      width: 80,
-      render: (_, r) => <span className="text-sm">{r.total}</span>,
-    },
-    {
-      title: '已抓取',
-      dataIndex: 'fetched',
-      key: 'fetched',
-      width: 90,
-      render: (_, r) => <span className="text-sm">{r.fetched}</span>,
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'created_at',
-      key: 'created_at',
-      width: 150,
-      render: (_, r) => (
-        <span className="text-xs text-muted-foreground">{formatDate(r.created_at)}</span>
-      ),
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      width: 120,
-      render: (_, r) => (
-        <div className="flex items-center gap-1">
-          <Button size="small" onClick={() => setIcpSelected(r.id)} disabled={r.fetched === 0}>
-            结果
-          </Button>
-          {(r.status === 'queued' || r.status === 'running') && (
-            <Button type="text" size="small" onClick={() => cancelICP.mutate(r.id)}>
-              取消
-            </Button>
-          )}
-        </div>
-      ),
-    },
-  ]
-
   return (
     // MainLayout 已带页内边距，这里不再叠 p-6
     <div className="space-y-5">
-      {/* 工作区页内页签：测绘工作区（企业测绘；P2 并入数字资产 / 备案 / 本地文档） */}
+      {/* 标题行：右侧动作只属于「企业身份」页签（§6.16），其余页签各有自己的工具行 */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold">
@@ -562,40 +468,67 @@ export default function EnterprisePage() {
             企业名 / 备案 / 关联域名线索；与 APP 名单按「公司名」对齐，只做线索，不触发扫描
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            className="w-44"
-            value={projectId}
-            onChange={(v) => {
-              setProjectId(v)
-              setPage(1)
-            }}
-            options={[
-              { value: '0', label: '全部项目' },
-              ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
-            ]}
-          />
-          <Button onClick={() => list.refetch()}>
-            <RefreshCw className="mr-2 h-4 w-4" /> 刷新
-          </Button>
-          <Button disabled={!canEdit} onClick={() => setImportOpen(true)}>
-            <Upload className="mr-2 h-4 w-4" /> 批量导入
-          </Button>
-          <Button disabled={!canEdit} onClick={() => setCollectOpen(true)}>
-            <DownloadCloud className="mr-2 h-4 w-4" /> 数据源采集
-          </Button>
-          <Button disabled={!canEdit} onClick={() => setDeepOpen(true)}>
-            <GitBranch className="mr-2 h-4 w-4" /> 深度采集
-          </Button>
-          <Button disabled={!canEdit} onClick={() => setLimitsOpen(true)} title="子公司展开层级与节点数上限，保存后即时生效">
-            <Gauge className="mr-2 h-4 w-4" /> 采集上限
-          </Button>
-          <Button type="primary" disabled={!canEdit} onClick={() => setOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" /> 新建线索
-          </Button>
-        </div>
+        {tab === 'identity' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="primary"
+              onClick={() => setWizardOpen(true)}
+              title="勾选候选域名一键建成资产组"
+            >
+              <Compass className="mr-2 h-4 w-4" /> 测绘向导
+            </Button>
+            <Select
+              className="w-44"
+              value={projectId}
+              onChange={(v) => {
+                setProjectId(v)
+                setPage(1)
+              }}
+              options={[
+                { value: '0', label: '全部项目' },
+                ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+              ]}
+            />
+            <Button onClick={() => list.refetch()}>
+              <RefreshCw className="mr-2 h-4 w-4" /> 刷新
+            </Button>
+            <Button disabled={!canEdit} onClick={() => setImportOpen(true)}>
+              <Upload className="mr-2 h-4 w-4" /> 批量导入
+            </Button>
+            <Button disabled={!canEdit} onClick={() => setCollectOpen(true)}>
+              <DownloadCloud className="mr-2 h-4 w-4" /> 数据源采集
+            </Button>
+            <Button disabled={!canEdit} onClick={() => setDeepOpen(true)}>
+              <GitBranch className="mr-2 h-4 w-4" /> 深度采集
+            </Button>
+            <Button disabled={!canEdit} onClick={() => setLimitsOpen(true)} title="子公司展开层级与节点数上限，保存后即时生效">
+              <Gauge className="mr-2 h-4 w-4" /> 采集上限
+            </Button>
+            <Button disabled={!canEdit} onClick={() => setOpen(true)}>
+              <Plus className="mr-2 h-4 w-4" /> 新建线索
+            </Button>
+          </div>
+        )}
       </div>
 
+      {/* 页签条（§5.2 分段控件，写 ?tab=）：数字资产 / 本地文档为归并页签，备案查询为既有 ICP 区独立成页 */}
+      <SegmentedControl<EnterpriseTab>
+        ariaLabel="企业测绘页签"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: 'identity', label: '企业身份' },
+          { value: 'digital', label: '数字资产' },
+          { value: 'docs', label: '本地文档' },
+          { value: 'icp', label: '备案查询' },
+        ]}
+      />
+
+      {tab === 'digital' && <DigitalAssetsPage />}
+      {tab === 'docs' && <LocalDocumentsPage />}
+      {tab === 'icp' && <IcpPanel />}
+
+      {tab === 'identity' && (<>
       <div className="flex flex-wrap items-center gap-2">
         <Segmented
           value={view}
@@ -738,46 +671,7 @@ export default function EnterprisePage() {
           />
         </div>
       </div>
-
-      <div className="rounded-md border">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <FileSearch className="h-4 w-4" /> 工信部官方备案查询
-            </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              官方站风控严格：单 worker 串行、任意两次请求间隔 ≥5 秒、翻页间隔 6 秒；
-              查询只入队，不阻塞其他任务
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Input
-              className="w-64"
-              placeholder="企业名或备案号"
-              value={icpInput}
-              onChange={(e) => setIcpInput(e.target.value)}
-              disabled={!canEdit}
-            />
-            <Button
-              type="primary"
-              onClick={() => enqueueICP.mutate()}
-              disabled={!canEdit || enqueueICP.isPending || !icpInput.trim()}
-            >
-              {enqueueICP.isPending ? '入队中…' : '查询备案'}
-            </Button>
-            <Button type="text" size="small" onClick={() => icpQueries.refetch()}>
-              <RefreshCw className="mr-1 h-3.5 w-3.5" /> 刷新
-            </Button>
-          </div>
-        </div>
-        <Table<ICPQuery>
-          columns={icpColumns}
-          dataSource={icpItems}
-          rowKey="id"
-          pagination={false}
-          locale={{ emptyText: !canEdit ? '选择项目后可发起官方备案查询' : '还没有备案查询' }}
-        />
-      </div>
+      </>)}
 
       {/* 各弹窗：表单态与对应 mutation 随组件迁移，开合仍由页面工具栏/列操作控制 */}
       <CreateEntityModal open={open} projectId={projectId} onClose={() => setOpen(false)} />
@@ -795,8 +689,8 @@ export default function EnterprisePage() {
         onClose={() => setDeepOpen(false)}
       />
       <CollectorSettingsModal open={limitsOpen} onClose={() => setLimitsOpen(false)} />
-      <IcpResultModal icpId={icpSelected} onClose={() => setIcpSelected(null)} />
       <AlignedAssetsModal entity={aligned} onClose={() => setAligned(null)} />
+      <EnterpriseWizard open={wizardOpen} onClose={() => setWizardOpen(false)} />
     </div>
   )
 }

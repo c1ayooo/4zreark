@@ -348,6 +348,9 @@ func registerGovernanceRoutes(protected *gin.RouterGroup) {
 		protected.POST("/github-monitor/rules/auto", middleware.RequirePermission("asset:write"), ghLeakAdmin.AddAutoRules)
 		protected.POST("/github-monitor/cleanup/preview", middleware.RequirePermission("asset:write"), ghLeakAdmin.CleanupPreview)
 		protected.POST("/github-monitor/cleanup/apply", middleware.RequirePermission("asset:write"), ghLeakAdmin.CleanupApply)
+		// 全局命中导出与原文查看（读侧：仅元数据 + 脱敏摘录，明文不进响应）
+		protected.GET("/github-leaks/export.csv", middleware.RequirePermission("asset:read"), ghLeakAdmin.ExportFindingsCSV)
+		protected.GET("/github-leaks/findings/:fid/content", middleware.RequirePermission("asset:read"), ghLeakAdmin.GlobalFindingContent)
 		// GitHub Token 池管理（多账号轮换 + 配额采集）
 		ghTokensHandler := api.NewGitHubTokensHandler()
 		protected.GET("/github-tokens", middleware.RequirePermission("asset:read"), ghTokensHandler.List)
@@ -882,6 +885,8 @@ func registerSourcesRoutes(protected *gin.RouterGroup) {
 	protected.DELETE("/enterprise-entities/:id", middleware.RequirePermission("digital:write"), enterpriseHandler.Delete)
 	protected.GET("/enterprise-entities/:id/assets", middleware.RequirePermission("digital:read"), enterpriseHandler.AlignedAssets)
 	protected.POST("/enterprise-entities/purge-dead", middleware.RequirePermission("digital:write"), enterpriseHandler.PurgeDead)
+	// 企业候选一键建组：候选转种子 + 资产组 + 可选首扫（编排复用既有建组/建种子/建任务链）
+	protected.POST("/enterprise/wizard", middleware.RequirePermission("digital:write"), enterpriseHandler.Wizard)
 	protected.GET("/projects/:id/assessment", middleware.RequirePermission("asset:read"), assessmentHandler.GetProjectAssessment)
 	protected.GET("/projects/:id/assessment/sites", middleware.RequirePermission("asset:read"), assessmentHandler.ListAssessmentSites)
 
@@ -953,6 +958,11 @@ func registerNucleiRoutes(protected *gin.RouterGroup) {
 
 		// 扫描：真实执行 nuclei 打目标，与任务同权限
 		nucleiGroup.POST("/scan", middleware.RequirePermission("task:write"), nucleiHandler.ScanTarget)
+
+		// 模板调试台：单模板 × 单目标，经 pocengine 进程内引擎执行（30s 墙钟在服务层注入）。
+		// body 里的模板 YAML 不可信、target 会真实发包：先过元数据守卫（与 /api/scan/* 同款），
+		// 再按 task:write 与 /scan 同档放行。
+		nucleiGroup.POST("/workbench/debug", middleware.MetadataTargetGuard(), middleware.RequirePermission("task:write"), nucleiHandler.DebugWorkbench)
 
 		// PoC 引擎状态：进程内 neutron 引擎，模板来自模板仓同步进 PoC 库，
 		// 扫描前自动物化。路径沿用 /runtime/status（设置页在用），没有

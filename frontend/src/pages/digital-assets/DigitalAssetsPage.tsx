@@ -449,16 +449,10 @@ export default function DigitalAssetsPage() {
   ]
 
   return (
-    <div className="space-y-5 p-6">
-      {/* 工作区页内页签：项目工作区（项目列表 / 种子 / 企业身份 / 数字资产 / 本地文档） */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">数字资产</h1>
-          <p className="text-sm text-muted-foreground">
-            APP / 小程序 / 公众号 / 新媒体名单；与站点库解耦，录入不创建站点、不触发 DNS 与验证
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+    // 企业测绘「数字资产」页签体（旧地址 /digital-assets 重定向到 /enterprise?tab=digital）：
+    // 页头由宿主 EnterprisePage 提供，这里只保留工具行，不再叠 p-6
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-end gap-2">
           <Select
             className="w-44"
             value={projectId}
@@ -493,7 +487,6 @@ export default function DigitalAssetsPage() {
           >
             <Plus className="mr-2 h-4 w-4" /> 导入名单
           </Button>
-        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

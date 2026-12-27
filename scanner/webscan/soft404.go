@@ -16,8 +16,11 @@ import (
 // 目录扫描会把这些路径全部当成「命中」。这里先请求 2–3 个随机路径，若响应
 // 状态/标题/正文长度高度一致，就把它当作基线，把同签名的扫描结果剔除。
 //
-// 只处理「成功形态」的基线（2xx/3xx）；真实 404/403 页面不建立基线，
-// 那些由 spray 自身的 valid 判定处理。
+// 除「成功形态」（2xx/3xx）外还支持「错误态」基线：双随机基线一致且状态码
+// 命中 soft404ErrorStatuses（400/418/421/502/503/504）时建立错误基线——
+// 网关/中间盒对任意路径都回同一张错误页，字典爆破/文件探测继续跑只会得到
+// 一屏假命中，UniformSoft404 对这类站点为真、调用方整站早退。其余错误码
+// （真实 404/403/401 等）不建立基线，由 spray 自身的 valid 判定处理。
 
 type soft404Signature struct {
 	status      int
@@ -121,6 +124,14 @@ func buildSoft404Signature(ctx context.Context, origin string, client *http.Clie
 	return &base
 }
 
+// soft404ErrorStatuses 错误态统一响应的候选状态码：这些状态码下「任意路径
+// 同形」才有资格建立错误基线（双随机一致的前置条件在 buildSoft404Signature
+// 里）。502/503/504 是网关后端故障的统一错误页，400/418/421 是网关拒收形态；
+// 同形即说明字典路径全会拿到同一张错误响应。
+var soft404ErrorStatuses = map[int]bool{
+	400: true, 418: true, 421: true, 502: true, 503: true, 504: true,
+}
+
 func probeSoft404(ctx context.Context, rawURL string, client *http.Client) (soft404Signature, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -133,8 +144,9 @@ func probeSoft404(ctx context.Context, rawURL string, client *http.Client) (soft
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	// 只在「看起来成功」的状态上建立软 404 基线
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+	// 只在「成功形态」或「错误态统一响应」的状态上建立基线；真实 404/403
+	// 等其余错误不建基线。
+	if resp.StatusCode < 200 || (resp.StatusCode >= 400 && !soft404ErrorStatuses[resp.StatusCode]) {
 		return soft404Signature{}, false
 	}
 	title := ""
@@ -220,10 +232,11 @@ func firstNonEmptyString(values ...string) string {
 }
 
 // UniformSoft404 报告 origin 是否对任意路径都返回一致响应（统一错误页/
-// 全站 200 同页/WAF 挑战页）。复用软 404 基线探测：2 个以上随机路径的
-// 状态/标题/正文长度一致即判定为真。
-// 目录扫描开始前调用：为真时整站跳过——继续爆破只会得到一屏相同的假命中
-// （事后过滤也能剔，但省下的是整轮扫描的时间与流量）。
+// 全站 200 同页/WAF 挑战页/网关错误页）。复用软 404 基线探测：2 个以上
+// 随机路径的状态/标题/正文长度一致即判定为真——成功形态与错误态统一响应
+// （soft404ErrorStatuses）都算。
+// 目录扫描/文件探测开始前调用：为真时整站早退——继续爆破只会得到一屏相同
+// 的假命中（事后过滤也能剔，但省下的是整轮扫描的时间与流量）。
 func UniformSoft404(ctx context.Context, origin string, client *http.Client) bool {
 	return buildSoft404Signature(ctx, origin, client) != nil
 }

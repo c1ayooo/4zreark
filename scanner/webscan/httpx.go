@@ -15,7 +15,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -168,7 +170,126 @@ func (h *HttpxScanner) Probe(ctx context.Context, target string) *HttpxResult {
 		break // 成功则不再尝试另一个协议
 	}
 
+	// 准入判定（ARL-Next v1.5.4 checkHTTP 的判定思路，词表与阈值自定）：
+	//   1) 网关拒收（418/421）且响应体为空 → 丢弃不入库。CDN 边缘节点/
+	//      网关对未绑定 Host 的请求常回这类空体错误，入库只会产出无标题
+	//      无内容的僵尸站点；带正文的 418/421 照常放行。
+	//   2) 网关端口根路径 ≥400 → 按固定路径列表回退探测一次，命中可代表
+	//      站点的页面（<400 或 401/403 认证墙）后用其响应替换站点画像。
+	if isGatewayRejectEmpty(result) {
+		return nil
+	}
+	if result.StatusCode >= 400 {
+		h.gatewayFallback(ctx, target, result)
+	}
 	return result
+}
+
+// gatewayRejectStatuses 网关拒收状态码：418 I'm a Teapot / 421 Misdirected
+// Request 是 CDN 边缘与 HTTPS 网关对未绑定 Host/SNI 的标志性回应。
+var gatewayRejectStatuses = map[int]bool{418: true, 421: true}
+
+// isGatewayRejectEmpty 判定是否为「网关拒收 + 空响应体」的丢弃形态。
+func isGatewayRejectEmpty(r *HttpxResult) bool {
+	return r != nil && gatewayRejectStatuses[r.StatusCode] && r.ContentLength == 0
+}
+
+// gatewayPorts 网关特征端口（自建词表）：常挂网关/管理台/反代的端口。这些
+// 端口根路径报错多半是网关默认页或空服务，值得按固定路径回退摸一次真页面。
+var gatewayPorts = map[int]bool{
+	80: true, 443: true,
+	8000: true, 8001: true, 8008: true, 8080: true, 8081: true, 8088: true, 8090: true,
+	8443: true, 8444: true, 8848: true, 8888: true, 4443: true, 9443: true,
+	7001: true, 7002: true, 9090: true, 9000: true, 9001: true, 9043: true,
+	9060: true, 9200: true, 5601: true, 6443: true, 10000: true, 10443: true,
+	4848: true, 8161: true, 9999: true, 5000: true, 5001: true, 2375: true, 2376: true,
+}
+
+// IsGatewayPort 判定端口是否网关特征端口（自建词表，导出给流水线复用）。
+func IsGatewayPort(port int) bool { return gatewayPorts[port] }
+
+// GatewayFallbackPaths 网关端口根路径报错时的回退探测路径（6 条固定列表，
+// 自建）：登录页/管理入口/脚本首页/状态页/API 前缀/健康检查。
+var GatewayFallbackPaths = []string{"/login", "/admin", "/index.php", "/status", "/api", "/health"}
+
+// FallbackAcceptStatus 判定回退探测结果是否可代表站点：<400 是真页面，
+// 401/403 是认证墙（同样说明后面有真实应用），其余错误不算。
+func FallbackAcceptStatus(code int) bool {
+	return code < 400 || code == 401 || code == 403
+}
+
+// SplitGatewayTarget 拆探活目标的 origin 与端口，供网关回退判定使用。
+// target 是探活目标（完整 URL 或裸 host[:port]）；无法解析时 origin 为空。
+// 端口按显式端口 → scheme 默认 → 0（未知）的顺序取。
+func SplitGatewayTarget(target string) (origin string, port int) {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return "", 0
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "http://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return "", 0
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if u.Port() != "" {
+		if p, perr := strconv.Atoi(u.Port()); perr == nil {
+			return scheme + "://" + u.Host, p
+		}
+		return "", 0
+	}
+	if scheme == "https" {
+		return scheme + "://" + u.Host, 443
+	}
+	if scheme == "http" {
+		return scheme + "://" + u.Host, 80
+	}
+	return "", 0
+}
+
+// gatewayFallback 网关端口根路径 ≥400 时的回退探测：按 GatewayFallbackPaths
+// 各探测一次，首个可代表站点的响应（<400 或 401/403）替换站点画像中的页面
+// 字段（状态码/标题/类型/Server/长度/正文）；站点 URL 保持原样。全部未命中
+// 时保留根路径原响应。非网关端口不做回退。
+func (h *HttpxScanner) gatewayFallback(ctx context.Context, target string, result *HttpxResult) {
+	origin, port := SplitGatewayTarget(target)
+	if origin == "" || !IsGatewayPort(port) {
+		return
+	}
+	h.probeGatewayPaths(ctx, origin, result)
+}
+
+// probeGatewayPaths 对 origin 按固定路径列表各探测一次（单轮），命中即替换
+// result 的页面字段并返回。与端口判定解耦，便于对动态端口直接单测。
+func (h *HttpxScanner) probeGatewayPaths(ctx context.Context, origin string, result *HttpxResult) {
+	for _, p := range GatewayFallbackPaths {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+p, nil)
+		if err != nil {
+			continue
+		}
+		useragent.Apply(req)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+		resp, err := h.client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+		resp.Body.Close()
+		if !FallbackAcceptStatus(resp.StatusCode) {
+			continue
+		}
+		// 命中：用回退页替换站点画像。URL/IP/CDN/favicon 等站点身份字段
+		// 不动——回退探测只是替根路径取一张可读的页面。
+		result.StatusCode = resp.StatusCode
+		result.ContentType = resp.Header.Get("Content-Type")
+		result.WebServer = resp.Header.Get("Server")
+		result.Body = string(body)
+		result.ContentLength = len(body)
+		result.Title = h.extractTitle(result.Body)
+		return
+	}
 }
 
 // ProbeMultiple 批量探测多个目标
@@ -201,7 +322,11 @@ func (h *HttpxScanner) ProbeMultiple(ctx context.Context, targets []string) []*H
 			result := h.Probe(ctx, t)
 
 			mu.Lock()
-			results = append(results, result)
+			// Probe 会丢弃「网关拒收 + 空体」形态（返回 nil）：批量路径同样
+			// 不入库，不能把 nil 塞进结果集害下游解引用。
+			if result != nil {
+				results = append(results, result)
+			}
 			mu.Unlock()
 		}(target)
 	}

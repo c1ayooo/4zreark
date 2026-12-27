@@ -240,6 +240,24 @@ func (m *WihProbeModule) process(target string) {
 	}
 
 	candidates := wih.ExtractEndpoints(target, body)
+	// chunk 瀑布展开（§3.3）：同源 JS 正文喂给同一套提取器，HTML → chunk
+	// → chunk 四级展开 Webpack/Vite/Next 按需加载产物，把藏在深层 chunk 里
+	// 的接口候选捞出来。入口页候选优先、瀑布候选按路径去重追加；预算在
+	// wih.Waterfall 内封顶（每站 50 个 chunk、单文件 1MiB、4 级深度）。
+	fetcher := wih.ChunkFetcher(func(ctx context.Context, u string, maxBytes int64) (string, string, bool) {
+		return m.prober.FetchPage(ctx, u, maxBytes)
+	})
+	seen := make(map[string]struct{}, len(candidates))
+	for _, c := range candidates {
+		seen[c.Path] = struct{}{}
+	}
+	for _, c := range wih.Waterfall(ctx, target, body, fetcher) {
+		if _, dup := seen[c.Path]; dup {
+			continue
+		}
+		seen[c.Path] = struct{}{}
+		candidates = append(candidates, c)
+	}
 	if len(candidates) == 0 {
 		return
 	}

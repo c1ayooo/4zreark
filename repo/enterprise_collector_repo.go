@@ -450,6 +450,56 @@ update enterprise_candidates set status = 'rejected'
 	return int(tag.RowsAffected()), nil
 }
 
+// EnterpriseCandidateRef 候选域名的最小投影：企业向导只需要
+// 「这条候选是什么域名、来自哪个项目、当前状态」。
+type EnterpriseCandidateRef struct {
+	ID        int64
+	ProjectID int64
+	Domain    string
+	Status    string
+}
+
+// GetDomainCandidatesByIDs 按主键批量取候选域名，跨源项目（向导的勾选清单
+// 不限单一来源项目）。ID 不存在的静默跳过，由调用方按返回数判断缺口。
+func (r *Repo) GetDomainCandidatesByIDs(ctx context.Context, ids []int64) ([]*EnterpriseCandidateRef, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+select id, project_id, domain, status
+  from enterprise_candidates
+ where id = any($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*EnterpriseCandidateRef{}
+	for rows.Next() {
+		var c EnterpriseCandidateRef
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Domain, &c.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
+
+// MarkDomainCandidatesImported 把候选置 imported（消费完成）。
+// 只动 status='candidate' 的行：rejected/imported 的既有状态不被覆盖，
+// 返回实际改写行数供向导核对消费数。
+func (r *Repo) MarkDomainCandidatesImported(ctx context.Context, ids []int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tag, err := r.pool.Exec(ctx, `
+update enterprise_candidates set status = 'imported'
+ where id = any($1) and status = 'candidate'`, ids)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 func entityTypeOrDefault(v string) string {
 	if v == "" {
 		return "root"

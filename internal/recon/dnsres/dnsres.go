@@ -31,7 +31,29 @@ type Answer struct {
 	NXDomain bool     // 权威 NXDOMAIN
 }
 
-// Pool 解析器池：多服务器轮转 + 全局并发上限 + 每查询超时重试。
+// 上游熔断冷却参数：连续失败 ≥ dnsFailThreshold 次进入冷却，时长
+// dnsCoolBase × 2ⁿ（第 2 次连续失败 60s、第 3 次 120s……），上限 dnsCoolMax。
+// 对齐 ARL dns_client 的熔断思路：被打挂/被限流的解析器冷却期间不再被轮到，
+// 避免每次解析都在坏服务器上先耗一个超时；全部冷却时取最早到期节点兜底。
+const (
+	dnsFailThreshold = 2
+	dnsCoolBase      = 60 * time.Second
+	dnsCoolMax       = 10 * time.Minute
+)
+
+// serverHealth 单台上游解析器的健康态。fails 是连续失败计数（成功或权威
+// 应答清零）；coolUntil 为冷却截止，零值表示未冷却。
+type serverHealth struct {
+	fails     int
+	coolUntil time.Time
+}
+
+func (h *serverHealth) cooling(now time.Time) bool {
+	return h != nil && now.Before(h.coolUntil)
+}
+
+// Pool 解析器池：多服务器轮转 + 全局并发上限 + 每查询超时重试
+// + per-server 熔断冷却。
 type Pool struct {
 	servers     []string
 	concurrency chan struct{}
@@ -39,6 +61,11 @@ type Pool struct {
 	retries     int
 	mu          sync.Mutex
 	next        int
+	health      map[string]*serverHealth
+	// now/after 是测试接缝：now 供冷却时间计算，after 为可取消退避等待。
+	// 零值时由 NewPool 填真实实现；单测注入假时钟后不依赖真实时间。
+	now   func() time.Time
+	after func(ctx context.Context, d time.Duration) bool
 }
 
 // NewPool 创建解析池。servers 为空时使用 DefaultServers。
@@ -70,15 +97,100 @@ func NewPool(servers []string, concurrency int, timeout time.Duration, retries i
 	if retries < 1 {
 		retries = 2
 	}
-	return &Pool{servers: cleaned, concurrency: make(chan struct{}, concurrency), timeout: timeout, retries: retries}
+	return &Pool{
+		servers:     cleaned,
+		concurrency: make(chan struct{}, concurrency),
+		timeout:     timeout,
+		retries:     retries,
+		health:      make(map[string]*serverHealth, len(cleaned)),
+		now:         time.Now,
+		after:       sleepAfter,
+	}
 }
 
+// sleepAfter 可取消的退避等待。返回 false 表示 ctx 已取消。
+func sleepAfter(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// nextServer 轮转选服务器：跳过冷却中的；全部冷却时取最早到期的兜底
+// （比把查询直接打失败好——坏服务器上多试一次，总好过整个域名解析不出）。
 func (p *Pool) nextServer() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := p.servers[p.next%len(p.servers)]
-	p.next++
-	return s
+	now := p.nowTime()
+	start := p.next % len(p.servers)
+	for i := 0; i < len(p.servers); i++ {
+		idx := (start + i) % len(p.servers)
+		if !p.health[p.servers[idx]].cooling(now) {
+			p.next = idx + 1
+			return p.servers[idx]
+		}
+	}
+	best := start
+	for i := range p.servers {
+		idx := (start + i) % len(p.servers)
+		if p.health[p.servers[idx]].coolUntil.Before(p.health[p.servers[best]].coolUntil) {
+			best = idx
+		}
+	}
+	p.next = best + 1
+	return p.servers[best]
+}
+
+// nowTime 取当前时间（接缝），未注入时用真实时钟。
+func (p *Pool) nowTime() time.Time {
+	if p.now == nil {
+		return time.Now()
+	}
+	return p.now()
+}
+
+// afterCtx 可取消退避等待（接缝），未注入时用真实定时器。
+func (p *Pool) afterCtx(ctx context.Context, d time.Duration) bool {
+	if p.after == nil {
+		return sleepAfter(ctx, d)
+	}
+	return p.after(ctx, d)
+}
+
+// record 记一次服务器结果：成功（或权威应答）清零连续失败；失败累计，
+// 达到阈值进入指数冷却。
+func (p *Pool) record(server string, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := p.health[server]
+	if h == nil {
+		h = &serverHealth{}
+		p.health[server] = h
+	}
+	if ok {
+		h.fails = 0
+		h.coolUntil = time.Time{}
+		return
+	}
+	h.fails++
+	if h.fails < dnsFailThreshold {
+		return
+	}
+	shift := h.fails - dnsFailThreshold
+	cool := dnsCoolMax
+	if shift <= 20 { // 60s<<20 远超上限，更大的 shift 不再计算，防溢出
+		if c := dnsCoolBase << uint(shift); c < dnsCoolMax {
+			cool = c
+		}
+	}
+	h.coolUntil = p.nowTime().Add(cool)
 }
 
 // resolverFor 构造指向指定服务器的纯 Go resolver。
@@ -112,9 +224,12 @@ func (p *Pool) Resolve(ctx context.Context, host string) (*Answer, error) {
 		answer, err := p.resolveOnce(ctx, server, host)
 		<-p.concurrency
 		if err == nil {
+			p.record(server, true)
 			return answer, nil
 		}
 		if isNXDomain(err) {
+			// 权威 NXDOMAIN 是有效应答：服务器健康，不进熔断计数。
+			p.record(server, true)
 			// 悬挂 CNAME 信号保留：CNAME 在但目标侧无 A 记录，是子域接管
 			// 检测（takeover 包）的输入，调用方按 Answer.CNAME 非空区分
 			// 真消失域名与 dangling 引用。
@@ -124,11 +239,10 @@ func (p *Pool) Resolve(ctx context.Context, host string) (*Answer, error) {
 			answer.NXDomain = true
 			return answer, nil
 		}
+		p.record(server, false)
 		lastErr = err
 		// 换服务器前小退避，避免对同一台被打挂的解析器连续重试
-		select {
-		case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
-		case <-ctx.Done():
+		if !p.afterCtx(ctx, time.Duration(attempt+1)*200*time.Millisecond) {
 			return nil, ctx.Err()
 		}
 	}

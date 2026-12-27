@@ -3,6 +3,7 @@ package service
 import (
 	"archive/zip"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -97,7 +98,17 @@ type parsedPOC struct {
 }
 
 // parseTemplate 解析单个 YAML，返回 POC 或错误原因。
+//
+// 第一步挂模板安全守卫（硬规则 3/9：PoC 是不可信数据）：受限协议块
+// （code/headless/file/workflows）与 severity 白名单。这里是所有 nuclei
+// 模板入库的公共漏斗——保存（NucleiService.UpsertTemplate）、校验
+// （NucleiService.Validate）、导入（ImportFromZip/ImportFromDirectory，
+// 含模板仓 tree/pocs 同步）、MCP createPOC、哨兵产物入库与模板发布复析
+// 全部经过这一处，守卫不会漏。
 func parseTemplate(content []byte, label string) (*parsedPOC, error) {
+	if err := ValidateNucleiTemplateSafety(content); err != nil {
+		return nil, fmt.Errorf("%s: %w", label, err)
+	}
 	var template NucleiTemplate
 	if err := yaml.Unmarshal(content, &template); err != nil {
 		return nil, errors.New("Failed to parse " + label + ": " + err.Error())
@@ -346,7 +357,14 @@ func (s *POCService) GetByTemplateID(templateID string) (*models.POC, error) {
 }
 
 // Create 按 template_id 或 name 覆盖写，与原来的「已存在则替换」语义一致。
+// /api/poc 的直写入口不经 parseTemplate，nuclei 内容在这里补挂安全守卫，
+// 否则守卫可以被 POST /api/poc 旁路。
 func (s *POCService) Create(poc *models.POC) error {
+	if poc != nil && poc.Type == "nuclei" && strings.TrimSpace(poc.Content) != "" {
+		if err := ValidateNucleiTemplateSafety([]byte(poc.Content)); err != nil {
+			return err
+		}
+	}
 	store, err := s.store()
 	if err != nil {
 		return err
@@ -374,9 +392,19 @@ func (s *POCService) GetByID(id string) (*models.POC, error) {
 	return poc, nil
 }
 
+// Update 部分字段更新。content 更新在这里补挂受限协议块检查（不校验
+// severity——更新场景内容可能是 xray/custom），封住 MCP updatePOC 与
+// /api/poc 更新「先存干净模板再改 content」的旁路。
 func (s *POCService) Update(id string, update map[string]interface{}) error {
 	if !repo.ValidID(id) {
 		return errors.New("invalid poc id")
+	}
+	if raw, ok := update["content"]; ok {
+		if content, isStr := raw.(string); isStr && strings.TrimSpace(content) != "" {
+			if err := ValidateNucleiProtocolBlocks([]byte(content)); err != nil {
+				return err
+			}
+		}
 	}
 	store, err := s.store()
 	if err != nil {

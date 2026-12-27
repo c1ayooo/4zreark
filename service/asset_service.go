@@ -52,6 +52,16 @@ func (s *AssetService) GetProject(ctx context.Context, id int64) (*repo.Project,
 	return a.GetProject(ctx, id)
 }
 
+// GetProjectByName 按名称精确查项目；查不到返回 repo.ErrNotFound。
+// 供企业向导等编排方做同名幂等检查（projects.name 无唯一索引，见 repo 侧注释）。
+func (s *AssetService) GetProjectByName(ctx context.Context, name string) (*repo.Project, error) {
+	a, err := s.repo()
+	if err != nil {
+		return nil, err
+	}
+	return a.FindProjectByName(ctx, name)
+}
+
 var projectCodePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // normalizeProjectInput 把表单输入收口成可落库的值。code 只在新建时校验。
