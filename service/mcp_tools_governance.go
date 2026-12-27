@@ -11,14 +11,14 @@ import (
 // governanceTools 覆盖种子 → 计划 → 批次 → 执行单元，以及关系/回放。
 // 绑定项目的 key 只能操作自己项目的种子、计划与批次。
 func (s *MCPService) governanceTools() []mcpToolHandler {
-	projectIDProp := map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"}
+	projectIDProp := map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"}
 
 	return []mcpToolHandler{
 		{
 			Tool: mcpTool{
 				Name:        "list_seeds",
 				Title:       "列出种子",
-				Description: "列出采集种子。绑定项目的 key 只返回自己的项目；全项目 key 可省略 project_id 表示全部。",
+				Description: "列出采集种子。绑定资产组的 key 只返回自己的资产组；全资产组 key 可省略 project_id 表示全部。",
 				InputSchema: inputSchema(map[string]any{"project_id": projectIDProp}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -50,7 +50,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "create_seed",
 				Title:       "新建种子",
-				Description: "为项目新增采集种子。写操作。",
+				Description: "为资产组新增采集种子。写操作。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id": projectIDProp,
 					"kind":       map[string]any{"type": "string", "enum": []string{"domain", "cidr", "company", "repo", "app", "dict"}},
@@ -83,7 +83,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "list_plans",
 				Title:       "列出计划",
-				Description: "列出监控计划。绑定项目的 key 只返回自己的项目。",
+				Description: "列出监控计划。绑定资产组的 key 只返回自己的资产组。",
 				InputSchema: inputSchema(map[string]any{"project_id": projectIDProp}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -160,7 +160,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "list_runs",
 				Title:       "列出执行批次",
-				Description: "列出治理批次。绑定项目的 key 只返回自己的项目。",
+				Description: "列出治理批次。绑定资产组的 key 只返回自己的资产组。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id": projectIDProp,
 					"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
@@ -224,7 +224,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "rebuild_relations",
 				Title:       "重建关系图谱",
-				Description: "重建项目的关系边与证据。同步数据库操作。",
+				Description: "重建资产组的关系边与证据。同步数据库操作。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id": projectIDProp,
 				}),
@@ -255,7 +255,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "get_relation_graph",
 				Title:       "关系图谱",
-				Description: "读取项目的关系图谱（按类型过滤、限量）。",
+				Description: "读取资产组的关系图谱（按类型过滤、限量）。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id": projectIDProp,
 					"type":       map[string]any{"type": "string", "description": "关系类型，留空为全部"},
@@ -272,7 +272,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "get_relation_status",
 				Title:       "关系索引状态",
-				Description: "读取项目关系图谱的索引状态与计数。",
+				Description: "读取资产组关系图谱的索引状态与计数。",
 				InputSchema: inputSchema(map[string]any{"project_id": projectIDProp}),
 				Annotations: readOnlyAnnotations(),
 			},

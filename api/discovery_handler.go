@@ -21,7 +21,7 @@ func NewDiscoveryHandler() *DiscoveryHandler { return &DiscoveryHandler{} }
 func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	status := c.DefaultQuery("status", "pending")
@@ -40,7 +40,7 @@ func (h *DiscoveryHandler) ListCandidates(c *gin.Context) {
 func (h *DiscoveryHandler) DecideCandidates(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	var req struct {
@@ -64,7 +64,7 @@ func (h *DiscoveryHandler) DecideCandidates(c *gin.Context) {
 func (h *DiscoveryHandler) RunDiscovery(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	summary, err := service.GetDiscoveryService().RunForProject(c.Request.Context(), projectID)

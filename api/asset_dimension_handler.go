@@ -29,7 +29,7 @@ func NewAssetDimensionHandler() *AssetDimensionHandler {
 func dimensionQuery(c *gin.Context) (repo.DimensionQuery, bool) {
 	projectID, err := strconv.ParseInt(c.Query("project_id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "project_id 必填（维度口径不跨项目）")
+		utils.BadRequest(c, "project_id 必填（维度口径不跨资产组）")
 		return repo.DimensionQuery{}, false
 	}
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))

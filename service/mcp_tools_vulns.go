@@ -18,7 +18,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "list_vulnerabilities",
 				Title:       "列出漏洞",
-				Description: "分页列出漏洞，可按严重度、状态、关键字过滤。仅「全部项目」的 key 可用。",
+				Description: "分页列出漏洞，可按严重度、状态、关键字过滤。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"workspace_id": map[string]any{"type": "string", "description": "工作区 ID，留空为全部"},
 					"severity":     map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low", "info"}},
@@ -38,7 +38,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "get_vulnerability",
 				Title:       "漏洞详情",
-				Description: "按 ID 读取漏洞详情。仅「全部项目」的 key 可用。",
+				Description: "按 ID 读取漏洞详情。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"vuln_id": map[string]any{"type": "string", "description": "漏洞 ID（24 位十六进制）"},
 				}, "vuln_id"),
@@ -53,7 +53,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "create_vulnerability",
 				Title:       "创建漏洞",
-				Description: "人工录入漏洞；会先做指纹查重并返回候选。仅「全部项目」的 key 可用。",
+				Description: "人工录入漏洞；会先做指纹查重并返回候选。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"workspace_id": map[string]any{"type": "string"},
 					"asset_id":     map[string]any{"type": "string"},
@@ -84,7 +84,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "update_vulnerability",
 				Title:       "编辑漏洞",
-				Description: "修改漏洞字段。仅「全部项目」的 key 可用。",
+				Description: "修改漏洞字段。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"vuln_id": map[string]any{"type": "string"},
 					"updates": map[string]any{"type": "object", "description": "允许 name/description/severity/type/target/method/payload/evidence/request/response/solution/cve_id/cnnvd_id/references/tags"},
@@ -100,7 +100,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "delete_vulnerability",
 				Title:       "删除漏洞",
-				Description: "删除漏洞。破坏性操作；仅「全部项目」的 key 可用。",
+				Description: "删除漏洞。破坏性操作；仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"vuln_id": map[string]any{"type": "string"},
 				}, "vuln_id"),
@@ -115,7 +115,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "set_vulnerability_status",
 				Title:       "修改漏洞状态",
-				Description: "标记漏洞为已修复/已忽略/误报。仅「全部项目」的 key 可用。",
+				Description: "标记漏洞为已修复/已忽略/误报。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"vuln_id": map[string]any{"type": "string"},
 					"status":  map[string]any{"type": "string", "enum": []string{"fixed", "ignored", "false_positive"}},
@@ -131,7 +131,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "verify_vulnerability",
 				Title:       "复核漏洞",
-				Description: "用 nuclei 对漏洞做一次真实复核（会发起网络请求）。仅「全部项目」的 key 可用。",
+				Description: "用 nuclei 对漏洞做一次真实复核（会发起网络请求）。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"vuln_id": map[string]any{"type": "string"},
 				}, "vuln_id"),
@@ -146,7 +146,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "get_vuln_stats",
 				Title:       "漏洞统计",
-				Description: "读取漏洞汇总统计。仅「全部项目」的 key 可用。",
+				Description: "读取漏洞汇总统计。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"workspace_id": map[string]any{"type": "string"},
 				}),
@@ -161,7 +161,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "get_vuln_statistics",
 				Title:       "漏洞详细统计",
-				Description: "读取漏洞趋势、分布等详细统计。仅「全部项目」的 key 可用。",
+				Description: "读取漏洞趋势、分布等详细统计。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"workspace_id": map[string]any{"type": "string"},
 				}),

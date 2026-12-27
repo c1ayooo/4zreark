@@ -136,7 +136,7 @@ func (s *VulnVerifyService) Enqueue(projectID, target, product string) {
 func checkProjectScope(ctx context.Context, projectID, target string) error {
 	id, err := parseInt64(projectID)
 	if err != nil || id <= 0 {
-		return fmt.Errorf("项目 ID 无效: %s", projectID)
+		return fmt.Errorf("资产组 ID 无效: %s", projectID)
 	}
 	return checkTargetScope(ctx, id, target)
 }

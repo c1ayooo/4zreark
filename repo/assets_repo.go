@@ -321,7 +321,7 @@ func (a *AssetRepo) CreateProject(ctx context.Context, in ProjectInput) (*Projec
 		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
 		in.Code, in.Name, in.Region, in.Description, in.HomepageURL, in.Color, in.CycleDays).Scan(&id)
 	if isUniqueViolation(err) {
-		return nil, fmt.Errorf("项目编码 %q 已存在", in.Code)
+		return nil, fmt.Errorf("资产组编码 %q 已存在", in.Code)
 	}
 	if err != nil {
 		return nil, err

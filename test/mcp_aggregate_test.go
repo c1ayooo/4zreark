@@ -148,11 +148,11 @@ func TestMCPAggregateTools(t *testing.T) {
 	for i, id := range []*int64{&projectID, &otherID} {
 		code := fmt.Sprintf("%s-p%d", marker, i+1)
 		if err := r.Pool().QueryRow(ctx, `INSERT INTO projects (code, name, workspace_id) VALUES ($1,$1,$2) RETURNING id`, code, ws).Scan(id); err != nil {
-			t.Fatalf("建项目失败: %v", err)
+			t.Fatalf("建资产组失败: %v", err)
 		}
 	}
 	if err := r.ProjectGroups().SetProjectGroup(ctx, ws, projectID, group.ID); err != nil {
-		t.Fatalf("项目入集团失败: %v", err)
+		t.Fatalf("资产组入集团失败: %v", err)
 	}
 
 	host := "www-" + marker + ".test"
@@ -218,7 +218,7 @@ VALUES ($1, $2, '聚合测试策略', 'custom',
 	// ---- get_attack_surface_summary ----
 	out := mcpAggregateOK(t, mcp, bound, "get_attack_surface_summary", map[string]any{})
 	if dig(t, out, "scope", "tier") != "project" || dig(t, out, "scope", "project_id") != float64(projectID) {
-		t.Fatalf("绑定 key 的默认档应落到自己的项目: %#v", out["scope"])
+		t.Fatalf("绑定 key 的默认档应落到自己的资产组: %#v", out["scope"])
 	}
 	if dig(t, out, "counts", "sites") != float64(1) || dig(t, out, "counts", "endpoints") != float64(2) {
 		t.Fatalf("资产计数不符: %#v", out["counts"])
@@ -236,7 +236,7 @@ VALUES ($1, $2, '聚合测试策略', 'custom',
 	if len(svc) != 2 || dig(t, svc[0].(map[string]any), "service") != "https" || dig(t, svc[1].(map[string]any), "service") != "ssh" {
 		t.Fatalf("服务 TOP 不符: %#v", out["top_services"])
 	}
-	if out["vulns"] != nil || !strings.Contains(fmt.Sprint(out["vulns_note"]), "全部项目") {
+	if out["vulns"] != nil || !strings.Contains(fmt.Sprint(out["vulns_note"]), "全部资产组") {
 		t.Fatalf("绑定 key 不应拿到漏洞摘要: %#v", out["vulns"])
 	}
 	if _, ok := out["errors"]; ok {
@@ -248,7 +248,7 @@ VALUES ($1, $2, '聚合测试策略', 'custom',
 		t.Fatalf("all 档入参未生效: %#v", out["scope"])
 	}
 	if out["vulns"] == nil {
-		t.Fatalf("全项目 key 持有 vulns:read 时应返回漏洞摘要: %#v", out)
+		t.Fatalf("全资产组 key 持有 vulns:read 时应返回漏洞摘要: %#v", out)
 	}
 	if len(listOf(t, out, "top_ports")) > 3 {
 		t.Fatalf("top_n=3 应截断端口列表: %#v", out["top_ports"])
@@ -269,8 +269,8 @@ VALUES ($1, $2, '聚合测试策略', 'custom',
 		t.Fatalf("group 档不符: %#v", out["scope"])
 	}
 	mcpAggregateErr(t, mcp, global, "get_attack_surface_summary", map[string]any{"scope_tier": "group", "group_id": 999999999}, "集团不存在")
-	mcpAggregateErr(t, mcp, bound, "get_attack_surface_summary", map[string]any{"scope_tier": "all"}, "全部项目")
-	mcpAggregateErr(t, mcp, bound, "get_attack_surface_summary", map[string]any{"scope_tier": "group", "group_id": group.ID}, "全部项目")
+	mcpAggregateErr(t, mcp, bound, "get_attack_surface_summary", map[string]any{"scope_tier": "all"}, "全部资产组")
+	mcpAggregateErr(t, mcp, bound, "get_attack_surface_summary", map[string]any{"scope_tier": "group", "group_id": group.ID}, "全部资产组")
 
 	// ---- get_enterprise_profile ----
 	out = mcpAggregateOK(t, mcp, global, "get_enterprise_profile", map[string]any{"project_id": projectID, "keyword": marker})
@@ -344,7 +344,7 @@ VALUES ($1, $2, '聚合测试策略', 'custom',
 		}
 	}
 	if !inGroup {
-		t.Fatalf("资产组列表缺少入集团的项目: %#v", projects)
+		t.Fatalf("资产组列表缺少入集团的资产组: %#v", projects)
 	}
 	groups := listOf(t, out, "groups", "items")
 	if len(groups) != 1 || dig(t, groups[0].(map[string]any), "name") != group.Name || dig(t, groups[0].(map[string]any), "project_count") != float64(1) {

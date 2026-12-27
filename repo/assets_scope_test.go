@@ -12,8 +12,8 @@ func TestAppendScopeWhereTiers(t *testing.T) {
 		want  string
 		wantN int
 	}{
-		{"默认档带项目", AssetQuery{ProjectID: 7}, "s.project_id = $1", 1},
-		{"默认档无项目", AssetQuery{}, "1=1", 0},
+		{"默认档带资产组", AssetQuery{ProjectID: 7}, "s.project_id = $1", 1},
+		{"默认档无资产组", AssetQuery{}, "1=1", 0},
 		{"group档", AssetQuery{ScopeTier: "group", GroupID: 3},
 			"s.project_id IN (SELECT id FROM projects WHERE group_id = $1)", 1},
 		{"group档缺ID空集", AssetQuery{ScopeTier: "group"}, "1=0", 0},

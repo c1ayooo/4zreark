@@ -38,18 +38,18 @@ func (s *MCPService) aggregateTools() []mcpToolHandler {
 				Name:  "get_attack_surface_summary",
 				Title: "攻击面鸟瞰",
 				Description: "攻击面鸟瞰（只读，不发包）：一次调用返回一个范围的资产计数与各维度 TOP——TOP 指纹（资产页签「指纹统计」同口径）、TOP 端口（按 scheme+port 聚合站点数，标记非标端口）、TOP 服务（已识别的服务名）、WIH 接口候选分类 TOP（按响应 Content-Type 归类）、TOP C 段（/24）、漏洞摘要（按严重度计数）。" +
-					"范围用 scope_tier 选择：project（默认，按 project_id）/ group（集团旗下全部项目，需 group_id）/ all（全库，仅「全部项目」的 key）。" +
+					"范围用 scope_tier 选择：project（默认，按 project_id）/ group（集团旗下全部资产组，需 group_id）/ all（全库，仅「全部资产组」的 key）。" +
 					"返回：scope、top_n、counts{sites,reachable,lost,new_within_7d,domains,ips,endpoints,records}、top_fingerprints[{rule_id,name,category,site_count,last_seen}]、" +
 					"top_ports[{scheme,port,site_count,non_standard}]、top_services[{service,site_count}]、top_wih_classes[{class,label,count,verified_count}] 与 wih_total/wih_verified、" +
 					"top_c_segments[{cidr,ip_count,host_count,last_seen}]、vulns{by_severity,open_by_severity,total,open}、errors（某段查询失败时列出段名——缺段不等于零）、notes（口径说明）。" +
-					"vulns 仅当 key 为「全部项目」且持有 vulns:read 时返回，否则为 null 并附 vulns_note。建议作为侦察第一步：先鸟瞰，再用 search_assets 定向检索。",
+					"vulns 仅当 key 为「全部资产组」且持有 vulns:read 时返回，否则为 null 并附 vulns_note。建议作为侦察第一步：先鸟瞰，再用 search_assets 定向检索。",
 				InputSchema: inputSchema(map[string]any{
 					"scope_tier": map[string]any{
 						"type": "string", "enum": []string{mcpScopeTierProject, mcpScopeTierGroup, mcpScopeTierAll},
 						"default":     mcpScopeTierProject,
-						"description": "范围档：project=单个资产组（按 project_id）；group=集团旗下全部资产组（需 group_id）；all=全库（仅「全部项目」的 key）。三者互斥",
+						"description": "范围档：project=单个资产组（按 project_id）；group=集团旗下全部资产组（需 group_id）；all=全库（仅「全部资产组」的 key）。三者互斥",
 					},
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组（项目）ID，scope_tier=project 时使用；绑定项目的 key 可省略"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID，scope_tier=project 时使用；绑定资产组的 key 可省略"},
 					"group_id":   map[string]any{"type": "integer", "minimum": 1, "description": "集团 ID（来自 list_asset_groups），scope_tier=group 时必填"},
 					"top_n": map[string]any{
 						"type": "integer", "minimum": 1, "maximum": 50, "default": 10,
@@ -85,9 +85,9 @@ func (s *MCPService) aggregateTools() []mcpToolHandler {
 				Description: "企业画像（只读，不发包、不触发采集）：把企业实体、关联的 ICP 备案快照与数字资产（APP/小程序/公众号等）聚合在一起。两种用法：" +
 					"① keyword=企业名/统一社会信用代码/法人关键词 → 分页返回匹配的企业列表 enterprises{items,total,page,page_size}，每条带 icp_filing_count 与 digital_count，用来挑目标；" +
 					"② enterprise_id=（来自①）→ 返回单个企业画像：enterprise（工商与采集信息）、icp_filings{items,total,page,page_size}（主办单位=企业名，或备案号/备案域名命中的备案快照，按域名排序）、digital_assets{items,total,page,page_size,truncated}（company=企业名的数字资产）。" +
-					"page/page_size 对②的两个子列表同时生效。绑定项目的 key 只能查自己项目；未绑定的 key 做①时必须传 project_id，做②时可省略（传了则必须与企业归属一致）。",
+					"page/page_size 对②的两个子列表同时生效。绑定资产组的 key 只能查自己资产组；未绑定的 key 做①时必须传 project_id，做②时可省略（传了则必须与企业归属一致）。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id":    map[string]any{"type": "integer", "minimum": 1, "description": "资产组（项目）ID；绑定项目的 key 可省略。keyword 检索时未绑定的 key 必填；按 enterprise_id 取画像时可省略"},
+					"project_id":    map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略。keyword 检索时未绑定的 key 必填；按 enterprise_id 取画像时可省略"},
 					"keyword":       map[string]any{"type": "string", "description": "企业检索关键词（匹配企业名/统一社会信用代码/法人）"},
 					"enterprise_id": map[string]any{"type": "integer", "minimum": 1, "description": "企业实体 ID（keyword 检索结果的 id），传它即返回单个企业画像"},
 					"page":          map[string]any{"type": "integer", "minimum": 1, "default": 1},
@@ -106,10 +106,10 @@ func (s *MCPService) aggregateTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:  "list_asset_groups",
 				Title: "资产组与集团列表",
-				Description: "列出资产组（界面「资产组」＝项目）与集团（project_groups），带计数（只读）。返回 groups{items[{id,name,description,project_count}],total,truncated} 与 " +
+				Description: "列出资产组与集团（project_groups），带计数（只读）。返回 groups{items[{id,name,description,project_count}],total,truncated} 与 " +
 					"projects{items[{id,code,name,region,group_id,group_name,collection_paused,asset_count,record_count,lost_count,seed_count,updated_at}],total,page,page_size}。" +
 					"page/page_size 翻资产组列表（集团整份返回，一次最多取 1000 个，超出时 truncated=true）；keyword 对资产组的名称/编码与集团的名称/描述做模糊匹配，groups.total 是过滤后的数量。" +
-					"绑定项目的 key 只返回自己的资产组、不返回集团。拿到 project_id / group_id 后可传给 get_attack_surface_summary 或 search_assets。",
+					"绑定资产组的 key 只返回自己的资产组、不返回集团。拿到 project_id / group_id 后可传给 get_attack_surface_summary 或 search_assets。",
 				InputSchema: inputSchema(map[string]any{
 					"keyword":   map[string]any{"type": "string", "description": "模糊匹配资产组名称/编码或集团名称/描述"},
 					"page":      map[string]any{"type": "integer", "minimum": 1, "default": 1},
@@ -186,7 +186,7 @@ type mcpSurfaceArgs struct {
 
 // errSurfaceTierGlobal 是绑定项目的 key 请求跨项目档时的统一文案。
 func errSurfaceTierGlobal(tier string) error {
-	return fmt.Errorf("scope_tier=%s 跨项目，只对「全部项目」的 API key 开放；绑定项目的 key 只能按 scope_tier=project 查自己的项目", tier)
+	return fmt.Errorf("scope_tier=%s 跨资产组，只对「全部资产组」的 API key 开放；绑定资产组的 key 只能按 scope_tier=project 查自己的资产组", tier)
 }
 
 // parseSurfaceScope 把鸟瞰入参收口成 repo.ExportScope（P2 导出侧同一范围结构）。
@@ -278,7 +278,7 @@ var surfaceNotes = []string{
 	"top_ports / top_services 来自站点入口表（site_endpoints）；服务只统计已做服务识别的入口，未识别的入口只进端口不进服务",
 	"top_wih_classes 按响应 Content-Type 归类；verified 表示探测确认可用（2xx/3xx 且未命中软 404）",
 	"top_c_segments 只聚合 IPv4，按 /24 切分；host_count 是该段内的站点行数",
-	"漏洞按任务的归属项目统计（漏洞表无项目列，经 task 关联）；open = 未修复/未忽略/非误报",
+	"漏洞按任务的归属资产组统计（漏洞表无资产组列，经 task 关联）；open = 未修复/未忽略/非误报",
 }
 
 func (s *MCPService) attackSurfaceSummary(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
@@ -348,7 +348,7 @@ func (s *MCPService) attackSurfaceSummary(ctx context.Context, key *repo.APIKey,
 	} else {
 		out["vulns"] = nil
 		if key.ProjectID != nil {
-			out["vulns_note"] = "漏洞摘要仅对「全部项目」的 API key 开放（与 list_vulnerabilities 同口径）"
+			out["vulns_note"] = "漏洞摘要仅对「全部资产组」的 API key 开放（与 list_vulnerabilities 同口径）"
 		} else {
 			out["vulns_note"] = "漏洞摘要需要 vulns:read 权限"
 		}
@@ -594,7 +594,7 @@ func (s *MCPService) listAssetGroups(ctx context.Context, key *repo.APIKey, raw 
 			"projects": map[string]any{
 				"items": rows, "total": len(rows), "page": 1, "page_size": pageSize,
 			},
-			"note": "绑定项目的 API key 只返回自己的资产组；集团与全库范围只对「全部项目」的 key 开放",
+			"note": "绑定资产组的 API key 只返回自己的资产组；集团与全库范围只对「全部资产组」的 key 开放",
 		})
 	}
 

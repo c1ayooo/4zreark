@@ -145,17 +145,17 @@ func TestMCPSurfaceScopeResolution(t *testing.T) {
 
 	// project 档：绑定 key 缺省落到自己的项目；显式只能是自己。
 	if sc, tier, err := parseSurfaceScope(boundKey, mcpSurfaceArgs{}); err != nil || tier != "project" || sc.ProjectID != 7 {
-		t.Fatalf("绑定 key 默认档应落到项目 7，实际 %+v/%s/%v", sc, tier, err)
+		t.Fatalf("绑定 key 默认档应落到资产组 7，实际 %+v/%s/%v", sc, tier, err)
 	}
 	if _, _, err := parseSurfaceScope(boundKey, mcpSurfaceArgs{ProjectID: &other}); err == nil {
-		t.Fatal("绑定 key 不能查其它项目")
+		t.Fatal("绑定 key 不能查其它资产组")
 	}
 	// 未绑定 key：project 档必须显式 project_id（不把缺省放大成全库）。
 	if _, _, err := parseSurfaceScope(global, mcpSurfaceArgs{}); err == nil || !strings.Contains(err.Error(), "project_id") {
-		t.Fatalf("全项目 key 在 project 档缺 project_id 应报错，实际 %v", err)
+		t.Fatalf("全资产组 key 在 project 档缺 project_id 应报错，实际 %v", err)
 	}
 	if sc, _, err := parseSurfaceScope(global, mcpSurfaceArgs{ProjectID: &other}); err != nil || sc.ProjectID != 8 || sc.All || sc.GroupTier {
-		t.Fatalf("全项目 key 显式项目应放行，实际 %+v/%v", sc, err)
+		t.Fatalf("全资产组 key 显式资产组应放行，实际 %+v/%v", sc, err)
 	}
 	if _, _, err := parseSurfaceScope(global, mcpSurfaceArgs{ProjectID: &other, GroupID: &group}); err == nil {
 		t.Fatal("project 档不应接受 group_id")
@@ -163,9 +163,9 @@ func TestMCPSurfaceScopeResolution(t *testing.T) {
 
 	// all 档：仅「全部项目」的 key（P2 全库档在 MCP 侧的对应物）。
 	if sc, tier, err := parseSurfaceScope(global, mcpSurfaceArgs{ScopeTier: "all"}); err != nil || tier != "all" || !sc.All {
-		t.Fatalf("全项目 key 的 all 档应放行，实际 %+v/%s/%v", sc, tier, err)
+		t.Fatalf("全资产组 key 的 all 档应放行，实际 %+v/%s/%v", sc, tier, err)
 	}
-	if _, _, err := parseSurfaceScope(boundKey, mcpSurfaceArgs{ScopeTier: "all"}); err == nil || !strings.Contains(err.Error(), "全部项目") {
+	if _, _, err := parseSurfaceScope(boundKey, mcpSurfaceArgs{ScopeTier: "all"}); err == nil || !strings.Contains(err.Error(), "全部资产组") {
 		t.Fatalf("绑定 key 的 all 档应拒绝，实际 %v", err)
 	}
 	if _, _, err := parseSurfaceScope(global, mcpSurfaceArgs{ScopeTier: "all", ProjectID: &other}); err == nil {
@@ -175,9 +175,9 @@ func TestMCPSurfaceScopeResolution(t *testing.T) {
 	// group 档：仅「全部项目」的 key，且必须带 group_id。
 	if sc, tier, err := parseSurfaceScope(global, mcpSurfaceArgs{ScopeTier: "group", GroupID: &group}); err != nil ||
 		tier != "group" || !sc.GroupTier || sc.GroupID != 3 || sc.All {
-		t.Fatalf("全项目 key 的 group 档应放行，实际 %+v/%s/%v", sc, tier, err)
+		t.Fatalf("全资产组 key 的 group 档应放行，实际 %+v/%s/%v", sc, tier, err)
 	}
-	if _, _, err := parseSurfaceScope(boundKey, mcpSurfaceArgs{ScopeTier: "group", GroupID: &group}); err == nil || !strings.Contains(err.Error(), "全部项目") {
+	if _, _, err := parseSurfaceScope(boundKey, mcpSurfaceArgs{ScopeTier: "group", GroupID: &group}); err == nil || !strings.Contains(err.Error(), "全部资产组") {
 		t.Fatalf("绑定 key 的 group 档应拒绝，实际 %v", err)
 	}
 	if _, _, err := parseSurfaceScope(global, mcpSurfaceArgs{ScopeTier: "group"}); err == nil || !strings.Contains(err.Error(), "group_id") {
@@ -280,8 +280,8 @@ func TestMCPAttackSurfaceSummaryGatesBeforeDB(t *testing.T) {
 		{global, map[string]any{"scope_tier": "all", "project_id": 3}, "互斥"},
 		{global, map[string]any{"scope_tier": "group"}, "group_id"},
 		{global, map[string]any{"scope_tier": "managed"}, "scope_tier"},
-		{boundKey, map[string]any{"scope_tier": "all"}, "全部项目"},
-		{boundKey, map[string]any{"scope_tier": "group", "group_id": 3}, "全部项目"},
+		{boundKey, map[string]any{"scope_tier": "all"}, "全部资产组"},
+		{boundKey, map[string]any{"scope_tier": "group", "group_id": 3}, "全部资产组"},
 	}
 	for _, c := range cases {
 		res := mcpCall(t, c.key, "get_attack_surface_summary", c.args)
@@ -296,7 +296,7 @@ func TestMCPAttackSurfaceSummaryGatesBeforeDB(t *testing.T) {
 	}
 	res = mcpCall(t, global, "get_attack_surface_summary", map[string]any{"scope_tier": "all"})
 	if !res.IsError || !strings.Contains(res.Content[0].Text, "数据层未初始化") {
-		t.Fatalf("全项目 key 的 all 档应走到数据层，实际 %+v", res)
+		t.Fatalf("全资产组 key 的 all 档应走到数据层，实际 %+v", res)
 	}
 }
 
@@ -348,13 +348,13 @@ func TestMCPSearchAssetsKeepsLegacyKinds(t *testing.T) {
 	// 既有四档：全项目 key 缺 project_id 的拒绝文案不变（避免一次调用扫全库）。
 	for _, kind := range []string{"", "site", "domain", "ip", "record"} {
 		res := mcpCall(t, global, "list_assets", map[string]any{"kind": kind})
-		if !res.IsError || !strings.Contains(res.Content[0].Text, "未绑定项目的 API key 需要显式传 project_id") {
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "未绑定资产组的 API key 需要显式传 project_id") {
 			t.Fatalf("kind=%q 的既有拒绝文案变了: %+v", kind, res)
 		}
 	}
 	// 维度 kind：同样要求 project_id，且走维度路径（无 DB 时是数据层未初始化）。
 	res := mcpCall(t, global, "list_assets", map[string]any{"kind": "statfinger"})
-	if !res.IsError || !strings.Contains(res.Content[0].Text, "未绑定项目的 API key 需要显式传 project_id") {
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "未绑定资产组的 API key 需要显式传 project_id") {
 		t.Fatalf("维度 kind 缺 project_id 应报错: %+v", res)
 	}
 	res = mcpCall(t, global, "search_assets", map[string]any{"kind": "statfinger", "project_id": 3})
@@ -378,7 +378,7 @@ func TestMCPEnterpriseProfileArgs(t *testing.T) {
 	}
 	// keyword 检索：全项目 key 缺 project_id 应报错（与其它按项目的工具一致）。
 	if res := mcpCall(t, global, "get_enterprise_profile", map[string]any{"keyword": "腾讯"}); !res.IsError || !strings.Contains(res.Content[0].Text, "project_id") {
-		t.Fatalf("全项目 key 做 keyword 检索缺 project_id 应报错: %+v", res)
+		t.Fatalf("全资产组 key 做 keyword 检索缺 project_id 应报错: %+v", res)
 	}
 	// 按 enterprise_id 取画像由 id 定位：全项目 key 不必传 project_id，直接走到数据层
 	// （无 DB 时是数据层未初始化）；显式传了非法 project_id 仍在参数层被拒。
@@ -395,7 +395,7 @@ func TestMCPEnterpriseProfileArgs(t *testing.T) {
 	bound := int64(7)
 	other := int64(8)
 	boundKey := &repo.APIKey{ID: 5, ProjectID: &bound, Scopes: []string{ScopeEnterpriseRead}}
-	if res := mcpCall(t, boundKey, "get_enterprise_profile", map[string]any{"enterprise_id": 3, "project_id": other}); !res.IsError || !strings.Contains(res.Content[0].Text, "只能访问项目") {
+	if res := mcpCall(t, boundKey, "get_enterprise_profile", map[string]any{"enterprise_id": 3, "project_id": other}); !res.IsError || !strings.Contains(res.Content[0].Text, "只能访问资产组") {
 		t.Fatalf("绑定 key 传别的 project_id 应被拒: %+v", res)
 	}
 }

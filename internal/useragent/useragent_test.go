@@ -80,10 +80,10 @@ func TestDeriveSeedStableAndProjectScoped(t *testing.T) {
 	a := DeriveSeed("secret", 1)
 	b := DeriveSeed("secret", 1)
 	if a != b || a == "" {
-		t.Fatalf("同项目 seed 必须稳定: %q %q", a, b)
+		t.Fatalf("同资产组 seed 必须稳定: %q %q", a, b)
 	}
 	if c := DeriveSeed("secret", 2); c == a {
-		t.Fatal("不同项目 seed 不应相同")
+		t.Fatal("不同资产组 seed 不应相同")
 	}
 	if d := DeriveSeed("", 1); d == "" {
 		t.Fatal("密钥缺失时也应有可复现的 seed")

@@ -415,7 +415,7 @@ func createOnboardFollowupTasks(ctx context.Context, projectID int64, keyword st
 		task := &models.Task{
 			ProjectID:   projectID,
 			Name:        spec.name,
-			Description: "一键侦察自动创建：多平台企业采集（" + keyword + "）完成后按项目种子生成",
+			Description: "一键侦察自动创建：多平台企业采集（" + keyword + "）完成后按资产组种子生成",
 			Type:        spec.typ,
 			Targets:     targets,
 			TargetType:  "domain",

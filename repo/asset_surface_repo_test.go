@@ -63,13 +63,13 @@ func TestAssetSurfaceRepoSummary(t *testing.T) {
 	mkProject := func(suffix string, groupID int64) int64 {
 		var id int64
 		exec(`INSERT INTO projects (code, name, workspace_id) VALUES ($1,$2,$3) RETURNING id`,
-			marker+"-"+suffix, "鸟瞰项目-"+suffix, ws)
+			marker+"-"+suffix, "鸟瞰资产组-"+suffix, ws)
 		if err := r.pool.QueryRow(ctx, `SELECT id FROM projects WHERE code = $1`, marker+"-"+suffix).Scan(&id); err != nil {
-			t.Fatalf("读项目 ID 失败: %v", err)
+			t.Fatalf("读资产组 ID 失败: %v", err)
 		}
 		if groupID > 0 {
 			if err := r.ProjectGroups().SetProjectGroup(ctx, ws, id, groupID); err != nil {
-				t.Fatalf("项目入集团失败: %v", err)
+				t.Fatalf("资产组入集团失败: %v", err)
 			}
 		}
 		return id
@@ -192,7 +192,7 @@ func TestAssetSurfaceRepoSummary(t *testing.T) {
 	// ---- group 档：P1 + P2 共 3 个站点（A/B/C），P3 的 D 不进来 ----
 	s = mustSummary(ExportScope{GroupID: group.ID, GroupTier: true}, 10, true)
 	if c := s.Counts; c.Sites != 3 || c.Reachable != 2 || c.Domains != 3 || c.IPs != 3 || c.Endpoints != 5 || c.Records != 2 {
-		t.Fatalf("group 档计数不符（应只含集团内两个项目）: %+v", c)
+		t.Fatalf("group 档计数不符（应只含集团内两个资产组）: %+v", c)
 	}
 	if len(s.TopFingerprints) != 2 || s.TopFingerprints[0].SiteCount != 3 || s.TopFingerprints[1].SiteCount != 1 {
 		t.Fatalf("group 档指纹 TOP 不符: %+v", s.TopFingerprints)
@@ -218,7 +218,7 @@ func TestAssetSurfaceRepoSummary(t *testing.T) {
 	s = mustSummary(ExportScope{All: true}, 1, true)
 	if s.Counts.Sites < 4 || s.Counts.Endpoints < 6 || s.TopFingerprints[0].RuleID != rule1 || s.TopFingerprints[0].SiteCount < 3 ||
 		s.VulnsBySeverity["low"] < 1 || s.VulnOpen < 4 || s.TopCSegments[0].IPCount < 3 {
-		t.Fatalf("all 档应覆盖集团外的项目: %+v", s)
+		t.Fatalf("all 档应覆盖集团外的资产组: %+v", s)
 	}
 	if len(s.TopFingerprints) != 1 || len(s.TopPorts) != 1 || len(s.TopServices) != 1 || len(s.TopWIHClasses) != 1 || len(s.TopCSegments) != 1 {
 		t.Fatalf("top_n=1 时各 TOP 列表应只剩一行: fp=%d ports=%d svc=%d wih=%d cip=%d",

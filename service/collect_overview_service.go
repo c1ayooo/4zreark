@@ -122,7 +122,7 @@ func buildCollectQuality(out *CollectOverview, jobs []enterprise.Job) []CollectQ
 	// 集团型项目换天眼查/小蓝本。
 	investTotal := out.EntityType["invest"]
 	if out.EntityTotal > 0 && investTotal == 0 && len(out.Jobs) > 0 {
-		add("warn", "未采到任何对外投资子公司：爱企查对外投资接口可能拒绝当前会话（实测返回 -23），集团型项目建议换天眼查/小蓝本重跑")
+		add("warn", "未采到任何对外投资子公司：爱企查对外投资接口可能拒绝当前会话（实测返回 -23），集团型企业建议换天眼查/小蓝本重跑")
 	}
 
 	if pending := out.Candidates["candidate"]; pending > 0 {

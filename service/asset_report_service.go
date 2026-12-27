@@ -238,7 +238,7 @@ func nameCounts(rows []repo.NameCount, total int64) []report.NameCount {
 
 func assetScopeRange(seeds []*repo.Seed) string {
 	if len(seeds) == 0 {
-		return "项目全量资产（未配置种子）"
+		return "资产组全量资产（未配置种子）"
 	}
 	kinds := map[string]int{}
 	for _, s := range seeds {
@@ -253,7 +253,7 @@ func assetScopeRange(seeds []*repo.Seed) string {
 		parts = append(parts, fmt.Sprintf("%s %d 条", labels[k], n))
 	}
 	sort.Strings(parts)
-	return "项目全量资产（" + strings.Join(parts, "，") + "）"
+	return "资产组全量资产（" + strings.Join(parts, "，") + "）"
 }
 
 func collectStateLabel(p *repo.Project) string {
@@ -293,7 +293,7 @@ func buildAssetNotes(p *repo.Project, s *repo.AssetReportSummary) []string {
 func assetLimitations(p *repo.Project) []string {
 	out := []string{"本报告数据来自平台资产台账，只覆盖已完成采集与归并的目标；未纳入的探测过程不在报告范围内。"}
 	if p.Paused {
-		out = append(out, "项目当前处于采集暂停状态，本报告反映的是暂停前的资产快照。")
+		out = append(out, "资产组当前处于采集暂停状态，本报告反映的是暂停前的资产快照。")
 	}
 	return out
 }

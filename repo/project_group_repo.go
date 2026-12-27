@@ -155,7 +155,7 @@ func (r *projectGroupRepo) Delete(ctx context.Context, workspaceID string, id in
 	var n int64
 	if err := tx.QueryRow(ctx,
 		`SELECT count(*) FROM projects WHERE group_id = $1`, id).Scan(&n); err != nil {
-		return fmt.Errorf("统计集团旗下项目: %w", err)
+		return fmt.Errorf("统计集团旗下资产组: %w", err)
 	}
 	if n > 0 {
 		return ErrGroupNotEmpty
@@ -219,7 +219,7 @@ JOIN project_groups g ON g.id = p.group_id
 WHERE p.group_id = $1 AND g.workspace_id = $2 AND p.workspace_id = g.workspace_id`,
 		id, workspaceID).Scan(&n)
 	if err != nil {
-		return 0, fmt.Errorf("统计集团旗下项目: %w", err)
+		return 0, fmt.Errorf("统计集团旗下资产组: %w", err)
 	}
 	return n, nil
 }
@@ -241,7 +241,7 @@ WHERE p.id = $1 AND p.workspace_id = $2
 			projectID, workspaceID, groupID)
 	}
 	if err != nil {
-		return fmt.Errorf("改派项目集团: %w", err)
+		return fmt.Errorf("改派资产组集团: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
@@ -264,7 +264,7 @@ func (r *projectGroupRepo) ListProjectsByGroup(ctx context.Context, workspaceID 
 	if err := r.r.pool.QueryRow(ctx,
 		`SELECT count(*) FROM projects WHERE group_id = $1 AND workspace_id = $2`,
 		groupID, workspaceID).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("统计集团旗下项目: %w", err)
+		return nil, 0, fmt.Errorf("统计集团旗下资产组: %w", err)
 	}
 	rows, err := r.r.pool.Query(ctx, `
 SELECT p.id, p.code, p.name, p.group_id
@@ -273,7 +273,7 @@ SELECT p.id, p.code, p.name, p.group_id
  ORDER BY p.id
  LIMIT $3 OFFSET $4`, groupID, workspaceID, pageSize, (page-1)*pageSize)
 	if err != nil {
-		return nil, 0, fmt.Errorf("查询集团旗下项目: %w", err)
+		return nil, 0, fmt.Errorf("查询集团旗下资产组: %w", err)
 	}
 	defer rows.Close()
 

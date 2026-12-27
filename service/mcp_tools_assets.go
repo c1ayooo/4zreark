@@ -15,8 +15,8 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "list_projects",
-				Title:       "列出可访问项目",
-				Description: "列出当前 API key 可访问的项目。绑定项目的 key 只会返回该项目；未绑定的 key 返回全部项目。",
+				Title:       "列出可访问资产组",
+				Description: "列出当前 API key 可访问的资产组。绑定资产组的 key 只会返回该资产组；未绑定的 key 返回全部资产组。",
 				InputSchema: inputSchema(map[string]any{}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -28,10 +28,10 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "get_project",
-				Title:       "项目详情",
-				Description: "读取项目资料与资产计数（资产数、原始记录数、失联数、种子数等）。绑定项目的 key 可省略 project_id。",
+				Title:       "资产组详情",
+				Description: "读取资产组资料与资产计数（资产数、原始记录数、失联数、种子数等）。绑定资产组的 key 可省略 project_id。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
 				}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -43,8 +43,8 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "list_assets",
-				Title:       "查询项目资产",
-				Description: "按项目分页查询归并后的资产。kind 选择粒度（" + strings.Join(assetSearchKindEnum, "/") + "），catalog 选择是否只看已确认资产，view 切换线索/接口/爬虫/失联视图，q 支持平台 DSL 查询（记录级字段 url/method/content_type/source/is_interface 在站点粒度按「带此类记录」过滤）。" + assetSearchKindNote + " P5 起与 search_assets 为同一实现，两者可互换。",
+				Title:       "查询资产组资产",
+				Description: "按资产组分页查询归并后的资产。kind 选择粒度（" + strings.Join(assetSearchKindEnum, "/") + "），catalog 选择是否只看已确认资产，view 切换线索/接口/爬虫/失联视图，q 支持平台 DSL 查询（记录级字段 url/method/content_type/source/is_interface 在站点粒度按「带此类记录」过滤）。" + assetSearchKindNote + " P5 起与 search_assets 为同一实现，两者可互换。",
 				InputSchema: assetSearchInputSchema(),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -88,9 +88,9 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "list_events",
 				Title:       "变更时间线",
-				Description: "读取资产变更事件（首次发现、属性变化、验证结果等）。绑定项目的 key 只能看到该项目的事件。",
+				Description: "读取资产变更事件（首次发现、属性变化、验证结果等）。绑定资产组的 key 只能看到该资产组的事件。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略；全项目 key 省略表示全部"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略；全资产组 key 省略表示全部"},
 					"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
 				}),
 				Annotations: readOnlyAnnotations(),
@@ -104,9 +104,9 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "import_assets",
 				Title:       "导入资产",
-				Description: "把一批原始记录写入项目并归并到站点。写操作，会新增/更新资产与事件。records 每条至少包含 host，可选 port、protocol、value、status_code、title、ip、evidence。",
+				Description: "把一批原始记录写入资产组并归并到站点。写操作，会新增/更新资产与事件。records 每条至少包含 host，可选 port、protocol、value、status_code、title、ip、evidence。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
 					"source":     map[string]any{"type": "string", "description": "来源标识，默认 api", "default": "api"},
 					"records": map[string]any{
 						"type": "array", "minItems": 1, "maxItems": 5000,
@@ -186,7 +186,7 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "archive_lost",
 				Title:       "归档失联资产",
-				Description: "复核失联站点并归档仍不可达的资产。会发起真实探测；仅「全部项目」的 key 可用。建议先 dry_run=true 预演。",
+				Description: "复核失联站点并归档仍不可达的资产。会发起真实探测；仅「全部资产组」的 key 可用。建议先 dry_run=true 预演。",
 				InputSchema: inputSchema(map[string]any{
 					"days":    map[string]any{"type": "integer", "minimum": 1, "default": 30},
 					"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 5000, "default": 100},
@@ -224,13 +224,13 @@ func (s *MCPService) listProjects(ctx context.Context, key *repo.APIKey) *mcpToo
 	if key.ProjectID != nil {
 		p, err := s.assets.GetProject(ctx, *key.ProjectID)
 		if err != nil {
-			return toolError("读取项目失败: " + err.Error())
+			return toolError("读取资产组失败: " + err.Error())
 		}
 		return toolOK(map[string]any{"items": []*repo.Project{p}, "total": 1})
 	}
 	items, err := s.assets.ListProjects(ctx)
 	if err != nil {
-		return toolError("读取项目列表失败: " + err.Error())
+		return toolError("读取资产组列表失败: " + err.Error())
 	}
 	return toolOK(map[string]any{"items": items, "total": len(items)})
 }
@@ -248,10 +248,10 @@ func (s *MCPService) getProject(ctx context.Context, key *repo.APIKey, raw json.
 	}
 	p, err := s.assets.GetProject(ctx, projectID)
 	if errors.Is(err, repo.ErrNotFound) {
-		return toolError("项目不存在或不在该 API key 的授权范围内")
+		return toolError("资产组不存在或不在该 API key 的授权范围内")
 	}
 	if err != nil {
-		return toolError("读取项目失败: " + err.Error())
+		return toolError("读取资产组失败: " + err.Error())
 	}
 	return toolOK(p)
 }
@@ -308,7 +308,7 @@ type assetSearchArgs struct {
 // assetSearchInputSchema 是 list_assets 与 search_assets 共用的入参 schema（同一实现，同一份参数）。
 func assetSearchInputSchema() map[string]any {
 	return inputSchema(map[string]any{
-		"project_id":    map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
+		"project_id":    map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
 		"q":             map[string]any{"type": "string", "description": "查询串：site/domain/ip/record 为平台 DSL（如 host=\"example.com\"、status_code=\"200\"、app=\"nginx\"、source=\"katana\"、is_interface=\"true\"、method=\"POST\"）；维度 kind 为模糊关键字"},
 		"kind":          map[string]any{"type": "string", "enum": assetSearchKindEnum, "default": "site", "description": "资产粒度；record=原始记录（不归并）；service/cert/fileleak/cip/statfinger/wih 为资产维度页签的同款数据"},
 		"catalog":       map[string]any{"type": "string", "enum": []string{"all", "verified", "candidates"}, "default": "all", "description": "是否只看已确认资产（仅 site/domain/ip/record）"},
@@ -336,7 +336,7 @@ func assetSearchInputSchema() map[string]any {
 func (s *MCPService) listDimensionAssets(ctx context.Context, projectID int64, kind string, args assetSearchArgs) *mcpToolResult {
 	label := assetDimensionKinds[kind]
 	if projectID <= 0 {
-		return toolError("kind=" + kind + " 按资产组查看，需要 project_id（维度口径不跨项目）")
+		return toolError("kind=" + kind + " 按资产组查看，需要 project_id（维度口径不跨资产组）")
 	}
 	r := repo.Default()
 	if r == nil {

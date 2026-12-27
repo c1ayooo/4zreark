@@ -31,7 +31,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_overview",
 				Title:       "审计总览",
-				Description: "代码审计（CommitSentinel）总览计数：纳管仓库、今日新提交、安全修复命中、待判定提交与队列积压。仅「全部项目」的 key 可用。",
+				Description: "代码审计（CommitSentinel）总览计数：纳管仓库、今日新提交、安全修复命中、待判定提交与队列积压。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(nil),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -44,7 +44,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_list_repos",
 				Title:       "列出审计仓库",
-				Description: "列出纳管的监控仓库（full_name、分支、采集间隔、最近采集时间与错误）。仅「全部项目」的 key 可用。",
+				Description: "列出纳管的监控仓库（full_name、分支、采集间隔、最近采集时间与错误）。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"keyword": map[string]any{"type": "string", "description": "按 owner/repo 关键字过滤"},
 				}),
@@ -60,7 +60,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_list_commits",
 				Title: "列出提交",
 				Description: "分页列出提交（不含 diff），可按仓库、SHA 前缀、状态（pending/judged/skipped/failed）、是否安全修复、时间过滤；" +
-					"行内附带最新判定摘要。审计通常从 status=pending 开始。仅「全部项目」的 key 可用。",
+					"行内附带最新判定摘要。审计通常从 status=pending 开始。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"repo_id":      map[string]any{"type": "string"},
 					"sha_prefix":   map[string]any{"type": "string"},
@@ -83,7 +83,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_get_commit",
 				Title: "提交详情（审计输入）",
 				Description: "读取一条提交的完整审计输入：元数据 + 完整 unified diff + 全部判定（内部模型与外部 agent 并列）+ 关联发现。" +
-					"evidence 字段应引用 diff 中的 hunk 头（@@ -a,b +c,d @@），submit_judgment 会做匹配校验。仅「全部项目」的 key 可用。",
+					"evidence 字段应引用 diff 中的 hunk 头（@@ -a,b +c,d @@），submit_judgment 会做匹配校验。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"commit_id":    map[string]any{"type": "integer", "minimum": 1, "description": "提交 ID（commit.id）"},
 					"include_diff": map[string]any{"type": "boolean", "default": true, "description": "false 时省略 diff 只取元数据与结论"},
@@ -99,7 +99,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_list_findings",
 				Title:       "列出发现",
-				Description: "分页列出全部安全发现（跨仓库），可按状态（open/confirmed/ignored/resolved）、严重度、仓库过滤。仅「全部项目」的 key 可用。",
+				Description: "分页列出全部安全发现（跨仓库），可按状态（open/confirmed/ignored/resolved）、严重度、仓库过滤。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"status":    map[string]any{"type": "string", "enum": []string{"open", "confirmed", "ignored", "resolved"}},
 					"severity":  map[string]any{"type": "string", "enum": []string{"info", "low", "medium", "high", "critical"}},
@@ -118,7 +118,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_get_finding",
 				Title:       "发现详情",
-				Description: "读取一条发现及其全部产物（PoC、nuclei 模板、repro-plan、复现日志；含内容）与机器复现标记。仅「全部项目」的 key 可用。",
+				Description: "读取一条发现及其全部产物（PoC、nuclei 模板、repro-plan、复现日志；含内容）与机器复现标记。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id": map[string]any{"type": "integer", "minimum": 1},
 				}, "finding_id"),
@@ -133,7 +133,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_list_runs",
 				Title:       "列出批次",
-				Description: "列出采集/判定/复现批次（run）及状态与进度；配合 sentinel_get_run_events 回放过程。仅「全部项目」的 key 可用。",
+				Description: "列出采集/判定/复现批次（run）及状态与进度；配合 sentinel_get_run_events 回放过程。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"run_type": map[string]any{"type": "string", "enum": []string{"collect", "judge", "repro"}},
 					"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
@@ -149,7 +149,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_get_run_events",
 				Title:       "批次事件",
-				Description: "按 seq 增量读取批次事件流（repro_start / repro_verdict / judge_done / agent_submit 等），可反复调用跟进进度。仅「全部项目」的 key 可用。",
+				Description: "按 seq 增量读取批次事件流（repro_start / repro_verdict / judge_done / agent_submit 等），可反复调用跟进进度。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"run_id":    map[string]any{"type": "integer", "minimum": 1},
 					"after_seq": map[string]any{"type": "integer", "minimum": 0, "default": 0},
@@ -167,7 +167,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_wait_judge",
 				Title: "等待判定",
 				Description: "服务端轮询一条提交的判定进度，直到提交进入终态（judged/skipped/failed）或本次调用超时。" +
-					"超时返回 finished=false，请再次调用。判定来源可能是平台模型或其它外部 agent，结果以判定列表为准。仅「全部项目」的 key 可用。",
+					"超时返回 finished=false，请再次调用。判定来源可能是平台模型或其它外部 agent，结果以判定列表为准。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"commit_id":             map[string]any{"type": "integer", "minimum": 1},
 					"timeout_seconds":       map[string]any{"type": "integer", "minimum": 1, "maximum": 90, "default": 30},
@@ -185,7 +185,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_wait_repro",
 				Title: "等待复现",
 				Description: "服务端轮询一条发现的沙箱复现进度：finding 进入机器 verified、或产出 repro_log（verdict 已出）即返回。" +
-					"材料缺失时复现会被跳过且不写 repro_log，超时后可用 sentinel_list_runs(run_type=repro) + sentinel_get_run_events 查看跳过原因。仅「全部项目」的 key 可用。",
+					"材料缺失时复现会被跳过且不写 repro_log，超时后可用 sentinel_list_runs(run_type=repro) + sentinel_get_run_events 查看跳过原因。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id":            map[string]any{"type": "integer", "minimum": 1},
 					"timeout_seconds":       map[string]any{"type": "integer", "minimum": 1, "maximum": 90, "default": 60},
@@ -202,7 +202,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_list_skills",
 				Title:       "审计技能目录",
-				Description: "列出内置/自定义审计方法论清单（反序列化、越权、供应链等），每项带 signals（词信号，命中代码文本）与 path_signals（路径信号，命中文件路径）。没有默认技能：按代码内容命中信号才适用（每条 10 分、≥20 分入选；词信号与同名的扩展名路径信号是同一个事实，只算一条），或直接点名。按 sentinel_get_skill 取完整 prompt。仅「全部项目」的 key 可用。",
+				Description: "列出内置/自定义审计方法论清单（反序列化、越权、供应链等），每项带 signals（词信号，命中代码文本）与 path_signals（路径信号，命中文件路径）。没有默认技能：按代码内容命中信号才适用（每条 10 分、≥20 分入选；词信号与同名的扩展名路径信号是同一个事实，只算一条），或直接点名。按 sentinel_get_skill 取完整 prompt。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(nil),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -215,7 +215,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_get_skill",
 				Title:       "审计技能详情",
-				Description: "读取一份审计方法论的完整 prompt（检查清单），外部 agent 可按它执行同口径审计。仅「全部项目」的 key 可用。",
+				Description: "读取一份审计方法论的完整 prompt（检查清单），外部 agent 可按它执行同口径审计。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"skill_id": map[string]any{"type": "string", "description": "如 java-deser-audit"},
 				}, "skill_id"),
@@ -230,7 +230,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_create_repo",
 				Title:       "纳管仓库",
-				Description: "新增一个监控仓库（clone_url 需 https 且 host 在白名单内），创建后自动排一次采集。写操作。仅「全部项目」的 key 可用。",
+				Description: "新增一个监控仓库（clone_url 需 https 且 host 在白名单内），创建后自动排一次采集。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"clone_url":        map[string]any{"type": "string", "description": "https://github.com/owner/repo.git"},
 					"full_name":        map[string]any{"type": "string", "description": "owner/repo；留空则从 clone_url 推导"},
@@ -248,7 +248,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_delete_repo",
 				Title:       "移除仓库",
-				Description: "移除一个监控仓库（提交/判定/发现随级联删除）。破坏性操作。仅「全部项目」的 key 可用。",
+				Description: "移除一个监控仓库（提交/判定/发现随级联删除）。破坏性操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"repo_id": map[string]any{"type": "string"},
 				}, "repo_id"),
@@ -263,7 +263,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_collect_repo",
 				Title:       "立即采集",
-				Description: "对一个纳管仓库立即排队增量采集（clone/fetch + 新提交入库，状态 pending）。写操作。仅「全部项目」的 key 可用。",
+				Description: "对一个纳管仓库立即排队增量采集（clone/fetch + 新提交入库，状态 pending）。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"repo_id": map[string]any{"type": "string"},
 				}, "repo_id"),
@@ -280,7 +280,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Title: "提交外部判定",
 				Description: "外部 agent 回写审计结论。服务端做同款校验：vuln_class/severity 枚举、evidence 与真实 hunk 头匹配" +
 					"（不匹配则置信度减半并在结果中标注）。判定以 agent:<密钥名> 归因，与平台内部判定并存互不覆盖；" +
-					"is_security_fix=true 时自动创建 open 状态的发现并通知。同一密钥对同一提交只允许一条（重复提交返回已有记录）。写操作。仅「全部项目」的 key 可用。",
+					"is_security_fix=true 时自动创建 open 状态的发现并通知。同一密钥对同一提交只允许一条（重复提交返回已有记录）。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"commit_id":         map[string]any{"type": "integer", "minimum": 1},
 					"is_security_fix":   map[string]any{"type": "boolean"},
@@ -308,7 +308,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Title: "挂产物",
 				Description: "为发现挂一份 draft 产物。kind=poc（PoC 脚本，标题可带 path=<容器内文件名>）；" +
 					"kind=report 且 title=repro-plan 时 content 是 {vuln_image,fix_image,poc_path,poc_cmd} JSON（沙箱差分复现的构建计划）。" +
-					"draft 需人工 verified 后才会进入复现与发布。写操作。仅「全部项目」的 key 可用。",
+					"draft 需人工 verified 后才会进入复现与发布。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id": map[string]any{"type": "integer", "minimum": 1},
 					"kind":       map[string]any{"type": "string", "enum": []string{"poc", "nuclei", "report", "patch"}},
@@ -327,7 +327,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_request_repro",
 				Title: "请求沙箱复现",
 				Description: "把发现排入 pocsmith 差分复现队列（确定性执行，零 LLM：fix 镜像×1 + vuln 镜像×3 + 四条否决）。" +
-					"前置材料：已人工 verified 的 poc 产物 + repro-plan。入队后用 sentinel_wait_repro 等结论。写操作。仅「全部项目」的 key 可用。",
+					"前置材料：已人工 verified 的 poc 产物 + repro-plan。入队后用 sentinel_wait_repro 等结论。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id": map[string]any{"type": "integer", "minimum": 1},
 				}, "finding_id"),
@@ -346,7 +346,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 					"隔离内网靶场（--internal 无外网出口）→ 在靶场上执行 python-poc 或 nuclei 模板 → 按 VULNERABLE/NOT " +
 					"VULNERABLE 判定可行性。默认 auto_enqueue=true，产物生成完会自动入队且一次只验证一个；" +
 					"也可用本工具手动触发。force=true 忽略已有 poc-verify 产物重跑。" +
-					"入队后用 sentinel_wait_poc_verify 等结论。写操作。仅「全部项目」的 key 可用。",
+					"入队后用 sentinel_wait_poc_verify 等结论。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id": map[string]any{"type": "integer", "minimum": 1},
 					"force":      map[string]any{"type": "boolean", "description": "忽略已有 poc-verify 产物强制重跑（默认 false）"},
@@ -363,7 +363,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_wait_poc_verify",
 				Title: "等待 POC 靶场验证结论",
 				Description: "轮询发现下 title=poc-verify 的验证产物并返回结构化结论" +
-					"（verdict=vulnerable/not_vulnerable/error、镜像与环境、执行日志位置）。只读操作。仅「全部项目」的 key 可用。",
+					"（verdict=vulnerable/not_vulnerable/error、镜像与环境、执行日志位置）。只读操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id":       map[string]any{"type": "integer", "minimum": 1},
 					"timeout_seconds":  map[string]any{"type": "integer", "description": "最长等待秒数（默认 240）"},
@@ -380,7 +380,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:  "sentinel_judge_commit",
 				Title: "调用平台模型判定",
-				Description: "把提交排入平台内部 LLM 判定队列（消耗平台模型额度，需要 llm:invoke 权限）。入队后用 sentinel_wait_judge 等结果。写操作。仅「全部项目」的 key 可用。" +
+				Description: "把提交排入平台内部 LLM 判定队列（消耗平台模型额度，需要 llm:invoke 权限）。入队后用 sentinel_wait_judge 等结果。写操作。仅「全部资产组」的 key 可用。" +
 					"审计技能按需注入、没有默认技能：不传 skill_ids 则按变更文件的信号自动匹配，没有匹配就不使用技能（通用判定）；" +
 					"传了以显式指定为准——不再自动匹配，点名的技能无条件注入（最多 3 个，须为 sentinel_list_skills 里的可用 id，否则报错不入队）。" +
 					"本模型已判定过的提交不再入队（永不重判）：直接返回既有判定（enqueued=false、already_judged=true），skill_ids 不生效；同一提交已有判定作业在排队 / 执行时同样不入队（already_queued=true）。两种情况实际使用的技能都以判定记录的 skills_used 为准。",
@@ -404,7 +404,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_generate_nuclei",
 				Title:       "生成 nuclei 模板",
-				Description: "用平台模型把安全修复 diff 转化为 nuclei POC 模板草稿（消耗平台模型额度，需要 llm:invoke 权限）；草稿仍需人工 verified。写操作。仅「全部项目」的 key 可用。",
+				Description: "用平台模型把安全修复 diff 转化为 nuclei POC 模板草稿（消耗平台模型额度，需要 llm:invoke 权限）；草稿仍需人工 verified。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id": map[string]any{"type": "integer", "minimum": 1},
 				}, "finding_id"),
@@ -421,7 +421,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Title: "上传代码包分析",
 				Description: "上传 zip/tar.gz 代码压缩包（base64，≤3MB）导入为本地静态仓库：解包 → 建 mirror → 采集落库提交 → 自动入队判定。" +
 					"包含 .git 的包按提交历史逐提交判定；纯源码包会合成单条初始提交。导入后用 sentinel_list_commits(repo_id) 查看新提交，" +
-					"按工作流分析（或 sentinel_wait_judge 等平台判定）。写操作。仅「全部项目」的 key 可用。",
+					"按工作流分析（或 sentinel_wait_judge 等平台判定）。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"name":           map[string]any{"type": "string", "description": "仓库名（展示用，可含中文）"},
 					"filename":       map[string]any{"type": "string", "description": "压缩包文件名，需以 .zip/.tar.gz/.tgz 结尾"},

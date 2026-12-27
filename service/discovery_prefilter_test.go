@@ -87,6 +87,6 @@ func TestAssetNotifyCooldownKey(t *testing.T) {
 		t.Fatalf("资产级 key = %q", got)
 	}
 	if got := assetNotifyCooldownKey(5, "collection:5:discovery_candidates", ""); got != "collection:5:discovery_candidates" {
-		t.Fatalf("项目级 key 应原样透传 = %q", got)
+		t.Fatalf("资产组级 key 应原样透传 = %q", got)
 	}
 }

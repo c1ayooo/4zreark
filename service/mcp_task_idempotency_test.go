@@ -250,7 +250,7 @@ func TestMCPCreateTaskDifferentTargetsMiss(t *testing.T) {
 		{"目标不同", newCreateTaskReq("port_scan", "b.com")},
 		{"多一个目标（另一个集合）", newCreateTaskReq("port_scan", "a.com", "b.com")},
 		{"类型不同", newCreateTaskReq("vuln_scan", "a.com")},
-		{"项目不同", otherProject},
+		{"资产组不同", otherProject},
 	}
 	seen := map[string]bool{}
 	for _, c := range cases {
@@ -335,7 +335,7 @@ func TestMCPCreateTaskForceStillValidates(t *testing.T) {
 	cross.projectID, cross.force = 2, true
 	key := &repo.APIKey{ID: 2, Scopes: []string{ScopeTasksWrite}, ProjectID: &bound}
 	if res := s.createTask(context.Background(), key, cross.raw()); !res.IsError {
-		t.Fatalf("绑定项目的 key 跨项目建任务应被拒，实际 %+v", res)
+		t.Fatalf("绑定资产组的 key 跨资产组建任务应被拒，实际 %+v", res)
 	}
 	if n := store.Creates(); n != 1 {
 		t.Fatalf("被拒的请求不得创建任务，CreateTask 应为 1 次，实际 %d", n)
@@ -742,7 +742,7 @@ func TestTaskCreateIdemKey(t *testing.T) {
 		name string
 		got  string
 	}{
-		{"项目不同", taskCreateIdemKey(2, "port_scan", []string{"a.com", "b.com"})},
+		{"资产组不同", taskCreateIdemKey(2, "port_scan", []string{"a.com", "b.com"})},
 		{"类型不同", taskCreateIdemKey(1, "vuln_scan", []string{"a.com", "b.com"})},
 		{"少一个目标", taskCreateIdemKey(1, "port_scan", []string{"a.com"})},
 		{"多一个目标", taskCreateIdemKey(1, "port_scan", []string{"a.com", "b.com", "c.com"})},

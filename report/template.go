@@ -109,13 +109,13 @@ const reportTemplate = `<!DOCTYPE html>
   <h1>{{.ProjectName}} {{.Profile.CoverSubject}}</h1>
   <div class="meta"><table>
     <tr><td>报告名称</td><td>{{.Title}}</td></tr>
-    <tr><td>项目</td><td>{{.ProjectName}}</td></tr>
+    <tr><td>资产组</td><td>{{.ProjectName}}</td></tr>
     {{if .Delivery.ClientName}}<tr><td>客户名称</td><td>{{.Delivery.ClientName}}</td></tr>{{end}}
     {{if .Delivery.ReportNo}}<tr><td>报告编号</td><td>{{.Delivery.ReportNo}}</td></tr>{{end}}
     {{if .Delivery.Classification}}<tr><td>密级</td><td>{{.Delivery.Classification}}</td></tr>{{end}}
     {{if .Delivery.Tester}}<tr><td>测试人员</td><td>{{.Delivery.Tester}}</td></tr>{{end}}
     {{if .Delivery.Contact}}<tr><td>联系方式</td><td>{{.Delivery.Contact}}</td></tr>{{end}}
-    {{if .Description}}<tr><td>项目描述</td><td>{{.Description}}</td></tr>{{end}}
+    {{if .Description}}<tr><td>资产组描述</td><td>{{.Description}}</td></tr>{{end}}
     <tr><td>交付模板</td><td>{{.Profile.Name}}</td></tr>
     <tr><td>测试范围</td><td>{{.Range}}</td></tr>
     <tr><td>风险等级</td><td><span class="badge {{.Stats.TopSeverity|severityClass}}">{{.Stats.TopSeverity}}</span></td></tr>
@@ -142,7 +142,7 @@ const reportTemplate = `<!DOCTYPE html>
 
 <h2>{{.SectionNo.Scope}}测试范围与评级标准</h2>
 <table class="stats">
-  <tr><th>项目</th><th>说明</th></tr>
+  <tr><th>资产组</th><th>说明</th></tr>
   <tr><td>测试范围</td><td>{{.Range}}</td></tr>
   <tr><td>测试会话</td><td>{{.Stats.Conversations}} 个</td></tr>
   <tr><td>执行工具调用</td><td>{{.Stats.ToolCalls}} 次（原始输出存于平台证据库，可按证据 ID 复核）</td></tr>
@@ -325,7 +325,7 @@ const reportTemplate = `<!DOCTYPE html>
   </div>
 {{end}}
 </div>
-{{else}}<p class="placeholder">（无未关联漏洞的项目级证据。）</p>{{end}}{{end}}
+{{else}}<p class="placeholder">（无未关联漏洞的资产组级证据。）</p>{{end}}{{end}}
 
 <div class="footer-note">本报告由 4zreark 自动生成 · 交付模板：{{.Profile.Name}}{{if .Delivery.Classification}} · 密级：{{.Delivery.Classification}}{{end}}{{if .Delivery.ReportNo}} · 报告编号：{{.Delivery.ReportNo}}{{end}} · 证据数据包存于平台证据库，可按证据 ID 复核</div>
 </div></body></html>`

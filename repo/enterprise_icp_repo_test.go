@@ -47,7 +47,7 @@ func TestListEnterpriseICPFilings(t *testing.T) {
 	for i, id := range []*int64{&p1, &p2} {
 		code := fmt.Sprintf("%s-p%d", marker, i+1)
 		if err := r.pool.QueryRow(ctx, `INSERT INTO projects (code, name) VALUES ($1,$1) RETURNING id`, code).Scan(id); err != nil {
-			t.Fatalf("建项目失败: %v", err)
+			t.Fatalf("建资产组失败: %v", err)
 		}
 	}
 
@@ -94,12 +94,12 @@ func TestListEnterpriseICPFilings(t *testing.T) {
 	for _, it := range items {
 		got = append(got, it.Domain)
 		if it.ProjectID != p1 {
-			t.Fatalf("混入其它项目的备案: %+v", it)
+			t.Fatalf("混入其它资产组的备案: %+v", it)
 		}
 	}
 	// 返回的是库里原样保存的域名（匹配时才小写），顺序按域名排序。
 	if want := "a.example.test,c.example.test,D-Entity.test,f.example.test"; strings.Join(got, ",") != want {
-		t.Fatalf("关联备案不符（应按域名排序且不含空主办单位的 e 与项目外的 z）: %v", got)
+		t.Fatalf("关联备案不符（应按域名排序且不含空主办单位的 e 与资产组外的 z）: %v", got)
 	}
 
 	// 分页：同一条件第 1 页 3 条、第 2 页 1 条，total 恒为 4。
@@ -139,7 +139,7 @@ func TestListEnterpriseICPFilings(t *testing.T) {
 
 	// 项目隔离：另一个项目只看到自己的那条。
 	if items, n, err := r.ListEnterpriseICPFilings(ctx, EnterpriseICPFilter{ProjectID: p2, UnitName: unit}, 1, 50); err != nil || n != 1 || len(items) != 1 || items[0].Domain != "z.other.test" {
-		t.Fatalf("项目隔离不符: %+v n=%d err=%v", items, n, err)
+		t.Fatalf("资产组隔离不符: %+v n=%d err=%v", items, n, err)
 	}
 
 	// 批量计数与单条查询同一口径：一页企业的关联备案数一次查回，顺序与入参一致。
@@ -166,7 +166,7 @@ func TestListEnterpriseICPFilings(t *testing.T) {
 	}
 	// 项目隔离同样成立；filters 里的 ProjectID 不参与，统一按参数的 project_id。
 	if counts, err = r.CountEnterpriseICPFilings(ctx, p2, []EnterpriseICPFilter{{ProjectID: p1, UnitName: unit}}); err != nil || !reflect.DeepEqual(counts, []int64{1}) {
-		t.Fatalf("批量计数的项目隔离不符: %v err=%v", counts, err)
+		t.Fatalf("批量计数的资产组隔离不符: %v err=%v", counts, err)
 	}
 	// 空入参不查库、返回空切片；缺 project_id 与未初始化仓储报错。
 	if counts, err = r.CountEnterpriseICPFilings(ctx, p1, nil); err != nil || counts == nil || len(counts) != 0 {

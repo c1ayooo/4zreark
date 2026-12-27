@@ -27,7 +27,7 @@ var (
 	// ErrGroupDuplicate 同工作区同名集团已存在，api 层映射业务码 1005。
 	ErrGroupDuplicate = errors.New("同名集团已存在")
 	// ErrGroupNotEmpty 集团下仍有项目、拒绝删除，api 层映射 400。
-	ErrGroupNotEmpty = errors.New("集团下仍有项目")
+	ErrGroupNotEmpty = errors.New("集团下仍有资产组")
 )
 
 // nilWorkspaceID 零 oid：遗留单租户数据的默认工作区。
@@ -193,7 +193,7 @@ func (s *ProjectGroupService) Delete(ctx context.Context, workspaceID string, id
 	// 两道检查之间新挂进来的项目由 FK 拒绝（23503 → ErrGroupNotEmpty）。
 	n, err := r.CountProjects(ctx, ws, id)
 	if err != nil {
-		return fmt.Errorf("查询集团旗下项目失败: %w", err)
+		return fmt.Errorf("查询集团旗下资产组失败: %w", err)
 	}
 	if n > 0 {
 		return fmt.Errorf("%w（共 %d 个），请先解绑或改派后再删除", ErrGroupNotEmpty, n)
@@ -222,7 +222,7 @@ func (s *ProjectGroupService) Assign(ctx context.Context, workspaceID string, gr
 		return 0, nil, fmt.Errorf("%w：project_ids 不能为空", ErrGroupInput)
 	}
 	if len(projectIDs) > assignBatchLimit {
-		return 0, nil, fmt.Errorf("%w：单次最多改派 %d 个项目（收到 %d 个）", ErrGroupInput, assignBatchLimit, len(projectIDs))
+		return 0, nil, fmt.Errorf("%w：单次最多改派 %d 个资产组（收到 %d 个）", ErrGroupInput, assignBatchLimit, len(projectIDs))
 	}
 	r, err := s.groupRepo()
 	if err != nil {

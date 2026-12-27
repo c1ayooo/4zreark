@@ -44,13 +44,13 @@ func TestDiscoverInstalledOnlyProjectDirs(t *testing.T) {
 		ManagedDir: managed, VendoredDirs: []string{vendored},
 	})
 	if len(res.Items) != 3 {
-		t.Fatalf("应发现 3 个项目内工具，实际 %d: %+v", len(res.Items), res.Items)
+		t.Fatalf("应发现 3 个平台内置工具，实际 %d: %+v", len(res.Items), res.Items)
 	}
 	byName := map[string]InstalledTool{}
 	for _, it := range res.Items {
 		byName[it.Name] = it
 		if !it.InProject || !it.Executable || it.SizeBytes == 0 {
-			t.Errorf("%s 应为项目内可执行文件: %+v", it.Name, it)
+			t.Errorf("%s 应为平台内置目录里的可执行文件: %+v", it.Name, it)
 		}
 	}
 	if byName["gogo"].Source != SourceManaged {
@@ -78,7 +78,7 @@ func TestDiscoverInstalledOnlyProjectDirs(t *testing.T) {
 	}
 	externalOnly := false
 	if got := FilterInstalled(res.Items, InstalledFilter{InProject: &externalOnly}); len(got) != 0 {
-		t.Fatalf("项目内条目不应命中外部过滤: %+v", got)
+		t.Fatalf("内置目录条目不应命中外部过滤: %+v", got)
 	}
 }
 
@@ -93,7 +93,7 @@ func TestProjectToolPathIgnoresSystemPATH(t *testing.T) {
 
 	m := New(root, nil)
 	if got := m.ProjectToolPath("katana"); got != "" {
-		t.Fatalf("系统 PATH 不应算平台项目内安装: %s", got)
+		t.Fatalf("系统 PATH 不应算平台内置安装: %s", got)
 	}
 	resolved := m.ResolveToolPath("katana")
 	if resolved == "" {
@@ -106,7 +106,7 @@ func TestProjectToolPathIgnoresSystemPATH(t *testing.T) {
 	projectBin := m.BinaryPath("katana")
 	writeDiscoverToolFile(t, projectBin, "project", 0o755)
 	if got := m.ProjectToolPath("katana"); got == "" {
-		t.Fatal("装进托管目录后应被检测为项目内安装")
+		t.Fatal("装进托管目录后应被检测为平台内置安装")
 	}
 	if got := m.ToolSource("katana", projectBin); got != SourceManaged {
 		t.Fatalf("托管目录来源应为 managed: %s", got)

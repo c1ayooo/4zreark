@@ -70,11 +70,11 @@ func TestFingerprintScoresIntegration(t *testing.T) {
 	// 项目过滤。
 	byProject, err := a.ListFpScores(ctx, repo.FpScoreQuery{ProjectID: 1, PageSize: 5})
 	if err != nil {
-		t.Fatalf("按项目筛选失败: %v", err)
+		t.Fatalf("按资产组筛选失败: %v", err)
 	}
 	for _, s := range byProject.Items {
 		if s.ProjectID != 1 {
-			t.Fatalf("project_id=1 返回了项目 %d 的资产", s.ProjectID)
+			t.Fatalf("project_id=1 返回了资产组 %d 的资产", s.ProjectID)
 		}
 	}
 }

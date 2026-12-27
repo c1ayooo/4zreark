@@ -63,8 +63,8 @@ func TestStreamPipelineContract(t *testing.T) {
 	// raw_records.project_id 有外键：先建一个真实 project。
 	if err := pool.QueryRow(ctx, `
 		insert into projects (code, name) values ($1, $2) returning id`,
-		"contract-"+tag, "契约测试项目").Scan(&projectID); err != nil {
-		t.Fatalf("建项目失败: %v", err)
+		"contract-"+tag, "契约测试资产组").Scan(&projectID); err != nil {
+		t.Fatalf("建资产组失败: %v", err)
 	}
 	_, err = pool.Exec(ctx, `
 		insert into tasks (id, project_id, name, type, status, targets, target_type)

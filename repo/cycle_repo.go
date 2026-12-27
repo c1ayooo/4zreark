@@ -219,7 +219,7 @@ func (r *seedRepo) CreateSeed(ctx context.Context, s *Seed) error {
 		 values ($1,$2,$3,$4,$5) returning id, created_at`,
 		s.ProjectID, s.Kind, s.Value, capability, s.Enabled).Scan(&s.ID, &s.CreatedAt)
 	if isUniqueViolation(err) {
-		return fmt.Errorf("%w: 同一个项目下已存在相同种子（kind=%s value=%s）", ErrDuplicate, s.Kind, s.Value)
+		return fmt.Errorf("%w: 同一个资产组下已存在相同种子（kind=%s value=%s）", ErrDuplicate, s.Kind, s.Value)
 	}
 	if err != nil {
 		return err

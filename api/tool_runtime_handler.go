@@ -49,7 +49,7 @@ func (h *ToolRuntimeHandler) Installed(c *gin.Context) {
 func (h *ToolRuntimeHandler) Ensure(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
 	defer cancel()
-	utils.SuccessWithMessage(c, "已巡检项目内工具", h.svc.EnsureMissing(ctx))
+	utils.SuccessWithMessage(c, "已巡检平台工具", h.svc.EnsureMissing(ctx))
 }
 
 // Check 查询单个工具上游最新版本

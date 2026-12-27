@@ -74,10 +74,10 @@ func normalizeProjectInput(in repo.ProjectInput, creating bool) (repo.ProjectInp
 	in.Color = strings.TrimSpace(in.Color)
 
 	if creating && !projectCodePattern.MatchString(in.Code) {
-		return in, errors.New("项目编码只能包含字母、数字、下划线和短横线，长度 1..64")
+		return in, errors.New("资产组编码只能包含字母、数字、下划线和短横线，长度 1..64")
 	}
 	if in.Name == "" || len([]rune(in.Name)) > 120 {
-		return in, errors.New("项目名称必填，长度不超过 120")
+		return in, errors.New("资产组名称必填，长度不超过 120")
 	}
 	if in.Region == "" {
 		in.Region = "domestic"
@@ -86,7 +86,7 @@ func normalizeProjectInput(in repo.ProjectInput, creating bool) (repo.ProjectInp
 		return in, errors.New("地区长度不超过 32")
 	}
 	if len([]rune(in.Description)) > 4000 {
-		return in, errors.New("项目说明不超过 4000 字")
+		return in, errors.New("资产组说明不超过 4000 字")
 	}
 	if in.HomepageURL != "" {
 		u, err := url.Parse(in.HomepageURL)

@@ -63,7 +63,7 @@ func BuildCollectionAssessment(ctx context.Context, projectID int64, trigger str
 	var projectName string
 	if err := r.Pool().QueryRow(ctx,
 		`select name from projects where id = $1`, projectID).Scan(&projectName); err != nil {
-		return nil, fmt.Errorf("读取项目失败: %w", err)
+		return nil, fmt.Errorf("读取资产组失败: %w", err)
 	}
 	a.ProjectName = projectName
 

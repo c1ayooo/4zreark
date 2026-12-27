@@ -333,7 +333,7 @@ func (m *CrawlerModule) crawlTarget(asset AssetHttp) {
 	target := asset.URL
 
 	if m.budgetExhausted() {
-		m.Logf("warn", "爬虫项目级预算已用尽，停止新增目标")
+		m.Logf("warn", "爬虫总页数预算已用尽，停止新增目标")
 		return
 	}
 	log.Printf("[%s] Crawling %s", m.name, target)
@@ -380,7 +380,7 @@ func (m *CrawlerModule) crawlWithKatana(scanner *webscan.KatanaScanner, asset As
 	emitted := 0
 	for _, url := range result.URLs {
 		if m.budgetExhausted() {
-			m.Logf("warn", "爬虫项目级预算已用尽，停止截取当前目标")
+			m.Logf("warn", "爬虫总页数预算已用尽，停止截取当前目标")
 			break
 		}
 		// 单目标页数上限：到量即停（站点巡检慢爬的「30 页」口径在这里生效）

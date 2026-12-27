@@ -150,9 +150,9 @@ func (s *ToolRuntimeService) InstalledTools(ctx context.Context, f toolruntime.I
 		}
 		if p := s.mgr.ResolveToolPath(name); p != "" {
 			src := s.mgr.ToolSource(name, p)
-			note := "系统 PATH 上的同名工具不算平台安装；自动补装会装到项目目录"
+			note := "系统 PATH 上的同名工具不算平台安装；自动补装会装到平台内置目录"
 			if src == toolruntime.SourceOverride {
-				note = "环境变量覆盖到项目外部；自动补装仍会装到项目目录"
+				note = "环境变量指向平台内置目录之外；自动补装仍会装到内置目录"
 			}
 			external = append(external, externalTool(name, p, src, note))
 		}

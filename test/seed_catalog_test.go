@@ -20,7 +20,7 @@ func TestSeedCatalogCapabilitiesAndDomainCounts(t *testing.T) {
 		Name: "seed catalog test",
 	})
 	if err != nil {
-		t.Fatalf("创建项目失败: %v", err)
+		t.Fatalf("创建资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = r.Pool().Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, project.ID)

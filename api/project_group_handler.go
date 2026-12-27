@@ -135,7 +135,7 @@ func (h *ProjectGroupHandler) AssignProjects(c *gin.Context) {
 	if groupErr(c, err) {
 		return
 	}
-	msg := "已改派 " + strconv.Itoa(assigned) + " 个项目"
+	msg := "已改派 " + strconv.Itoa(assigned) + " 个资产组"
 	if len(failed) > 0 {
 		msg += "，" + strconv.Itoa(len(failed)) + " 个失败"
 	}

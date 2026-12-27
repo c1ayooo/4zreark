@@ -19,7 +19,7 @@ func NewAssessmentHandler() *AssessmentHandler { return &AssessmentHandler{} }
 func (h *AssessmentHandler) GetProjectAssessment(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("trend_limit", "30"))
@@ -29,7 +29,7 @@ func (h *AssessmentHandler) GetProjectAssessment(c *gin.Context) {
 		return
 	}
 	if latest == nil {
-		utils.NotFound(c, "该项目还没有评估快照（完成一次采集后生成）")
+		utils.NotFound(c, "该资产组还没有评估快照（完成一次采集后生成）")
 		return
 	}
 	utils.Success(c, gin.H{"latest": latest, "trend": trend})
@@ -40,7 +40,7 @@ func (h *AssessmentHandler) GetProjectAssessment(c *gin.Context) {
 func (h *AssessmentHandler) ListAssessmentSites(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	filter := c.DefaultQuery("filter", "plain_http")

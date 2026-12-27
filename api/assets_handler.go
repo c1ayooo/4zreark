@@ -50,13 +50,13 @@ func (h *AssetHandler) ListProjects(c *gin.Context) {
 func (h *AssetHandler) GetProject(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	p, err := h.assets.GetProject(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
@@ -99,14 +99,14 @@ func (h *AssetHandler) CreateProject(c *gin.Context) {
 		utils.BadRequest(c, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "项目已创建", p)
+	utils.SuccessWithMessage(c, "资产组已创建", p)
 }
 
 // UpdateProject 编辑项目资料。PUT /api/projects/:id
 func (h *AssetHandler) UpdateProject(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	var body projectBody
@@ -117,20 +117,20 @@ func (h *AssetHandler) UpdateProject(c *gin.Context) {
 	p, err := h.assets.UpdateProject(c.Request.Context(), id, body.input())
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.BadRequest(c, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "项目已更新", p)
+	utils.SuccessWithMessage(c, "资产组已更新", p)
 }
 
 // SetProjectPaused 暂停/恢复采集。POST /api/projects/:id/pause|resume
 func (h *AssetHandler) SetProjectPaused(c *gin.Context, paused bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	var body struct {
@@ -140,7 +140,7 @@ func (h *AssetHandler) SetProjectPaused(c *gin.Context, paused bool) {
 	p, err := h.assets.SetProjectPaused(c.Request.Context(), id, paused, body.Reason)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())

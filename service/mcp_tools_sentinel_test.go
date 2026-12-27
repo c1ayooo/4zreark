@@ -46,8 +46,8 @@ func TestMCPSentinelToolScopes(t *testing.T) {
 	}
 	// 项目绑定的 key：即使有读权限也进不了哨兵域（数据无项目维度）
 	bound := int64(1)
-	if res := sentinelCall(t, s, []string{ScopeSentinelRead}, &bound, "sentinel_list_repos", map[string]any{}); !res.IsError || !strings.Contains(res.Content[0].Text, "全部项目") {
-		t.Fatalf("绑定项目的 key 调哨兵工具应拒绝，实际 %+v", res)
+	if res := sentinelCall(t, s, []string{ScopeSentinelRead}, &bound, "sentinel_list_repos", map[string]any{}); !res.IsError || !strings.Contains(res.Content[0].Text, "全部资产组") {
+		t.Fatalf("绑定资产组的 key 调哨兵工具应拒绝，实际 %+v", res)
 	}
 }
 

@@ -70,8 +70,8 @@ func TestProjectGroupRepoCRUD(t *testing.T) {
 	var projectID int64
 	if err := r.pool.QueryRow(ctx,
 		`INSERT INTO projects (code, name, workspace_id) VALUES ($1, $2, $3) RETURNING id`,
-		marker+"-proj", "集团测试项目", ws).Scan(&projectID); err != nil {
-		t.Fatalf("造项目失败: %v", err)
+		marker+"-proj", "集团测试资产组", ws).Scan(&projectID); err != nil {
+		t.Fatalf("造资产组失败: %v", err)
 	}
 	if err := groups.SetProjectGroup(ctx, ws, projectID, g1.ID); err != nil {
 		t.Fatalf("SetProjectGroup 失败: %v", err)
@@ -112,7 +112,7 @@ func TestProjectGroupRepoCRUD(t *testing.T) {
 		t.Fatalf("ListProjectsByGroup 失败: %v", err)
 	}
 	if ptotal != 1 || len(plist) != 1 || plist[0].ID != projectID {
-		t.Fatalf("ListProjectsByGroup = %d 条 %+v，期望恰好该项目", ptotal, plist)
+		t.Fatalf("ListProjectsByGroup = %d 条 %+v，期望恰好该资产组", ptotal, plist)
 	}
 
 	// ---- Update ----

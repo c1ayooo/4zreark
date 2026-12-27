@@ -96,7 +96,7 @@ func TestWizardProjectCode(t *testing.T) {
 	} {
 		code := wizardProjectCode(name)
 		if !pattern.MatchString(code) {
-			t.Fatalf("编码 %q（名称 %q）不满足项目编码规则", code, name)
+			t.Fatalf("编码 %q（名称 %q）不满足资产组编码规则", code, name)
 		}
 	}
 	if code := wizardProjectCode("Acme Corp"); !strings.HasPrefix(code, "acme-corp-") {

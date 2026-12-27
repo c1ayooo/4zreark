@@ -292,14 +292,14 @@ func TestMCPSkillDocDomainPlacement(t *testing.T) {
 	for name, e := range entries {
 		section := skillSection(doc, "### "+e.domain)
 		note := skillLine(section, "- 可见范围：")
-		if h := skillRegistryGet(reg, name); h != nil && !strings.Contains(h.Tool.Description, "全部项目") && note != "" {
-			t.Errorf("「%s」里的 %s 没写明仅全部项目，域不应下「可见范围」结论", e.domain, name)
+		if h := skillRegistryGet(reg, name); h != nil && !strings.Contains(h.Tool.Description, "全部资产组") && note != "" {
+			t.Errorf("「%s」里的 %s 没写明仅全部资产组，域不应下「可见范围」结论", e.domain, name)
 		}
 	}
 	for _, title := range []string{"漏洞", "POC 模板", "代码审计"} {
 		section := skillSection(doc, skillFindSubHeading(t, doc, title))
 		if skillLine(section, "- 可见范围：") == "" {
-			t.Errorf("「%s」域应写明仅对「全部项目」的 Key 开放", title)
+			t.Errorf("「%s」域应写明仅对「全部资产组」的 Key 开放", title)
 		}
 	}
 }
@@ -657,9 +657,9 @@ func TestMCPSkillDocErrorContractMatchesRealErrors(t *testing.T) {
 	cases := []struct{ label, fragment, real string }{
 		{"denied", "该 API key 缺少 … 权限", call(global(ScopeAssetsRead), "create_project", `{}`)},
 		{"denied", "该 API key 缺少以下任一权限: …", call(global(ScopeTasksRead), "list_projects", `{}`)},
-		{"not_found", "未绑定项目的 API key 需要显式传 project_id", call(global(ScopeAssetsRead), "get_project", `{}`)},
-		{"denied", "该 API key 只能访问项目 …", call(&repo.APIKey{ID: 1, Scopes: []string{ScopeAssetsRead}, ProjectID: &bound}, "get_project", `{"project_id":8}`)},
-		{"denied", "该工具只对「全部项目」的 API key 开放", call(&repo.APIKey{ID: 1, Scopes: []string{ScopeVulnsRead}, ProjectID: &bound}, "list_vulnerabilities", `{}`)},
+		{"not_found", "未绑定资产组的 API key 需要显式传 project_id", call(global(ScopeAssetsRead), "get_project", `{}`)},
+		{"denied", "该 API key 只能访问资产组 …", call(&repo.APIKey{ID: 1, Scopes: []string{ScopeAssetsRead}, ProjectID: &bound}, "get_project", `{"project_id":8}`)},
+		{"denied", "该工具只对「全部资产组」的 API key 开放", call(&repo.APIKey{ID: 1, Scopes: []string{ScopeVulnsRead}, ProjectID: &bound}, "list_vulnerabilities", `{}`)},
 		{"unknown_tool", "未知工具: …", call(global(ScopeAssetsRead), "no_such_tool", `{}`)},
 		{"bad_request", "…必填", call(global(ScopeAssetsRead), "get_asset", `{"site_id":0}`)},
 		// arguments 类型不对（字符串塞给整数字段）走 decodeArgs，报「参数格式错误」。
@@ -669,7 +669,7 @@ func TestMCPSkillDocErrorContractMatchesRealErrors(t *testing.T) {
 		{"denied", "该工具已被管理员停用", ErrMCPToolDisabled.Error()},
 		// 以下三类要连库才能触发：只断言文档里有这一行。
 		{"not_found", "不存在或不在该 API key 的授权范围内", ""},
-		{"denied", "不在该项目的资产/种子范围内", ""},
+		{"denied", "不在该资产组的资产/种子范围内", ""},
 		{"duplicate", "已存在", ""},
 	}
 	for _, c := range cases {

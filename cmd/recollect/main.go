@@ -17,7 +17,7 @@ import (
 )
 
 func main() {
-	projectID := flag.Int64("project", 1, "项目 ID")
+	projectID := flag.Int64("project", 1, "资产组 ID")
 	target := flag.String("target", "meituan.com", "主域目标")
 	mode := flag.String("mode", "full", "collection 模式：auto|full|staged")
 	rate := flag.Int("rate", 5, "每秒请求数")

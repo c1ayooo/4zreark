@@ -22,7 +22,7 @@ func NewGitHubMonitorHandler() *GitHubMonitorHandler { return &GitHubMonitorHand
 func (h *GitHubMonitorHandler) projectID(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return 0, false
 	}
 	return id, true
@@ -311,7 +311,7 @@ func (h *GitHubMonitorHandler) UpdateFindingStatus(c *gin.Context) {
 	current, err := store.Get(c.Request.Context(), c.Param("fid"))
 	if err != nil {
 		if errors.Is(err, githubleak.ErrNotFound) {
-			utils.BadRequest(c, "命中不存在或不属于当前项目")
+			utils.BadRequest(c, "命中不存在或不属于当前资产组")
 			return
 		}
 		utils.InternalError(c, err.Error())
@@ -324,7 +324,7 @@ func (h *GitHubMonitorHandler) UpdateFindingStatus(c *gin.Context) {
 	finding, err := store.UpdateFindingStatusForProject(c.Request.Context(), c.Param("fid"), req.Status, sessionUser(c), req.Reason, projectID)
 	if err != nil {
 		if errors.Is(err, githubleak.ErrNotFound) {
-			utils.BadRequest(c, "命中不存在或不属于当前项目")
+			utils.BadRequest(c, "命中不存在或不属于当前资产组")
 			return
 		}
 		if errors.Is(err, githubleak.ErrStatusConflict) {

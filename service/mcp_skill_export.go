@@ -65,15 +65,15 @@ type skillDomain struct {
 var skillDomains = []skillDomain{
 	{
 		Group: "资产", Title: "资产",
-		What: "盘点项目（界面上叫「资产组」）与集团的攻击面：一次鸟瞰拿到全貌，按维度检索站点、域名、IP、服务等资产，" +
+		What: "盘点资产组与集团的攻击面：一次鸟瞰拿到全貌，按维度检索站点、域名、IP、服务等资产，" +
 			"下钻单个站点的证据链、路由与变更时间线；以及资产的导入、人工验证、真实探测、保护期与失联归档。",
 		When: "需要盘点一组资产或一个集团的暴露面时；需要按指纹、端口或其它条件找出特定站点时；" +
 			"需要某一个站点的完整证据（入口、验证历史、变更事件）时。",
 	},
 	{
-		Group: "项目", Title: "项目",
-		What: "资产组（项目）本身的资料与生命周期：新建、编辑、暂停与恢复采集、删除，以及采集状态。" +
-			"项目是授权边界，只有它范围内的目标才可以发包。",
+		Group: "资产组", Title: "资产组",
+		What: "资产组本身的资料与生命周期：新建、编辑、暂停与恢复采集、删除，以及采集状态。" +
+			"资产组是授权边界，只有它范围内的目标才可以发包。",
 		When: "需要确认某个资产组是否在采集、为什么暂停时；需要新建或调整资产组时。",
 	},
 	{
@@ -298,10 +298,11 @@ func skillAccessSection(b *strings.Builder, no int) {
 	row("协议版本", "`"+strings.Join(mcpProtocolVersions, "` / `")+"`（其余回落到 `"+mcpProtocolVersions[0]+"`）")
 	row("无会话", "`GET /api/mcp` 回 HTTP 405（不做 SSE 推送）；`DELETE /api/mcp` 回 204")
 	row("请求体上限", "4 MiB")
+	row("术语", "「资产组」即工具名、参数名里的 `project` / `project_id`；界面、本文档与工具说明统一叫资产组")
 	row("本文档", "`GET /api/mcp/skill.md`（同一套 API Key 鉴权；响应带 `ETag`，注册表一变内容与 `ETag` 一起变）")
 	b.WriteString("\n")
-	b.WriteString("- **项目绑定是授权边界**。Key 可以绑定单个项目（界面上叫「资产组」）。绑定后所有项目内资源只能在该项目内读写，" +
-		"工具说明里的「绑定项目的 key 可省略 project_id」说的就是这个。未绑定（「全部项目」）的 Key 调用单个项目的工具要显式传 `project_id`，" +
+	b.WriteString("- **资产组绑定是授权边界**。Key 可以绑定单个资产组。绑定后所有资产组内资源只能在该资产组内读写，" +
+		"工具说明里的「绑定资产组的 key 可省略 project_id」说的就是这个。未绑定（「全部资产组」）的 Key 调用单个资产组的工具要显式传 `project_id`，" +
 		"列表类工具省略 `project_id` 表示全部。\n")
 	b.WriteString("- **工具能否调用**取决于这把 API Key 的 scope 与管理员在 MCP 中心设置的工具有效开关。" +
 		"`tools/list` 只列出这把 Key 当前能调用的工具；被拒（`denied`，见「" + skillTErrors + "」一章）时不要重试，" +
@@ -314,7 +315,7 @@ func skillIndexSection(b *strings.Builder, no int, shown []skillDomainTools, str
 		"标题括号里是该域的权限点（scope）：只读工具对应 `…:read`，写工具对应 `…:write`，只有一个权限点的域两者相同；" +
 		"个别工具另有一并具备或「任一」的权限点，以 `tools/list` 与报错为准。" +
 		"〔破坏性〕取自工具注解，指删除、取消、归档一类难以撤销的操作。\n\n")
-	b.WriteString("写工具只对用户明确授权、且在这把 Key 的项目范围内的目标调用；每次写调用都记入操作审计。\n\n")
+	b.WriteString("写工具只对用户明确授权、且在这把 Key 的资产组范围内的目标调用；每次写调用都记入操作审计。\n\n")
 
 	for i, g := range shown {
 		title := g.domain.Title
@@ -325,7 +326,7 @@ func skillIndexSection(b *strings.Builder, no int, shown []skillDomainTools, str
 		b.WriteString("- 做什么：" + g.domain.What + "\n")
 		b.WriteString("- 何时该用：" + g.domain.When + "\n")
 		if skillAllGlobalOnly(g.reads, g.writes) {
-			b.WriteString("- 可见范围：仅对「全部项目」的 Key 开放。\n")
+			b.WriteString("- 可见范围：仅对「全部资产组」的 Key 开放。\n")
 		}
 		if line := skillReadLine(g.reads); line != "" {
 			b.WriteString("- 只读入口：" + line + "\n")
@@ -353,7 +354,7 @@ func skillAllGlobalOnly(groups ...[]*mcpToolHandler) bool {
 	n := 0
 	for _, hs := range groups {
 		for _, h := range hs {
-			if !strings.Contains(h.Tool.Description, "全部项目") {
+			if !strings.Contains(h.Tool.Description, "全部资产组") {
 				return false
 			}
 			n++
@@ -451,18 +452,18 @@ func skillMethodSection(b *strings.Builder, byName map[string]*mcpToolHandler, n
 
 	b.WriteString(sub(1, "先鸟瞰，别一上来就翻列表") + "\n\n")
 	b.WriteString("- 定位范围：" + join(tool("list_asset_groups"), tool("list_projects")) +
-		" 看这把 Key 能访问哪些项目（界面叫「资产组」）。\n")
+		" 看这把 Key 能访问哪些资产组。\n")
 	if has("get_attack_surface_summary") {
-		b.WriteString("- 取全貌：对选定的项目/资产组调一次 `get_attack_surface_summary`，一次拿到攻击面的整体结构" +
+		b.WriteString("- 取全貌：对选定的资产组调一次 `get_attack_surface_summary`，一次拿到攻击面的整体结构" +
 			"（各类资产规模与重点分布，返回字段以该工具的 `tools/list` 描述为准），据此决定下一步往哪个方向下钻。\n")
 	} else {
 		b.WriteString("- 取全貌：" + join(tool("get_project"), tool("list_tasks")) + " 先看资产计数与已有任务，据此决定下一步往哪个方向下钻。\n")
 	}
 	b.WriteString("- 上下文里已经有这份全貌（上游任务、已有结果里给了）就不要重复调用，直接进下一步。\n")
 	if has("get_enterprise_profile") {
-		b.WriteString("- 目标是一家企业而不是某个项目时：先 `get_enterprise_profile` 取企业画像，再对它关联的项目回到「取全貌」。\n\n")
+		b.WriteString("- 目标是一家企业而不是某个资产组时：先 `get_enterprise_profile` 取企业画像，再对它关联的资产组回到「取全貌」。\n\n")
 	} else {
-		b.WriteString("- 目标是一家企业而不是某个项目时：先 " + join(tool("enterprise_search")) + " 找到根企业，再按项目走上面的步骤。\n\n")
+		b.WriteString("- 目标是一家企业而不是某个资产组时：先 " + join(tool("enterprise_search")) + " 找到根企业，再按资产组走上面的步骤。\n\n")
 	}
 
 	b.WriteString(sub(2, "结构化定向检索：盲翻页不如换过滤参数") + "\n\n")
@@ -650,14 +651,14 @@ func skillErrorSection(b *strings.Builder, byName map[string]*mcpToolHandler, no
 
 	b.WriteString(sub(2, "工具层（HTTP 200，`isError: true`，`content[0].text` 是中文说明）") + "\n\n")
 	b.WriteString("| 语义 | 识别（text 片段） | 含义 | 应对 |\n| --- | --- | --- | --- |\n")
-	b.WriteString("| not_found | 「不存在或不在该 API key 的授权范围内」 | 资源不存在，或存在于这把 Key 无权的项目里。" +
-		"平台刻意不区分，避免泄露别的项目有没有某个资源 | 不要换 ID 猜。回到列表工具核对 ID 与所属项目；确认无误就如实告知操作者「不存在或无权」 |\n")
+	b.WriteString("| not_found | 「不存在或不在该 API key 的授权范围内」 | 资源不存在，或存在于这把 Key 无权的资产组里。" +
+		"平台刻意不区分，避免泄露别的资产组有没有某个资源 | 不要换 ID 猜。回到列表工具核对 ID 与所属资产组；确认无误就如实告知操作者「不存在或无权」 |\n")
 	// 「先 list_projects 选项目」只是近路：没注册这个工具时退回通用说法，不虚指。
-	pick := "核对项目 ID 后"
+	pick := "核对资产组 ID 后"
 	if byName["list_projects"] != nil {
-		pick = "先 `list_projects` 选项目，"
+		pick = "先 `list_projects` 选资产组，"
 	}
-	b.WriteString("| not_found | 「未绑定项目的 API key 需要显式传 project_id」 | 「全部项目」的 Key 调单个项目的工具时没给项目 | " +
+	b.WriteString("| not_found | 「未绑定资产组的 API key 需要显式传 project_id」 | 「全部资产组」的 Key 调单个资产组的工具时没传 `project_id` | " +
 		pick + "补上 `project_id` 重调——这类可以直接重试 |\n")
 	// create_task 的同目标幂等以其注册表描述为准：描述里写了 duplicate=true 才提，
 	// 实现与本文件不在同一笔改动里落地时也不会替它背书。
@@ -672,8 +673,8 @@ func skillErrorSection(b *strings.Builder, byName map[string]*mcpToolHandler, no
 	b.WriteString("| denied | 「该 API key 缺少 … 权限」「该 API key 缺少以下任一权限: …」 | Key 没有该工具声明的权限点 | " +
 		"不要重试。确有需要，请管理员在 Key 上追加权限点 |\n")
 	b.WriteString("| denied | 「该工具已被管理员停用」 | 管理员在 MCP 中心停用了这个工具 | 不要重试，告知操作者 |\n")
-	b.WriteString("| denied | 「该 API key 只能访问项目 …」「该工具只对「全部项目」的 API key 开放」「不在该项目的资产/种子范围内」 | " +
-		"请求越出了 Key 的项目边界，或该工具只对「全部项目」的 Key 开放 | 只操作绑定项目内的资源；确有需要请管理员换 Key |\n")
+	b.WriteString("| denied | 「该 API key 只能访问资产组 …」「该工具只对「全部资产组」的 API key 开放」「不在该资产组的资产/种子范围内」 | " +
+		"请求越出了 Key 的资产组边界，或该工具只对「全部资产组」的 Key 开放 | 只操作绑定资产组内的资源；确有需要请管理员换 Key |\n")
 	b.WriteString("| denied | 「未启用（…enabled=false）」「未开启」 | 平台对应的能力开关没有打开 | 不要重试；告知操作者，由管理员评估后开启 |\n")
 	b.WriteString("| bad_request | 「…必填」「参数格式错误」「…非法」 | 参数校验失败 | " +
 		"按 `tools/list` 里该工具的参数 schema 修正后重调——这类可以直接重试 |\n")

@@ -30,7 +30,7 @@ func TestImportRecordsSemantics(t *testing.T) {
 		Code: "imprt" + suffix, Name: "import semantics test",
 	})
 	if err != nil {
-		t.Fatalf("创建测试项目失败: %v", err)
+		t.Fatalf("创建测试资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = r.Pool().Exec(context.Background(),

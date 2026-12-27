@@ -355,7 +355,7 @@ func scheduleTime(t time.Time) *time.Time {
 // cruiseTargetDesc 巡航目标摘要：项目派生说明来源，固定目标给前几个值与总数。
 func cruiseTargetDesc(c *models.CruiseTask) string {
 	if c.TargetSource == models.CruiseTargetSourceProject {
-		return "项目整体资产派生"
+		return "资产组整体资产派生"
 	}
 	if len(c.Targets) == 0 {
 		return "未配置固定目标"

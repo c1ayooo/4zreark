@@ -53,9 +53,9 @@ func TestCollectForProjectLive(t *testing.T) {
 			`SELECT id FROM projects WHERE name ILIKE $1`, "%"+projectName+"%").Scan(&projectID)
 	}
 	if err != nil {
-		t.Fatalf("找不到项目 %q: %v", projectName, err)
+		t.Fatalf("找不到资产组 %q: %v", projectName, err)
 	}
-	t.Logf("目标项目 #%d %q，检索词 %q，企业上限 %d", projectID, projectName, keyword, limit)
+	t.Logf("目标资产组 #%d %q，检索词 %q，企业上限 %d", projectID, projectName, keyword, limit)
 
 	provider, err := enterprise.NewXiaolanbenProvider(user, pass, "")
 	if err != nil {
@@ -158,7 +158,7 @@ func TestCollectForProjectLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("候选列表失败: %v", err)
 	}
-	t.Logf("==== 项目 %q 待确认候选 %d 条：", projectName, total)
+	t.Logf("==== 资产组 %q 待确认候选 %d 条：", projectName, total)
 	for _, c := range items {
 		if c.ID == 0 {
 			continue

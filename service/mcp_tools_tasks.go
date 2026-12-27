@@ -15,7 +15,7 @@ import (
 // 绑定项目的 key 只能操作自己项目的任务；任务一旦启动会由后台 worker 执行真实扫描。
 func (s *MCPService) taskTools() []mcpToolHandler {
 	taskIDProp := map[string]any{"type": "string", "description": "任务 ID（24 位十六进制）"}
-	projectIDProp := map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"}
+	projectIDProp := map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"}
 	resultTypeProp := map[string]any{
 		"type":        "string",
 		"enum":        []string{"", "subdomain", "takeover", "app", "miniapp", "url", "crawler", "sensitive", "dirscan", "vuln", "monitor", "port", "service", "exposure", "clue"},
@@ -27,7 +27,7 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "list_tasks",
 				Title:       "列出任务",
-				Description: "按项目、类型、状态分页列出扫描任务。绑定项目的 key 只返回自己的项目。",
+				Description: "按资产组、类型、状态分页列出扫描任务。绑定资产组的 key 只返回自己的资产组。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id": projectIDProp,
 					"type":       map[string]any{"type": "string", "description": "任务类型，如 full / port_scan / vuln_scan"},
@@ -82,7 +82,7 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 				Name:  "create_task",
 				Title: "创建扫描任务",
 				Description: "创建扫描任务（落库后立即入队并自动开始执行，不需要再调用 start_task）。写操作。targets 非空；type 建议使用 full / asset_discovery / port_scan / subdomain / fingerprint / vuln_scan / dir_scan / crawler / takeover。" +
-					"幂等：10 分钟内同项目、同类型、同目标集合（忽略大小写、空白与顺序）的重复调用不新建、不入队，直接返回既有任务并带 duplicate=true——请求超时后原样重发即可；name / config / target_type 不参与判重。" +
+					"幂等：10 分钟内同资产组、同类型、同目标集合（忽略大小写、空白与顺序）的重复调用不新建、不入队，直接返回既有任务并带 duplicate=true——请求超时后原样重发即可；name / config / target_type 不参与判重。" +
 					"确需对同目标再建一个任务（换配置、重扫）传 force=true。" +
 					"推荐链路：create_task → wait_task（超时就再调）→ get_task_results。",
 				InputSchema: inputSchema(map[string]any{

@@ -23,7 +23,7 @@ func TestBuiltinLLMPseudoRulesCompileFromWordPack(t *testing.T) {
 			t.Fatalf("伪规则 %s 未启用", rule.Name)
 		}
 		if rule.ProjectID != 0 {
-			t.Fatalf("伪规则 %s ProjectID = %d, want 0（全局，不随项目）", rule.Name, rule.ProjectID)
+			t.Fatalf("伪规则 %s ProjectID = %d, want 0（全局，不随资产组）", rule.Name, rule.ProjectID)
 		}
 		if !strings.HasPrefix(rule.Name, "builtin/llm-key/") {
 			t.Fatalf("伪规则命名不合规范: %q", rule.Name)
@@ -56,7 +56,7 @@ func TestBuiltinLLMPseudoRulesCompileFromWordPack(t *testing.T) {
 func TestBuiltinLLMPseudoRulesSkipCollisionsWithProjectRules(t *testing.T) {
 	providers := githubsearch.LLMProviders()
 	existing := []githubleak.Rule{
-		{Enabled: true, Name: "项目A: deepseek 盯防", Keywords: []string{"DEEPSEEK_API_KEY"}, ProjectID: 7},
+		{Enabled: true, Name: "资产组A: deepseek 盯防", Keywords: []string{"DEEPSEEK_API_KEY"}, ProjectID: 7},
 	}
 	merged := builtinLLMPseudoRules(providers, existing, githubleak.MaxRules)
 	if len(merged) != len(providers)-1 {
@@ -64,7 +64,7 @@ func TestBuiltinLLMPseudoRulesSkipCollisionsWithProjectRules(t *testing.T) {
 	}
 	for _, rule := range merged {
 		if rule.Name == "builtin/llm-key/deepseek" {
-			t.Fatal("项目规则已占用 DEEPSEEK_API_KEY 查询，伪规则应跳过")
+			t.Fatal("资产组规则已占用 DEEPSEEK_API_KEY 查询，伪规则应跳过")
 		}
 	}
 	// 同名项目规则也触发跳过（防御 Normalize duplicate name 报错冻结整轮同步）。
@@ -82,7 +82,7 @@ func TestBuiltinLLMPseudoRulesRespectMaxRulesBudget(t *testing.T) {
 	existing := make([]githubleak.Rule, 0, 44)
 	for i := 0; i < 44; i++ {
 		existing = append(existing, githubleak.Rule{
-			Enabled: true, Name: "项目A: 规则" + strings.Repeat("x", i+1),
+			Enabled: true, Name: "资产组A: 规则" + strings.Repeat("x", i+1),
 			Keywords:  []string{"keyword-" + strings.Repeat("y", i+1)},
 			ProjectID: 1,
 		})
@@ -101,8 +101,8 @@ func TestBuiltinLLMPseudoRulesRespectMaxRulesBudget(t *testing.T) {
 func TestMergedBuiltinAndProjectRulesPassSettingsNormalize(t *testing.T) {
 	providers := githubsearch.LLMProviders()
 	projectRules := []githubleak.Rule{
-		{Enabled: true, Name: "项目A: vendor.example", Keywords: []string{"vendor.example"}, ProjectID: 42},
-		{Enabled: true, Name: "项目B: storage-service", Keywords: []string{"storage-service"}, ProjectID: 43},
+		{Enabled: true, Name: "资产组A: vendor.example", Keywords: []string{"vendor.example"}, ProjectID: 42},
+		{Enabled: true, Name: "资产组B: storage-service", Keywords: []string{"storage-service"}, ProjectID: 43},
 	}
 	merged := append(append([]githubleak.Rule(nil), projectRules...),
 		builtinLLMPseudoRules(providers, projectRules, githubleak.MaxRules)...)
@@ -133,7 +133,7 @@ func TestMergedBuiltinAndProjectRulesPassSettingsNormalize(t *testing.T) {
 		t.Fatalf("全局伪规则数 = %d, want %d", global, len(providers))
 	}
 	if projectScoped != len(projectRules) {
-		t.Fatalf("项目规则数 = %d, want %d", projectScoped, len(projectRules))
+		t.Fatalf("资产组规则数 = %d, want %d", projectScoped, len(projectRules))
 	}
 	// 编译口径抽查：伪规则查询与 githubleak 规则编译同源（CanonicalQuery）。
 	query, err := githubleak.CanonicalQuery([]string{"DEEPSEEK_API_KEY"})

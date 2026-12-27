@@ -23,8 +23,8 @@ func TestReportAssetAndVulnTemplates(t *testing.T) {
 	var projectID int64
 	if err := r.Pool().QueryRow(ctx,
 		`INSERT INTO projects (code, name, region) VALUES ($1,$2,$3) RETURNING id`,
-		code, "报告测试项目", "cn").Scan(&projectID); err != nil {
-		t.Fatalf("建项目失败: %v", err)
+		code, "报告测试资产组", "cn").Scan(&projectID); err != nil {
+		t.Fatalf("建资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		bg := context.Background()
@@ -132,7 +132,7 @@ func TestReportRejectsBadInput(t *testing.T) {
 	}{
 		{"未知模板", service.ReportGenInput{Kind: "vuln", Template: "nope"}},
 		{"模板类型不匹配", service.ReportGenInput{Kind: "asset", Template: "standard", ProjectID: 1}},
-		{"资产报告缺项目", service.ReportGenInput{Kind: "asset"}},
+		{"资产报告缺资产组", service.ReportGenInput{Kind: "asset"}},
 		{"非法 kind", service.ReportGenInput{Kind: "pdf"}},
 	}
 	for _, c := range cases {

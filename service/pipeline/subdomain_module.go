@@ -292,7 +292,7 @@ func (m *SubdomainScanModule) ModuleRun() error {
 			// 让整条链跳过它，并在任务日志里写明原因，不再静默空转。
 			if !IsPlausibleDomainTarget(domain) {
 				log.Printf("[%s] target is not a plausible domain, skip all stages: %q", m.name, domain)
-				m.Logf("warn", "目标 %q 不是有效的域名/IP/网段/URL，已跳过（公司类型目标请走项目种子+企业采集）", domain)
+				m.Logf("warn", "目标 %q 不是有效的域名/IP/网段/URL，已跳过（公司类型目标请走资产组种子+企业采集）", domain)
 				ds := DomainSkip{Domain: domain, Skip: true}
 				select {
 				case <-m.ctx.Done():

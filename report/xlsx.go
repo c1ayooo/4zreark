@@ -76,8 +76,8 @@ func RenderAssetXlsx(r *AssetReport) ([]byte, error) {
 	_ = f.SetSheetName(ov, "概览")
 	setKV(f, "概览", [][2]string{
 		{"报告标题", r.Title},
-		{"项目", r.ProjectName},
-		{"项目编码", r.ProjectCode},
+		{"资产组", r.ProjectName},
+		{"资产组编码", r.ProjectCode},
 		{"区域", r.Region},
 		{"交付模板", r.Profile.Name},
 		{"测试范围", r.Range},
@@ -177,7 +177,7 @@ func RenderVulnXlsx(r *Report) ([]byte, error) {
 	_ = f.SetSheetName(ov, "概览")
 	setKV(f, "概览", [][2]string{
 		{"报告标题", r.Title},
-		{"项目", r.ProjectName},
+		{"资产组", r.ProjectName},
 		{"测试范围", r.Range},
 		{"漏洞总数", fmt.Sprint(r.Stats.Total)},
 		{"严重度分布", r.Stats.StatusSummary},

@@ -342,7 +342,7 @@ func taskCreatedNote(task *models.Task) string {
 
 // taskDuplicateNote 按既有任务的状态告诉 agent 下一步做什么；回查失败时退化为通用提示。
 func taskDuplicateNote(task *models.Task) string {
-	const head = "10 分钟内已有同项目、同类型、同目标的任务，本次未重复创建"
+	const head = "10 分钟内已有同资产组、同类型、同目标的任务，本次未重复创建"
 	if task == nil {
 		return head + "；用 get_task 查看它的状态，确需再建请传 force=true"
 	}

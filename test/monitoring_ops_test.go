@@ -23,7 +23,7 @@ func TestMonitoringPresetsAndBulkOps(t *testing.T) {
 		Name: "monitoring ops test",
 	})
 	if err != nil {
-		t.Fatalf("创建项目失败: %v", err)
+		t.Fatalf("创建资产组失败: %v", err)
 	}
 	// monitoring_plans 是「一个种子一条计划」（UNIQUE(seed_id)），批量操作要凑
 	// 两条计划就用两个种子各建一条，而不是给同一种子建两条。

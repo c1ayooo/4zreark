@@ -349,7 +349,7 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 			name = p.Name
 		}
 		content := fmt.Sprintf(
-			"项目「%s」本轮新增 %d 条资产候选（其中高置信 %d 条），当前待确认 %d 个。前往项目「发现候选」面板批量确认。",
+			"资产组「%s」本轮新增 %d 条资产候选（其中高置信 %d 条），当前待确认 %d 个。前往资产组「发现候选」面板批量确认。",
 			name, inserted, insertedHigh, pending)
 		if dnsDropped > 0 {
 			content += fmt.Sprintf("另有 %d 个域名因解析失败未入候选。", dnsDropped)

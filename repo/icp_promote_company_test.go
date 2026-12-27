@@ -32,7 +32,7 @@ func TestPromoteICPFilingsCompanySeeds(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `
 insert into projects (name, code) values ($1, $2) returning id`,
 		"icp-promote-test", fmt.Sprintf("icp-test-%d", time.Now().UnixNano())).Scan(&projectID); err != nil {
-		t.Fatalf("创建测试项目失败: %v", err)
+		t.Fatalf("创建测试资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)

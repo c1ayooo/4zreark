@@ -69,7 +69,7 @@ func (s *GovernanceService) CreateSeed(ctx context.Context, projectID int64, kin
 	}
 	if _, err := repo.NewAssetRepo().GetProject(ctx, projectID); err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return nil, errors.New("项目不存在")
+			return nil, errors.New("资产组不存在")
 		}
 		return nil, err
 	}
@@ -235,14 +235,14 @@ func (s *GovernanceService) PreviewSeed(ctx context.Context, req SeedPreviewRequ
 
 func (s *GovernanceService) RebuildRelations(ctx context.Context, projectID int64) (map[string]int64, error) {
 	if projectID < 0 {
-		return nil, fmt.Errorf("项目 ID 非法")
+		return nil, fmt.Errorf("资产组 ID 非法")
 	}
 	return s.relations.Rebuild(ctx, projectID)
 }
 
 func (s *GovernanceService) ReplayResults(ctx context.Context, projectID int64, limit int) (*ReplayStats, error) {
 	if projectID < 0 {
-		return nil, fmt.Errorf("项目 ID 非法")
+		return nil, fmt.Errorf("资产组 ID 非法")
 	}
 	if limit <= 0 || limit > 5000 {
 		limit = 5000

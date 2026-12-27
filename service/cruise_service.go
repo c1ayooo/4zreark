@@ -244,7 +244,7 @@ func (s *CruiseService) executeCruiseWithMode(cruiseID oid.ObjectID, manual bool
 	startTime := time.Now()
 
 	if cruise.ProjectID <= 0 {
-		s.failBeforeCreate(cruise, startTime, restoreStatus, errors.New("巡航任务未绑定归属项目"))
+		s.failBeforeCreate(cruise, startTime, restoreStatus, errors.New("巡航任务未绑定归属资产组"))
 		return
 	}
 
@@ -269,11 +269,11 @@ func (s *CruiseService) executeCruiseWithMode(cruiseID oid.ObjectID, manual bool
 		}
 		if len(preview.Targets) == 0 {
 			s.failBeforeCreate(cruise, startTime, restoreStatus,
-				fmt.Errorf("项目暂无 %s 类型的可监控资产", cruise.TargetType))
+				fmt.Errorf("资产组暂无 %s 类型的可监控资产", cruise.TargetType))
 			return
 		}
 		targets = preview.Targets
-		sourceDesc = fmt.Sprintf("项目 #%d 整体资产派生（%d 个目标", cruise.ProjectID, preview.Total)
+		sourceDesc = fmt.Sprintf("资产组 #%d 整体资产派生（%d 个目标", cruise.ProjectID, preview.Total)
 		if preview.Truncated {
 			sourceDesc += fmt.Sprintf("，已截断到 %d", len(preview.Targets))
 		}
@@ -519,7 +519,7 @@ func RunDigitalCollectCycle(ctx context.Context, provider enterprise.Provider, p
 	}
 	out.Entities = len(entities)
 	if len(entities) == 0 {
-		out.Err = errors.New("项目没有企业线索（先在企业身份页录入或采集）")
+		out.Err = errors.New("资产组没有企业线索（先在企业身份页录入或采集）")
 		return out
 	}
 
@@ -604,7 +604,7 @@ func (s *CruiseService) executeEnterpriseDeepCruise(cruise *models.CruiseTask, c
 		return
 	}
 	if len(entities) == 0 {
-		s.failDigitalRun(cruise, startTime, restoreStatus, "项目没有企业线索（先在企业身份页录入或采集）")
+		s.failDigitalRun(cruise, startTime, restoreStatus, "资产组没有企业线索（先在企业身份页录入或采集）")
 		return
 	}
 
@@ -733,7 +733,7 @@ func (s *CruiseService) CreateCruise(req *models.CruiseTaskCreateRequest, userID
 	}
 	kind := normalizeCruiseKind(req.Kind)
 	if req.ProjectID <= 0 {
-		return nil, errors.New("必须选择归属项目（project_id）")
+		return nil, errors.New("必须选择归属资产组（project_id）")
 	}
 
 	targetType := ""
@@ -822,7 +822,7 @@ func (s *CruiseService) UpdateCruise(cruiseID string, req *models.CruiseTaskUpda
 	}
 	if req.ProjectID != nil {
 		if *req.ProjectID <= 0 {
-			return errors.New("必须选择归属项目（project_id）")
+			return errors.New("必须选择归属资产组（project_id）")
 		}
 		update["project_id"] = *req.ProjectID
 	}
@@ -893,7 +893,7 @@ func (s *CruiseService) UpdateCruise(cruiseID string, req *models.CruiseTaskUpda
 		projectID = *req.ProjectID
 	}
 	if projectID <= 0 {
-		return errors.New("必须选择归属项目（project_id）")
+		return errors.New("必须选择归属资产组（project_id）")
 	}
 	source := current.TargetSource
 	if source == "" {
@@ -1007,7 +1007,7 @@ func (s *CruiseService) EnableCruise(cruiseID string) error {
 		return err
 	}
 	if cruise.ProjectID <= 0 {
-		return errors.New("请先编辑巡航任务并选择归属项目")
+		return errors.New("请先编辑巡航任务并选择归属资产组")
 	}
 	if cruise.Status == models.CruiseStatusRunning {
 		// 手动跑禁用巡航的期间启用会造成双跑：本轮结束的恢复会把状态改回
@@ -1044,7 +1044,7 @@ func (s *CruiseService) RunNow(cruiseID string) error {
 		return err
 	}
 	if cruise.ProjectID <= 0 {
-		return errors.New("请先编辑巡航任务并选择归属项目")
+		return errors.New("请先编辑巡航任务并选择归属资产组")
 	}
 	if cruise.Status == models.CruiseStatusRunning {
 		return errors.New("巡航任务正在执行中")
@@ -1102,7 +1102,7 @@ func (s *CruiseService) GetStats(workspaceID oid.ObjectID) map[string]interface{
 // PreviewProjectTargets 按目标类型预览「项目整体资产」会派生出的监控目标。
 func (s *CruiseService) PreviewProjectTargets(projectID int64, targetType string) (*TargetPreview, error) {
 	if projectID <= 0 {
-		return nil, errors.New("必须选择归属项目（project_id）")
+		return nil, errors.New("必须选择归属资产组（project_id）")
 	}
 	tt := normalizeCruiseTargetType(targetType)
 	if !validCruiseTargetType(tt) {
@@ -1299,13 +1299,13 @@ func uniqueSorted(in []string) []string {
 func ensureProjectExists(ctx context.Context, projectID int64) error {
 	p, err := repo.NewAssetRepo().GetProject(ctx, projectID)
 	if errors.Is(err, repo.ErrNotFound) {
-		return fmt.Errorf("归属项目 %d 不存在", projectID)
+		return fmt.Errorf("归属资产组 %d 不存在", projectID)
 	}
 	if err != nil {
 		return err
 	}
 	if p == nil {
-		return fmt.Errorf("归属项目 %d 不存在", projectID)
+		return fmt.Errorf("归属资产组 %d 不存在", projectID)
 	}
 	return nil
 }

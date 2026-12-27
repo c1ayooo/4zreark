@@ -22,7 +22,7 @@ func NewCollectOverviewHandler() *CollectOverviewHandler {
 func (h *CollectOverviewHandler) GetCollectOverview(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	out, err := h.svc.BuildCollectOverview(c.Request.Context(), projectID)

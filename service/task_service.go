@@ -69,7 +69,7 @@ func validateScanTargets(targets []string) error {
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("目标不是有效的域名/IP/网段/URL：%s（公司类型目标请添加到项目种子走企业采集）",
+		return fmt.Errorf("目标不是有效的域名/IP/网段/URL：%s（公司类型目标请添加到资产组种子走企业采集）",
 			strings.Join(bad, "、"))
 	}
 	return nil
@@ -158,13 +158,13 @@ func (s *TaskService) CreateTask(task *models.Task) error {
 	}
 
 	if task.ProjectID <= 0 {
-		return errors.New("必须选择归属项目（project_id）")
+		return errors.New("必须选择归属资产组（project_id）")
 	}
 	projectName := ""
 	if r := repo.Default(); r != nil {
 		project, err := repo.NewAssetRepo().GetProject(ctx, task.ProjectID)
 		if err != nil {
-			return errors.New("归属项目不存在")
+			return errors.New("归属资产组不存在")
 		}
 		projectName = project.Name
 	}

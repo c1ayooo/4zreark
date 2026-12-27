@@ -171,8 +171,8 @@ func RenderAssetMarkdown(r *AssetReport) ([]byte, error) {
 
 	var b strings.Builder
 	b.WriteString("# " + r.Title + "\n\n")
-	b.WriteString("| 项目 | " + r.ProjectName + " |\n")
-	b.WriteString("| 项目编码 | " + r.ProjectCode + " |\n")
+	b.WriteString("| 资产组 | " + r.ProjectName + " |\n")
+	b.WriteString("| 资产组编码 | " + r.ProjectCode + " |\n")
 	if r.Region != "" {
 		b.WriteString("| 区域 | " + r.Region + " |\n")
 	}
@@ -194,7 +194,7 @@ func RenderAssetMarkdown(r *AssetReport) ([]byte, error) {
 		b.WriteString("| 联系方式 | " + r.Delivery.Contact + " |\n")
 	}
 	if r.Description != "" {
-		b.WriteString("| 项目描述 | " + r.Description + " |\n")
+		b.WriteString("| 资产组描述 | " + r.Description + " |\n")
 	}
 	b.WriteString("| 测试范围 | " + r.Range + " |\n")
 	b.WriteString("| 生成时间 | " + r.GeneratedAt + " |\n")
@@ -209,7 +209,7 @@ func RenderAssetMarkdown(r *AssetReport) ([]byte, error) {
 	b.WriteString("\n")
 
 	b.WriteString("## " + no.Scope + "测试范围与采集口径\n\n")
-	b.WriteString("| 项目 | 说明 |\n|---|---|\n")
+	b.WriteString("| 资产组 | 说明 |\n|---|---|\n")
 	b.WriteString("| 测试范围 | " + r.Range + " |\n")
 	b.WriteString("| 采集状态 | " + r.Summary.CollectState + " |\n")
 	b.WriteString("| 首见时间 | " + r.Summary.FirstSeen + " |\n")
@@ -279,7 +279,7 @@ func RenderAssetMarkdown(r *AssetReport) ([]byte, error) {
 
 	if r.TaskSummary.Total > 0 {
 		b.WriteString("## " + no.Tasks + "任务执行\n\n")
-		b.WriteString(fmt.Sprintf("项目累计 **%d** 个扫描任务：运行中 %d、排队中 %d、已完成 %d、失败 %d、其他 %d。\n\n",
+		b.WriteString(fmt.Sprintf("资产组累计 **%d** 个扫描任务：运行中 %d、排队中 %d、已完成 %d、失败 %d、其他 %d。\n\n",
 			r.TaskSummary.Total, r.TaskSummary.Running, r.TaskSummary.Pending,
 			r.TaskSummary.Completed, r.TaskSummary.Failed, r.TaskSummary.Other))
 		if len(r.Tasks) > 0 {
