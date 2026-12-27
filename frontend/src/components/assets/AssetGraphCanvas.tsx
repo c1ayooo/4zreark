@@ -389,7 +389,7 @@ export function AssetGraphCanvas({
   rootLabel = '项目',
   emptyTitle = '暂无资产',
   emptyHint = '先导入资产或调整筛选条件',
-  note = '星图展示资产层级关系，不包含漏洞信息。要看站点的漏洞，去「资产探索」或「漏洞管理」按主机筛选。',
+  note = '星图展示资产层级关系，不包含漏洞信息。要看站点的漏洞，去「资产搜索」或「漏洞管理」按主机筛选。',
   truncatedText,
   className,
   showAll: showAllProp,

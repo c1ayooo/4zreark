@@ -167,7 +167,7 @@ export default {
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│ [资产] [任务] [测绘] [武器库]  🔍 搜索  ⌘K  🔔  用户 │ 52px（工作区页签随侧栏模块切换；P1 目标形态）
+│ [资产] [任务] [测绘] [武器库]  🔍 搜索  ⌘K  🔔  用户 │ 52px（工作区页签随侧栏模块切换；P1 实现，✅ 2026-12-27）
 │╭────────────╮                                             │
 ││ 4zreark    │                                             │
 ││ ▦ 总览     │   内容区：工作区页内页签（WorkspaceTabs）      │
@@ -204,42 +204,45 @@ export default {
 - 显示当前模块下角色可见的工作区（≥2 个才显示），点击跳工作区落地页；激活按
   「工作区落地路径 / 任一成员页签路径」最长前缀只亮一个（`headerWorkspacesFor`）。
 - 工作区一览（✅ 2026-12-27 按契约 §3 重排为**目标形态**，唯一事实源仍是 `components/layout/nav.ts`；
-  括号内是落地阶段：P1＝改导航与新页骨架，P2–P5＝逐页充实；「不动」＝现状保留；成员页面＝页内页签）：
+  标注口径：**✅（2026-12-27）＝P1 本阶段实现**（导航重排 ＋ 新页骨架 ＋ 改称），**🔶（Pn）＝该阶段才落地的充实项**，
+  「不动」＝现状保留；成员页面＝页内页签）：
 
   | 模块 | 工作区 | 成员页面（路径 · 名称 · 落地阶段） |
   | --- | --- | --- |
   | 总览 | — | `/` 统一首页（不动） |
-  | 信息收集 | 资产 | `/projects` 资产组（P1 改称；P2 `/seeds` 并为「资产范围」页签、`/verifications` 并入）· `/assets` 资产搜索（P2 补维度页签 ＋ 四档范围检索）· `/events` 变更时间线（不动）· `/topology` 资产图谱（不动）· `/vulnerabilities` 资产漏洞（不动） |
-  | 信息收集 | 任务 | `/tasks` 任务管理（P1 列表改形）· `/policies` 策略（P1 新页，先立契约）· `/planning` 计划与调度（P1 新页：巡航 / 监测计划 / 采集计划并单表）· `/tasklogs` 运行日志（不动） |
-  | 信息收集 | 测绘 | `/enterprise` 企业测绘（P1 换骨架；P3 测绘向导；并入企业身份 / ICP / 数字资产 / 本地文档） |
-  | 信息收集 | 武器库 | `/fingerprints` 指纹库（不动）· `/pocs` POC 与模板（P1 自威胁情报挪入）· `/dictionaries` 字典（P4 三栏式）· `/sources` 数据源（不动） |
-  | 威胁情报 | — | `/intel` 漏洞情报（不动）· `/github-leaks` 代码泄露（P1 自信息收集「发现」挪入；P3 研判工作台）· `/watch` 关注与订阅（不动） |
+  | 信息收集 | 资产 | `/projects` 资产组（✅ 2026-12-27：P1 改称；🔶 P2 `/seeds` 并为「资产范围」页签、`/verifications` 并入）· `/assets` 资产搜索（✅ 2026-12-27：P1 改称；🔶 P2 补维度页签 ＋ 四档范围检索）· `/events` 变更时间线（不动）· `/topology` 资产图谱（不动）· `/vulnerabilities` 资产漏洞（✅ 2026-12-27：P1 自「发现」工作区挪入，页面不动） |
+  | 信息收集 | 任务 | `/tasks` 任务管理（✅ 2026-12-27：P1 列表改形，规格 §6.9）· `/policies` 策略（✅ 2026-12-27：P1 新页，规格 §6.6）· `/planning` 计划与调度（✅ 2026-12-27：P1 新页——巡航 / 站点巡检 / 采集计划并单表，规格 §6.7）· `/tasklogs` 运行日志（不动） |
+  | 信息收集 | 测绘 | `/enterprise` 企业测绘（✅ 2026-12-27：P1 改称换骨架、自「项目」工作区挪入「测绘」；🔶 P2 并入数字资产 / 备案 / 本地文档；🔶 P3 测绘向导） |
+  | 信息收集 | 武器库 | `/fingerprints` 指纹库（不动）· `/pocs` POC 与模板（✅ 2026-12-27：P1 自威胁情报挪入、改称「POC 与模板」，页面充实 🔶 P3/P4）· `/dictionaries` 字典（不动；🔶 P4 三栏式）· `/sources` 数据源（不动） |
+  | 威胁情报 | — | `/intel` 漏洞情报（不动）· `/github-leaks` 代码泄露（✅ 2026-12-27：P1 自信息收集「发现」挪入、改称「代码泄露」，页面充实 🔶 P3 研判工作台）· `/watch` 关注与订阅（不动） |
   | 代码审计 | 不变 | ARL 无对应物，本仓独有（`仓库` `提交` `发现` `AI 对话` 四个单页工作区照旧） |
-  | 系统 | 接入 | `/mcp` MCP 中心（P1 新页，先立契约；P5 聚合工具与只读试跑台）· `/users` 用户（不动）· `/audit` 审计日志（不动） |
-  | 系统 | 运维 | `/nodes` 节点（不动）· `/queue` 队列（不动）· `/tools` 工具箱（不动）· `/settings` 设置（P4 五域重组） |
+  | 系统 | 接入 | `/mcp` MCP 中心（✅ 2026-12-27：P1 新页，规格 §6.8；🔶 P5 聚合工具与只读试跑台）· `/users` 用户（✅ 2026-12-27：P1 挪入「接入」，页面不动）· `/audit` 审计日志（✅ 2026-12-27：P1 挪入「接入」，页面不动） |
+  | 系统 | 运维 | `/nodes` 节点（✅ 2026-12-27：P1 挪入「运维」，页面不动）· `/queue` 队列（✅ 2026-12-27：P1 挪入「运维」，页面不动）· `/tools` 工具箱（✅ 2026-12-27：P1 挪入「运维」，页面不动）· `/settings` 设置（✅ 2026-12-27：P1 挪入「运维」，页面不动；🔶 P4 五域重组） |
 
   总览无工作区，页头不留页签；威胁情报的「—」语义不同：无聚合工作区，三个成员页面沿用「单页工作区」
   形态——页头 3 个页签即页面本身、页内无页签条（`nav.ts` 现状即此，P1 挪页不改形态，口径见契约
-  arl-baseline §3）；系统现状「页头页签即页面本身、无页内页签」，P1 拆为「接入」「运维」两个
-  工作区后，成员照常渲染为页内页签。
+  arl-baseline §3）；系统现状「页头页签即页面本身、无页内页签」，✅ 2026-12-27 起拆为「接入」「运维」
+  两个工作区（P1），成员照常渲染为页内页签。
 - 旧条目去向（2026-12-25 收敛，路由保持原址）：`项目管理→项目列表`、`任务管理→任务`、`资产星图→资产图谱`
   （页面 h1 仍为「资产星图」）、`任务日志→运行日志`、`验证状态→站点可达性`、`敏感信息监控→泄露监控`；
-  `接管检测`并入工具箱（`/tools?tab=takeover`）、`执行记录`并入自动巡航「计划批次」（`/cruise?tab=batches`）、
-  `插件管理`下线（`/plugins` → `/tools`）、`原始情报`并入「漏洞情报」工作区的管理员页内切换
-  「原始记录」（`/intel?tab=raw`）、`通知管理`并入 `/watch` 通知中心页签（系统级全局通知移至系统设置）、
-  `关系图谱`移出导航（`/relations` 过渡期保留路由）；个人设置不占侧栏，头像菜单进 `/account`。
-  契约新增去向（✅ 2026-12-27）：导航归属重排在 P1；页级归并与旧地址重定向随对应阶段落地，沿用
-  `frontend/src/App.tsx` 既有 `<Route><Navigate>` 模式——`/seeds` → 资产组「资产范围」页签（P2 归并）、
-  `/verifications` → 资产组、指纹评分（`/assets/fingerprint-scores`）→ 资产搜索、关系图 `/relations` →
-  资产图谱、数字资产 / 备案 / 本地文档（`/digital-assets` 等）→ `/enterprise` 企业测绘、
-  `/cruise` → `/planning`（P1，与「计划与调度」单表同批）。
+  `接管检测`并入工具箱（`/tools?tab=takeover`）、`执行记录`并入「计划批次」（P1 起 `/cruise` 重定向
+  `/planning`，即 `/planning?tab=batches`）、`插件管理`下线（`/plugins` → `/tools`）、`原始情报`并入
+  「漏洞情报」工作区的管理员页内切换「原始记录」（`/intel?tab=raw`）、`通知管理`并入 `/watch` 通知中心
+  页签（系统级全局通知移至系统设置）；个人设置不占侧栏，头像菜单进 `/account`。
+  契约新增去向（✅ 2026-12-27）：导航归属重排与 `/cruise` 重定向在 P1；页级归并随对应阶段落地，沿用
+  `frontend/src/App.tsx` 既有 `<Route><Navigate>` 模式。**P1 起移出导航、路由保留直达**（P2 归并时旧地址
+  才切换重定向）：`/seeds`（P2 → 资产组「资产范围」页签）、`/verifications`（P2 → 资产组）、
+  指纹评分 `/assets/fingerprint-scores`（P2 → 资产搜索）、关系图 `/relations`（P2 → 资产图谱）、
+  数字资产 / 备案 / 本地文档（`/digital-assets` `/local-documents` 等，P2 → `/enterprise` 企业测绘）。
+  **P1 同批重定向**：`/cruise` → `/planning`（原 `?tab=cruise|inspect|batches` 三页签由规划页页签承接）。
 - 移动端 <1024px 隐藏，抽屉导航兜底。
 
 **页内页签**（`WorkspaceTabs`，无 props，固定条：MainLayout 渲染在页头正下方，同工作区切页位置恒定）
 
 - 自行从路由定位「模块 → 工作区」，渲染该工作区成员页面的页签；仅当当前路由精确等于
   某个成员页签路径且成员 ≥2 个时渲染（详情页、单页工作区、总览一律返回 null）。
-- 页面自带的视角切换（如 /cruise 的 巡航任务|发现与巡检|计划批次、/topology 的 星图|关系、
+- 页面自带的视角切换（如 /planning 的 计划|发现与巡检|计划批次——原 /cruise 三页签由规划页承接、
+  /topology 的 星图|关系、
   /watch 的 通知中心|关注清单|订阅规则|推送渠道|命中记录）是页面自身控件，与 WorkspaceTabs 并存、互不替代。
 
 **顶栏其余**（52px，`bg.page`，底边 1px `line.default`）
@@ -254,7 +257,7 @@ export default {
 - 流式宽度，上 24px、左右 40px；≥1920px 时左右可放宽到 48px。
 - 页面骨架统一：标题行（标题 + 副标题 + 右侧动作）→ 指标卡 → 主体（工作区页内页签已上移为页头下方的固定条，不再属于页面）。
 
-## 4. 信息架构与路由（✅ 2026-12-25 随三层导航重排：路由保持原址，旧地址一律重定向；✅ 2026-12-27 契约目标路由见下，未实现条目先立契约、P1 落地）
+## 4. 信息架构与路由（✅ 2026-12-25 随三层导航重排：路由保持原址，旧地址一律重定向；✅ 2026-12-27 P1 路由定案：`/policies` `/planning` `/mcp` 三页 P1 实现（规格 §6.6–§6.8），`/cruise` 重定向 `/planning`，被归并页路由保留至 P2）
 
 | 路由 | 页面 | 原型 | 入口 |
 | --- | --- | --- | --- |
@@ -263,9 +266,10 @@ export default {
 | `/intel/:vpId?tab=overview\|http\|detect\|source` | 漏洞详情 | P03–P06 | 列表行、首页 feed、全局搜索 |
 | `/watch?tab=center\|list\|rules\|channels\|hits` | 通知推送与关注产品监控（五段页签：通知中心｜关注清单｜订阅规则｜推送渠道｜命中记录） | P07–P08 | 侧栏「威胁情报」工作区「关注与订阅」、顶栏通知「查看全部」 |
 | `/projects` `/assets` `/intel` `/nodes` … | 各模块与工作区的落地页 | 无 | 侧栏模块、页头工作区点击跳转 |
-| `/policies` | 策略：`task_templates` 提升为独立策略页（三档预设＝fast/normal/deep 快速/标准/完整发现，ARL 原生在下发弹窗 `TaskList.vue:1258-1267`；四面板＝域名与资产发现/端口与服务/Web 发现/漏洞与风险扫描，`Policy.vue:82-107`；＋ 立即下发——定义见 arl-baseline §2 policy 行） | 无 | **P1 未实现，先立契约**（arl-baseline §2/§3）；落地后挂信息收集「任务」工作区 |
-| `/planning` | 计划与调度：巡航 / 监测计划 / 采集计划并单表；`/cruise` 重定向至此 | 无 | **P1 未实现，先立契约**（arl-baseline §2/§3）；落地后挂信息收集「任务」工作区 |
-| `/mcp` | MCP 中心：工具 / 密钥 / 审计 / 只读试跑台独立页（治理面板自设置页拆出） | 无 | **P1 未实现，先立契约**（arl-baseline §2/§3）；落地后挂系统「接入」工作区 |
+| `/policies` | 策略：`task_templates` 提升为独立策略页，规格 §6.6（三档预设＝fast/normal/deep 快速/标准/完整发现，ARL 原生在下发弹窗 `TaskList.vue:1258-1267`；四面板＝域名与资产发现/端口与服务/Web 发现/漏洞与风险扫描，`Policy.vue:82-107`；＋ 立即下发——定义见 arl-baseline §2 policy 行） | 无 | ✅ 2026-12-27 P1 实现，挂信息收集「任务」工作区 |
+| `/planning` | 计划与调度：巡航 / 站点巡检 / 采集计划并单表，规格 §6.7；`/cruise` 重定向至此（原 `?tab=cruise\|inspect\|batches` 三页签由本页页签承接） | 无 | ✅ 2026-12-27 P1 实现，挂信息收集「任务」工作区 |
+| `/mcp` | MCP 中心：接入 / 调用审计 / 密钥 / 安全策略四页签，规格 §6.8（接入与治理面板自设置页拆出） | 无 | ✅ 2026-12-27 P1 实现，挂系统「接入」工作区（🔶 P5 聚合工具与只读试跑台） |
+| `/seeds` `/verifications` `/digital-assets` `/local-documents` `/relations` `/assets/fingerprint-scores` | 被归并页：P1 起移出导航、路由保留直达；P2 分别并入资产组（资产范围 / 站点可达性）、`/enterprise` 企业测绘、`/topology` 资产图谱、`/assets` 资产搜索后旧地址重定向 | 无 | 旧深链直达，导航内不再出现 |
 | `/account` | 个人设置 | 无 | 顶栏用户菜单 |
 | 通知中心（弹层） | 未读与历史站内通知 | 无 | 图标栏铃铛 |
 | 全局搜索（命令面板） | 跨漏洞情报 / 站点资产 / 任务 / 项目 | 无 | 顶栏搜索框、`⌘K` |
@@ -273,14 +277,19 @@ export default {
 | `/dashboard` `/asset-overview` `/sentinel` | 旧地址，分别重定向到 `/?view=assets`、`/?view=assets`、`/?view=sentinel` | 无 | 兼容旧深链（通知 / MCP / 收藏） |
 | `/notify` | 旧通知页，重定向到 `/watch?tab=center` | 无 | 兼容旧深链 |
 | `/vuln-intel` | 旧原始情报，重定向到 `/intel?tab=raw` | 无 | 兼容旧深链 |
-| `/runs` `/takeover` `/plugins` | 旧执行记录 / 接管检测 / 插件管理，分别重定向到 `/cruise?tab=batches`、`/tools?tab=takeover`、`/tools` | 无 | 兼容旧深链 |
+| `/cruise` | 旧自动巡航页，重定向到 `/planning`（P1 同批上线，规格 §6.7） | 无 | 兼容旧深链 |
+| `/runs` `/takeover` `/plugins` | 旧执行记录 / 接管检测 / 插件管理，分别重定向到 `/planning?tab=batches`（P1 起随 `/cruise` 改道）、`/tools?tab=takeover`、`/tools` | 无 | 兼容旧深链 |
 | `/sentinel/audit/tasks` `/sentinel/audit/results` `/sentinel/audit/artifacts` | 旧分析任务 / 分析结果 / 分析产物，分别重定向到 `/sentinel/repos`、`/sentinel/commits`、`/sentinel/high-risk?tab=artifacts` | 无 | 兼容旧深链 |
 
 - 详情页 Tab 写进 URL，刷新与分享后停在原 Tab；列表筛选条件同样进 query string。
 - 页面全部懒加载（`lazy(() => import(...)))`），沿用 4zreark `App.tsx` 的写法。
-- 契约目标路由（✅ 2026-12-27）：`/policies`、`/planning`、`/mcp` 当前均未实现（`App.tsx` 无此路由），
-  先立契约、P1 建骨架挂进 `nav.ts`；`/enterprise` 已有路由（现为企业身份页，`App.tsx:194`），P1 换骨架为
-  企业测绘合并页。被并入页面的旧地址一律重定向，去向与阶段见 §3。
+- P1 路由落地清单（✅ 2026-12-27，页面规格见 §6.6–§6.9；✅ 当日实现）：`frontend/src/App.tsx` 新增 `/policies`、
+  `/planning`、`/mcp` 三条路由并挂进 `nav.ts`；`/cruise` 改为
+  `<Navigate to="/planning" replace>`，页签值 `cruise|inspect|batches` 由规划页
+  `?tab=` 同名承接（原 `pages/cruise/` 随之删除，内容平移至 `pages/planning/components/`）；
+  `/enterprise` 已有路由（现为企业测绘页）；`/seeds`、`/verifications`、`/digital-assets`、
+  `/local-documents`、`/relations`、`/assets/fingerprint-scores` 六条路由保留、移出导航，P2 归并时再切换
+  重定向（去向见 §3）；其余旧地址重定向沿用既有 `<Route><Navigate>` 模式。
 
 ## 5. 通用组件
 
@@ -651,6 +660,171 @@ RealTimeMonitor（系统健康监控，后续归入「系统」域，暂不在�
 | 指纹库「候选待审」（✅ 2026-12-25） | 指纹库页标题行右侧分段 `[指纹规则｜候选待审]`。候选视图：一行说明（被动学习口径：同 favicon 站点簇，确认才参与匹配，每 6 小时自动分析）＋ "立即分析"次按钮（仅管理员）＋ 待审计数。表格列：名称建议（空则显示"未识别（确认时需填写）"）、表达式（等宽）、站点数（含"未命中 N"副文）、样例站点（host 顿号拼接）、发现时间、操作（确认主按钮 ＋ 驳回次按钮，仅管理员）。"确认"打开弹窗：规则名输入框（预填建议名，唯一）、表达式只读预览、样例站点列表（含各簇命中统计）；确认成功 toast"已确认为 learned 规则，立即参与匹配"，驳回 toast"已驳回，该候选不再复现"。空状态"暂无待审候选：跑几轮采集后再分析"。规则视图 learned 行操作列加「发布到模板仓」（二次确认，令牌未配置时置灰并提示去设置），来源列带发布徽标（排队中 / 已发布 commit 前 7 位 / 失败） |
 | 情报模块设置（✅） | `/intel` 标题行的齿轮按钮（仅管理员）打开弹窗，标题"情报模块设置"。内容是一张开关清单，按采集 → 富化 → 分析 → 出网 → 对外的固定顺序：内核情报同步、近期高危快通道、GitHub PoC 仓库检索（高危待捕）、FIRST EPSS 评分同步、统一实体归并、AI 研判、AI 研判触发范围（下拉：仅手动 / 新增高危 / 仅严重）、L2 AI 代码审计、新载体自动归档、排查语句定时生成、载体发布到模板仓。每行左侧中文名称（13，`ink.1`）＋ 一行说明（12，`ink.5`，写清这个开关打开后会发生什么），右侧 Switch；标签与顺序取自接口 `module_switches`，不在前端另抄文案。属于硬规则 4 的危险能力（AI 用量 / 出网抓取 / 对外推送）名称后带琥珀色 `需审计` 芯片，打开时弹 `useConfirm` 二次确认并写操作日志。底部"保存"主按钮；保存成功后 toast"情报模块设置已保存"，多数开关下一轮调度生效，即时生效的在说明里注明。加载与读取失败各给独立状态，失败带重试入口 |
 
+### 6.6 策略页 `/policies`（✅ 2026-12-27，P1 实现，部分偏离已登记；ARL 对齐见 arl-baseline §2 policy 行）
+
+**目标**：把「任务模板」（`task_templates`，`docs/sql/schema_init.sql:141`）提升为独立策略页，页面语法对齐
+ARL `Policy.vue`：三档预设 ＋ 四面板 ＋ 立即下发。挂信息收集「任务」工作区，页内无页签；角色档沿用任务
+工作区（OPS），接口权限沿用既有 `task:read` / `task:write`（`router/router.go:392-396`）。
+
+**标题行**：`策略` ＋ 副标题"可复用的下发配置：扫什么、扫多深、跳过什么"；右侧主按钮 `+ 新建策略`。
+
+**列表**（DataTable，§5.7）：列＝名称（13/600，`ink.1`）｜配置摘要（芯片组）｜更新时间（等宽 12，`ink.4`）｜操作。
+
+- 配置摘要芯片（MetricChip 规格）：预设档一枚（`快速侦查` / `常规探测` / `深度全量`，选中态反色）＋
+  模块芯片若干（`子域` `端口` `指纹` `爬虫` `服务识别` `文件泄露` `目录` …，按 `config.scan_types` 展示）；
+  含漏洞相关模块时追加琥珀 `含漏洞模块` 提示芯片。
+- 操作列三个动作：`立即下发`（主操作）· `编辑` · `删除`（`useConfirm`，§9.8）。
+- 空状态（§5.17）："还没有策略。新建一个，或从三档预设快速开始。"
+
+**新建 / 编辑弹窗**（表单行高 40px，风格同 §5.16）：
+
+1. **基础信息**：名称（必填）｜说明（可选）。
+2. **三档预设**（单选 chips，选中反色；选中即按下行展开面板默认值，用户随后可逐项改）：
+
+   | 预设 | 内容 | 跳过 CDN |
+   | --- | --- | --- |
+   | `快速侦查` | 子域枚举 ＋ 端口扫描 ＋ 指纹 ＋ 爬虫 | 开（`skip_cdn: true`） |
+   | `常规探测` | 快速侦查 ＋ 服务识别 ＋ SSL 证书（🔶 P2，见下） ＋ 文件泄露 | 开（`skip_cdn: true`） |
+   | `深度全量` | 全部模块（再加目录扫描、暴露面探测、存量线索、子域名接管、虚拟主机） | 关（`skip_cdn: false`，选中时弹 `useConfirm`：关闭 CDN 过滤会显著放大请求量与误报） |
+
+   预设中文文案对应 ARL 的 fast / normal / deep（arl-baseline §2）。
+   ✅ 「跳过 CDN」已落任务级键：`TaskConfig.skip_cdn`（`models/task.go`，JSON 存储，不动表），
+   执行器在 `prepareStreamConfig` 统一消费（放在 `applyScanTypes` 之后，显式 false 赢过模块装配
+   的「有端口扫描默认跳过」兜底）；`nil`＝沿用执行器按任务类型硬编码的历史预设。
+   🔶 「SSL 证书」模块键 **P2**：管线没有证书采集模块（`service/pipeline/module_set.go` 无对应
+   scan_types），无键可落——预设与面板都不放「SSL 证书」入口，避免假开关；等管线证书模块落地后
+   随 `scan_types` 一并补。
+3. **四面板**（弹窗主体四个 SectionCard，字段绑定 `TaskConfig`，`models/task.go:102`；模块全集见
+   `TaskCreateForm.tsx:14-27`）：
+
+   | 面板 | 字段（TaskConfig） |
+   | --- | --- |
+   | 域名与资产发现 | 子域枚举（`scan_types: subdomain`）、子域字典（`subdomain_dict_id`）、被动收集（`use_passive`）、置换与产物（`subdomain_permute` / `subdomain_artifacts`）、第三方 API（`use_thirdparty` ＋ `thirdparty_sources` 多选）、每引擎查询上限（`engine_query_max_per_engine`） |
+   | 端口与服务 | 端口扫描（`port_scan`）、模式（`port_scan_mode: quick/full/top1000/custom`）、范围（`port_range`）、服务识别（`service_detect`）、跳过 CDN（`skip_cdn`，✅ 已落键） |
+   | Web 深度探测 | 爬虫深度 / 页数 / 跟随重定向（`max_depth` / `max_pages` / `follow_redirect`）、目录扫描（`dir_scan` ＋ `dir_dict_id` / `extensions`）、文件泄露（`file_leak`）、单目标节奏（`rate_per_sec` / `target_delay_ms`） |
+   | 漏洞与风险 | 漏洞扫描（`vuln_scan`）、POC 范围（`poc_ids` / `poc_tags`）、严重度过滤（`severity_filter`）、暴露面探测（`exposure_scan`）。**漏洞相关默认全关（硬规则 4）**：开启「漏洞扫描」需管理员确认并写操作日志；gogo POC 不在本页暴露（基座默认 false，不经策略放行） |
+
+4. 底部 `保存` 主按钮；编辑已关联下发的策略时提示"仅影响之后下发的任务"。
+
+**立即下发**：行内 `立即下发` 打开轻量表单——归属资产组 ＋ 目标（`targets` ＋ `target_type`）＋ 任务名
+（默认 `策略名 · MM-DD`）；提交走既有 `POST /api/tasks/from-template`
+（`templateApi.createTask`，`frontend/src/api/tasks.ts:390`），成功后 toast ＋ 跳 `/tasks`。下发不回写策略。
+下发前两道前端守卫（✅ 2026-12-27）：① `type` 非 custom 且 `scan_types` 为多模块组合的旧「任务模板」
+直接拒绝下发并引导先编辑保存（`/tasks/from-template` 按模板原 `type` 建任务，固定类型分支按硬编码配置
+执行、忽略 `scan_types`，仅 custom 走 `applyScanTypes` 装配，`service/task_executor.go:942-949`）；
+② `scan_types` 含 `vuln_scan` 时弹 `useConfirm`（文案同漏洞开关确认——编辑器侧确认只拦创建，拦不到下发）。
+
+### 6.7 计划与调度 `/planning`（✅ 2026-12-27，P1 实现；ARL 对齐见 arl-baseline §2 task_schedule 行）
+
+**目标**：把三套并列的调度面——自动巡航（`cruise_tasks`）、站点巡检（资产巡航 v2 ＋ `monitoring_plans`）、
+采集计划（`collection_plans`）——并成一张管理表。**表不合并**：后端收 `service/schedule` 门面
+（arl-baseline §2/§6 P1），前端单表按源聚合渲染。`/cruise` P1 起重定向至本页。
+
+**页内页签**（页面自带视角切换，写 `?tab=`，承接原 `/cruise` 三页签值）：`计划`（`?tab=cruise`，默认；
+URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计划批次`（`?tab=batches`）。
+
+**统一计划表**（`计划` 页签主体，DataTable）：
+
+- 行＝一条计划，三源聚合：巡航（`GET /api/cruises`，`router/router.go:1037`）、站点巡检（资产巡航 v2
+  总览，现「发现与巡检」页签数据源）、采集计划（`GET /api/collection/plans`，
+  `frontend/src/api/collection.ts:52`）。
+- 列：类型（胶囊）｜名称｜归属资产组｜节奏（cron / 间隔，等宽）｜状态｜最近执行｜操作。
+- **类型胶囊**（复用 §2.2 既有语义色，不新增颜色）：`巡航`（info 蓝）｜`巡检`（ok 绿）｜`采集`（warn 琥珀）；
+  点胶囊＝按类型筛选。
+- **状态筛选芯片**（§5.3，单选，写 `?status=`）：`全部`｜`启用`｜`停用`｜`异常`（最近执行失败）；
+  类型与状态都写 URL，刷新与分享后还原。
+- 总数"共 N 条计划"放筛选条右端；按最近执行倒序。
+- 空状态："还没有计划。到策略页选一档预设，或在资产组里开启巡航。"
+
+**操作映射既有 API**（不新造后端；✅ 2026-12-27 全部落地）：
+
+| 类型 | 操作 | API |
+| --- | --- | --- |
+| 巡航 | 启用 / 停用 | `POST /api/cruises/:id/enable` `disable`（`router/router.go:1046-1047`） |
+| 巡航 | 立即执行 | `POST /api/cruises/:id/run`（`router/router.go:1048`） |
+| 巡航 | 编辑 / 删除 | `PUT` / `DELETE /api/cruises/:id`（删除走 `useConfirm`；编辑弹窗为 `pages/planning/components/CruiseEditDialog`，自原 /cruise 页平移） |
+| 巡航 | 运行日志 | `GET /api/cruises/:id/logs`，弹层 `pages/planning/components/CruiseLogsDialog`（自原 /cruise 页平移） |
+| 巡检 | 启用 / 停用 | 计划级 `PUT /api/plans/:id`（`projectApi.updatePlan`）——统一行状态取 `plan.enabled`，行与开关同一实体；项目级暂停/恢复（`projectApi.pause` / `resume`）在「发现与巡检」页签总览，口径不同并存（🔶 修订：原定项目级，实现时确认计划级更贴切后回写本表） |
+| 采集 | 查看 | `GET /api/collection/plans/:id`（`frontend/src/api/collection.ts:60`）；采集计划的创建与配置仍在项目侧，本表只做一览与跳转 |
+
+**发现与巡检 / 计划批次页签**（✅ 2026-12-27 落地）：内容自原 `/cruise` 同名页签平移（发现与巡检＝
+资产巡航 v2 总览 `pages/planning/components/InspectOverviewPanel`、计划批次＝治理计划执行批次
+`pages/planning/components/PlanRunsPanel`），不在本文另立规格。自动刷新沿用现行为——巡检总览仅
+页签激活时 60s 轮询；计划表随筛选变更重取，不做后台轮播（§9.9）。
+
+### 6.8 MCP 中心 `/mcp`（✅ 2026-12-27，P1 实现；ARL 对齐见 arl-baseline §2 MCP 中心行）
+
+**目标**：把埋在系统设置里的 MCP 接入与治理面（`SettingsPage.tsx:615-636`）拆为独立页，挂系统「接入」
+工作区；整页管理员可见（沿用现门槛）。🔶 P5 再加聚合工具与只读试跑台（arl-baseline §6）。
+
+**标题行**：`MCP 中心` ＋ 副标题"外部 agent 访问本平台的唯一入口：工具目录、密钥、调用审计与限流策略"；
+右上角分段四页签（写 `?tab=`，默认接入）：`接入`｜`调用审计`｜`密钥`｜`安全策略`。
+
+**接入页签**（默认）：
+
+- 端点卡：`MCP 端点（Streamable HTTP）` ＋ 端点 URL（`{origin}/api/mcp`，等宽，`router/router.go:92-94`）
+  ＋ `复制`——复用现 `MCPAccessPanel` 端点行（`frontend/src/components/settings/MCPAccessPanel.tsx:287-295`）。
+- 客户端配置片段：只读 CodeViewer（§5.10）给通用 / Cursor / Claude Code 三份 JSON 配置片段
+  （分段控件切换），密钥一律 `<YOUR_API_KEY>` 占位，**片段永不包含真实密钥**（§9.5）；头部 `复制片段`
+  次按钮。
+- 引导行："先在「密钥」页签创建 API Key（前缀 `zr_`），再把端点与密钥填进客户端。"
+- 工具目录卡：按组折叠列出工具名与说明（只读；启停在「安全策略」页签）。
+
+**调用审计页签**：MCP 工具调用逐次落操作日志（`Module="MCP"`、`Action="mcp:<工具名>"`，
+`service/mcp_service.go:407-419`），本页签即其过滤视图。
+
+- 数据：`GET /api/audit`（固定 `module=MCP`，另恒带 `action=mcp:` 前缀——中间件同时会把 `/api/mcp`
+  与 `/api/api-keys` 的 HTTP 写操作记成 `Module="MCP 接入"`，只按 module 过滤会混入噪音）。
+  `auditApi.list` 支持 `module` / `action` / `username` / `status` / `start` / `end` 筛选
+  （`start`/`end` 过滤 `created_at`，RFC3339 或 YYYY-MM-DD，`api/audit_handler.go`）。
+- 筛选：时间范围（日粒度 RangePicker）｜工具下拉（按 `action=mcp:*`）｜调用方（Key 名称）｜
+  结果（成功 / 失败）；筛选写本页 URL。
+- 表列：时间（等宽）｜调用方（`apikey:<名称>`）｜工具（剥掉 `mcp:` 前缀显示）｜Key 前缀｜
+  结果（成功 `ok` / 失败 `poison` 胶囊）｜详情（scopes）。
+- 导出：客户端 CSV（按当前筛选逐页拉取，上限 1000 行；公式注入防护见 `lib/csv.ts`）。
+
+**密钥页签**：复用现有 API Key 管理（`apiKeyApi`，`/api-keys` CRUD，
+`frontend/src/api/apiKeys.ts:72-81`）；创建一次性显示完整 Key，界面只存掩码（§9.5）。
+`MCPAccessPanel` 的密钥区拆为共享组件 `components/settings/ApiKeyManager.tsx`，本页签与设置页
+「MCP 接入」页签共用同一实现（🔶 设置页原「MCP 接入」「MCP 治理」页签的移除与入口指向 `/mcp`
+待迁移，当前两处并存）。
+
+**安全策略页签**：复用 `MCPGovernancePanel`——工具启停（`PUT /api/mcp-governance/tools/:name`）＋ 速率
+配额（`PUT /api/mcp-governance/rate-limit`，`router/router.go:141-143`）。启停与配额改动即时生效并写
+操作日志（现组件行为）。
+
+### 6.9 任务管理改形 `/tasks`（✅ 2026-12-27，P1 实现；ARL 对齐见 arl-baseline §2 task 行 ＋ §5 步骤 3）
+
+**目标**：列表形态对齐 ARL `TaskList.vue`：阶段名状态、指标卡即筛选、筛选进 URL、批量操作。页面骨架
+（标题行「任务管理」＋ 创建任务）不动，只改下列四点。
+
+**状态列「进行中 · 阶段名」**：
+
+- 运行中任务的状态胶囊后拼当前阶段，列表状态列显示 `进行中 · 子域枚举`（现标签「运行中」
+  `taskMeta.ts:10` 在列表里改显「进行中」；筛选与指标卡仍用「运行中」）。阶段名取
+  `progress_details.current_module`（`models/task.go:76`；页面已在读该字段，
+  `frontend/src/pages/tasks/TasksPage.tsx:188-193`），显示用中文模块名（沿用任务创建页的模块文案
+  `TaskCreateForm.tsx:14-27`），无映射回退原值。
+- 其余状态文案不变（`taskMeta.ts` 的 `TASK_STATUS_LABELS`：等待中 / 已暂停 / 已完成 / 失败 / 已取消）。
+
+**指标卡点击即筛选**：
+
+- 标题行下新增指标卡一行（§5.5 形态）：运行中 / 已完成 / 失败 / 已暂停 等，数值来自列表接口统计。
+- 整卡可点：点击＝切换对应状态筛选，再点取消；激活卡描边高亮。数值必须来自接口、失败不显示 0（§5.5）。
+
+**筛选写 URL**（✅ 2026-12-27 落地）：状态 / 任务类型 / 归属资产组 / 关键词写入 query string
+（`?status=&type=&project_id=&q=`，`TasksPage.tsx`），刷新与分享后还原；无筛选时参数省略。
+任务类型取值白名单即 `taskMeta.TASK_TYPE_LABELS` 的键集，非法值回落「全部」。
+
+**批量操作条**：
+
+- 表格加多选列（表头全选 ＋ 行复选）；选中 ≥1 行时筛选条下方出现操作条：`已选 N 项` ＋ `暂停` `停止`
+  `删除` ＋ `取消选择`。
+- 三个动作都走 `useConfirm` 二次确认（§9.8），确认框写明影响范围（如"将停止 3 个运行中任务"）。
+- 操作映射既有单任务接口逐行执行：`POST /api/tasks/:id/pause`、`POST /api/tasks/:id/cancel`、
+  `DELETE /api/tasks/:id`（`frontend/src/api/tasks.ts:290-303`）；完成后失效列表查询，toast 汇总
+  "成功 X · 失败 Y"，失败的行保留选中。不新增批量后端接口（P1 不改后端契约）。
+
 ## 7. 图表规范
 
 - **7.1 按日堆叠柱**：柱宽 12px、顶端圆角 2px、段间不留缝；y 轴刻度线 `#1F1F1F`，刻度文字 11px 等宽 `ink.5`；x 轴 `MM-DD`；图例为 10px 色块 ＋ 12px 文字，放绘图区右上。
@@ -690,6 +864,32 @@ RealTimeMonitor（系统健康监控，后续归入「系统」域，暂不在�
 | 画像 | 资产画像 | 详情抽屉 |
 | 纳管 | 纳管 | 已确认资产 |
 | 武器库 | 武器库 | 指纹 / POC / 字典 / 数据源 |
+
+**P1 术语落实清单**（✅ 2026-12-27；按契约 §4 只改界面文案，不动代码结构与路由路径；位置为当前代码实测）：
+
+| 位置 | 现文案 | P1 改为 |
+| --- | --- | --- |
+| 侧栏模块名 | 总览 / 信息收集 / 代码审计 / 威胁情报 / 系统 | 不变 |
+| 页头工作区页签（`nav.ts` workspace label，信息收集） | 「项目」「任务」「资产」「发现」「配置」 | 四个工作区「资产」「任务」「测绘」「武器库」——「项目」改称「资产」并接管 `/vulnerabilities`；「发现」「配置」撤销、成员按 §3 树重排；`/enterprise` 自「项目」挪出单独成「测绘」 |
+| 页头工作区页签（系统） | 「节点」「队列」「工具箱」「设置」「用户」「审计日志」六个单页工作区 | 「接入」（`/mcp` `/users` `/audit`）＋「运维」（`/nodes` `/queue` `/tools` `/settings`）两个工作区 |
+| 页内页签（`nav.ts` tab label） | 「项目列表」（`/projects`） | 「资产组」 |
+| 页内页签 | 「资产探索」（`/assets`） | 「资产搜索」 |
+| 页内页签 | 「企业身份」（`/enterprise`） | 「企业测绘」 |
+| 页内页签 | 「泄露监控」（`/github-leaks`，信息收集「发现」） | 「代码泄露」（挪威胁情报） |
+| 页内页签 | 「POC/模板库」（`/pocs`，威胁情报） | 「POC 与模板」（挪武器库） |
+| 页面标题 | 「项目列表」（`ProjectsPage.tsx:172`） | 「资产组」 |
+| 页面标题 | 「资产探索」（`AssetsPage.tsx:983`） | 「资产搜索」 |
+| 页面标题 | 「企业身份」（`EnterprisePage.tsx:558`） | 「企业测绘」 |
+| 页面标题 | 「自动巡航」（原 `CruisePage.tsx:694`，页面已删） | 「计划与调度」（页面迁 `/planning`，规格 §6.7） |
+| 弹窗标题 | 「任务模板」（`TaskTemplatesDialog.tsx:147`） | 「策略」 |
+| 任务创建表单 | 「从模板创建」（`TaskCreateForm.tsx:347`）、占位「不使用模板」（`:359`） | 「从策略创建」/「不使用策略」 |
+
+标题不改的：`任务管理`（`TasksPage.tsx:287`，契约 §3 树即「任务管理」）、`运行日志`、`指纹库`、`字典`、
+`数据源`、`变更时间线`、`资产图谱`、`资产漏洞`、`漏洞情报`、`关注与订阅`、`用户`、`审计日志`、
+`节点`、`队列`、`工具箱`、`设置`。P1 移出导航的页面（`/seeds` 种子、`/digital-assets` 数字资产、
+`/local-documents` 本地文档、`/verifications` 站点可达性、`/relations` 关系图、`/assets/fingerprint-scores`
+指纹评分）文案不动，P2 归并时随宿主页一并改称；🔶 P2 落地的术语（集团 `project_groups`、资产画像抽屉）
+不在本清单。
 
 **格式**：
 

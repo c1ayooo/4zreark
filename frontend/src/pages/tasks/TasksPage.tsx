@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
-import {keepPreviousData, useQuery, useMutation, useQueryClient} from '@tanstack/react-query'
+import { useCallback, useEffect, useState } from 'react'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { taskApi, Task } from '@/api/tasks'
+import { projectApi } from '@/api/projects'
 import { Button, Input, Progress, Select, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
 import { useToast } from '@/components/ui/use-toast'
 import EmptyState from '@/components/common/EmptyState'
 import { PulseDot } from '@/components/common/PulseDot'
+import StatCard from '@/components/intel/StatCard'
 import { cn, formatDate, getStatusColor } from '@/lib/utils'
 import {
   Plus,
@@ -17,30 +20,110 @@ import {
   Square,
   RefreshCw,
   RotateCw,
+  X,
+  Activity,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  ListChecks,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import TaskCreateDialog from '@/components/tasks/TaskCreateDialog'
-import { getStatusLabel } from './taskMeta'
+import {
+  TASK_STATUS_LABELS,
+  TASK_TYPE_LABELS,
+  getListStatusLabel,
+  getModuleLabel,
+  getRunningStage,
+} from './taskMeta'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { getErrorMessage } from '@/lib/errors'
+
+// URL 状态筛选的合法值（?status=），非法值回落「全部」
+const STATUS_VALUES = Object.keys(TASK_STATUS_LABELS)
+// URL 任务类型筛选的合法值（?type=），非法值回落「全部」
+const TYPE_VALUES = Object.keys(TASK_TYPE_LABELS)
+
+// 指标卡定义：值来自 /tasks/stats 接口的 by_status 聚合
+//（§5.5 数值必须来自接口，失败显示 — 不显示 0）；key 同时是 ?status= 的筛选值
+const STAT_CARDS: { key: string; label: string; icon: LucideIcon }[] = [
+  { key: 'all', label: '全部任务', icon: ListChecks },
+  { key: 'running', label: '运行中', icon: Activity },
+  { key: 'pending', label: '等待中', icon: Clock },
+  { key: 'paused', label: '已暂停', icon: Pause },
+  { key: 'completed', label: '已完成', icon: CheckCircle2 },
+  { key: 'failed', label: '失败', icon: XCircle },
+]
 
 export default function TasksPage() {
   const { toast } = useToast()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  // 筛选状态进 URL（?q=&status=&type=&project_id=，§6.9）：初始从 URL 读，
+  // 变更后回写，刷新 / 分享链接 / 从任务详情返回都还原完整视图。
+  const urlQ = searchParams.get('q') || ''
+  const urlStatus = searchParams.get('status')
+  const urlType = searchParams.get('type')
+  const urlProjectId = searchParams.get('project_id') || ''
+  const [search, setSearch] = useState(urlQ)
+  const [statusFilter, setStatusFilter] = useState<string>(() =>
+    urlStatus && STATUS_VALUES.includes(urlStatus) ? urlStatus : 'all',
+  )
+  const [typeFilter, setTypeFilter] = useState<string>(() =>
+    urlType && TYPE_VALUES.includes(urlType) ? urlType : '',
+  )
+  const [projectFilter, setProjectFilter] = useState<string>(urlProjectId)
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined])
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  // 批量选择：只在当前列表页内有效，翻页/换筛选时清空（跨页批量误伤面大）
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [batchPending, setBatchPending] = useState(false)
   const cursor = cursorStack[cursorStack.length - 1]
   const page = cursorStack.length
 
+  // 归属资产组筛选下拉（?project_id=）：全量清单做映射
+  const projectsQuery = useQuery({
+    queryKey: ['projects'],
+    queryFn: () => projectApi.list(),
+    staleTime: 60_000,
+  })
+
+  // 外部入口改了 URL 上的 q（导航全局搜索等）：同步进输入框
+  useEffect(() => {
+    if (urlQ !== search) setSearch(urlQ)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlQ])
+
+  // 回写 URL：无筛选时参数省略
+  useEffect(() => {
+    const next = new URLSearchParams()
+    if (search) next.set('q', search)
+    if (statusFilter !== 'all') next.set('status', statusFilter)
+    if (typeFilter) next.set('type', typeFilter)
+    if (projectFilter) next.set('project_id', projectFilter)
+    setSearchParams(next, { replace: true })
+  }, [search, statusFilter, typeFilter, projectFilter, setSearchParams])
+
   useEffect(() => {
     setCursorStack([undefined])
-  }, [search, statusFilter])
+  }, [search, statusFilter, typeFilter, projectFilter])
+
+  // 换筛选或翻页都清空选择：批量操作只对当前可见列表生效，跨页选择误伤面大
+  useEffect(() => {
+    setSelectedIds([])
+  }, [search, statusFilter, typeFilter, projectFilter, cursor])
+
+  // 列表与指标卡同源刷新：任何任务状态变化后两者一起失效
+  const refreshLists = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['tasks'] })
+    queryClient.invalidateQueries({ queryKey: ['task-stats'] })
+  }, [queryClient])
 
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ['tasks', cursor, search, statusFilter],
+    queryKey: ['tasks', cursor, search, statusFilter, typeFilter, projectFilter],
     // 切筛选/翻页时保留上一份数据渲染，列表不塌陷（消除点击闪烁）
     placeholderData: keepPreviousData,
     queryFn: () =>
@@ -49,6 +132,8 @@ export default function TasksPage() {
         pageSize: 10,
         search,
         status: statusFilter === 'all' ? undefined : statusFilter,
+        type: typeFilter || undefined,
+        projectId: projectFilter ? Number(projectFilter) : undefined,
       }),
     refetchInterval: (query) => {
       // 只有存在运行中/排队的任务才自动刷新，列表静止时不打后端
@@ -61,7 +146,7 @@ export default function TasksPage() {
     mutationFn: taskApi.startTask,
     onSuccess: () => {
       toast({ title: '任务已启动' })
-      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      refreshLists()
     },
     onError: (e) => {
       toast({ title: getErrorMessage(e, '启动任务失败'), variant: 'destructive' })
@@ -72,7 +157,7 @@ export default function TasksPage() {
     mutationFn: taskApi.pauseTask,
     onSuccess: () => {
       toast({ title: '任务已暂停' })
-      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      refreshLists()
     },
     onError: (e) => {
       toast({ title: getErrorMessage(e, '暂停任务失败'), variant: 'destructive' })
@@ -83,7 +168,7 @@ export default function TasksPage() {
     mutationFn: taskApi.cancelTask,
     onSuccess: () => {
       toast({ title: '任务已取消' })
-      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      refreshLists()
     },
     onError: (e) => {
       toast({ title: getErrorMessage(e, '取消任务失败'), variant: 'destructive' })
@@ -94,7 +179,7 @@ export default function TasksPage() {
     mutationFn: taskApi.resumeTask,
     onSuccess: () => {
       toast({ title: '任务已恢复' })
-      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      refreshLists()
     },
     onError: (e) => {
       toast({ title: getErrorMessage(e, '恢复任务失败'), variant: 'destructive' })
@@ -105,7 +190,7 @@ export default function TasksPage() {
     mutationFn: taskApi.retryTask,
     onSuccess: () => {
       toast({ title: '任务已重试' })
-      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      refreshLists()
     },
     onError: (e) => {
       toast({ title: getErrorMessage(e, '重试任务失败'), variant: 'destructive' })
@@ -116,7 +201,7 @@ export default function TasksPage() {
     mutationFn: taskApi.deleteTask,
     onSuccess: () => {
       toast({ title: '删除成功' })
-      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      refreshLists()
     },
     onError: (e) => {
       toast({ title: getErrorMessage(e, '删除任务失败'), variant: 'destructive' })
@@ -125,8 +210,80 @@ export default function TasksPage() {
 
   const tasks = data?.data?.list || []
   const hasMore = data?.data?.hasMore ?? false
-  const nextCursor = data?.data?.nextCursor ?? '' 
+  const nextCursor = data?.data?.nextCursor ?? ''
 
+  // 列表轮询会让选中行消失（如任务在「运行中」筛选下被暂停）：
+  // 把选择对齐到当前列表，操作条里的「已选 N」始终等于可操作的行
+  useEffect(() => {
+    const ids = new Set((data?.data?.list ?? []).map((t) => t.id))
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => ids.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [data])
+
+  // 指标卡（UI-DESIGN §6.9）：整卡可点＝切换对应状态筛选，再点取消；激活卡描边高亮。
+  // 数值来自 /tasks/stats；列表有活跃任务时跟随列表节奏轮询，静止时不打后端。
+  const statsQuery = useQuery({
+    queryKey: ['task-stats'],
+    queryFn: taskApi.getStats,
+    refetchInterval: tasks.some((t) => t.status === 'running' || t.status === 'pending')
+      ? 10000
+      : false,
+  })
+  const stats = statsQuery.data?.data
+  const byStatus = stats?.by_status ?? {}
+  const statValue = (card: (typeof STAT_CARDS)[number]) =>
+    card.key === 'all' ? stats?.total : (byStatus[card.key] ?? 0)
+  const clickStatCard = (key: string) =>
+    setStatusFilter(key === 'all' || statusFilter === key ? 'all' : key)
+
+  // 批量操作（UI-DESIGN §6.9）：循环调用既有单任务接口，不新增批量后端契约。
+  const selectedTasks = tasks.filter((t) => selectedIds.includes(t.id))
+  const pauseIds = selectedTasks.filter((t) => t.status === 'running').map((t) => t.id)
+  const stopIds = selectedTasks.filter((t) => t.status === 'running' || t.status === 'paused').map((t) => t.id)
+  // 与单行删除一致：运行中任务不可删（单行按钮 disabled）
+  const deleteIds = selectedTasks.filter((t) => t.status !== 'running').map((t) => t.id)
+
+  const runBatchAction = async (action: 'pause' | 'stop' | 'delete') => {
+    const ids = action === 'pause' ? pauseIds : action === 'stop' ? stopIds : deleteIds
+    if (ids.length === 0) return
+    const verb = action === 'pause' ? '暂停' : action === 'stop' ? '停止' : '删除'
+    const ok = await confirm({
+      title: `批量${verb} ${ids.length} 个任务？`,
+      description:
+        action === 'delete'
+          ? `将删除 ${ids.length} 个任务，任务及其结果索引将被删除，结果历史不可恢复。`
+          : `将${verb} ${ids.length} 个${action === 'pause' ? '运行中' : '运行中/已暂停'}任务。`,
+      destructive: action === 'delete',
+    })
+    if (!ok) return
+    setBatchPending(true)
+    const fn =
+      action === 'pause' ? taskApi.pauseTask : action === 'stop' ? taskApi.cancelTask : taskApi.deleteTask
+    const results = await Promise.allSettled(ids.map((id) => fn(id)))
+    setBatchPending(false)
+    // 失败的行保留选中（UI-DESIGN §6.9），成功的行移出选择
+    const failedIds = results
+      .map((r, i) => (r.status === 'rejected' ? ids[i] : ''))
+      .filter(Boolean)
+    setSelectedIds(failedIds)
+    refreshLists()
+    const firstError = results.find((r) => r.status === 'rejected')
+    toast({
+      title: `成功 ${ids.length - failedIds.length} · 失败 ${failedIds.length}`,
+      variant: failedIds.length > 0 ? 'destructive' : 'default',
+      description:
+        firstError && firstError.status === 'rejected'
+          ? getErrorMessage(firstError.reason, `${verb}任务失败`)
+          : undefined,
+    })
+  }
+
+  const rowSelection: TableProps<Task>['rowSelection'] = {
+    selectedRowKeys: selectedIds,
+    onChange: (keys) => setSelectedIds(keys as string[]),
+  }
 
   const columns: TableProps<Task>['columns'] = [
     {
@@ -148,18 +305,25 @@ export default function TasksPage() {
       key: 'type',
       width: 110,
       responsive: ['md'],
+      render: (type: string) => TASK_TYPE_LABELS[type] ?? type,
     },
     {
       title: '状态',
       dataIndex: 'status',
       key: 'status',
-      width: 90,
-      render: (status: Task['status']) => (
-        <Tag className={cn(getStatusColor(status))}>
-          {status === 'running' && <PulseDot className="mr-1.5 align-[-0.125em]" />}
-          {getStatusLabel(status)}
-        </Tag>
-      ),
+      width: 170,
+      render: (status: Task['status'], task) => {
+        // 运行中拼当前阶段（UI-DESIGN §6.9）：进行中 · 子域名枚举；无阶段名只显示进行中
+        const stage =
+          status === 'running' ? getModuleLabel(getRunningStage(task.progressDetails)) : ''
+        return (
+          <Tag className={cn(getStatusColor(status))}>
+            {status === 'running' && <PulseDot className="mr-1.5 align-[-0.125em]" />}
+            {getListStatusLabel(status)}
+            {stage && <span className="ml-1 font-normal opacity-90">· {stage}</span>}
+          </Tag>
+        )
+      },
     },
     {
       title: '进度',
@@ -171,10 +335,10 @@ export default function TasksPage() {
       render: (_, task) => {
         // 分子/分母：取当前运行模块的 已处理/总数（total=0 为流式阶段，只显示已处理数）
         let fraction = ''
-        const cur = task.progressDetails?.current_module
+        const stage = getRunningStage(task.progressDetails)
         const mods = task.progressDetails?.modules
-        if (task.status === 'running' && cur && mods?.[cur]) {
-          const m = mods[cur]
+        if (task.status === 'running' && stage && mods?.[stage]) {
+          const m = mods[stage]
           fraction = m.total > 0 ? `${m.processed}/${m.total}` : `${m.processed} 条`
         }
         return (
@@ -186,8 +350,8 @@ export default function TasksPage() {
                 {fraction && <span className="ml-1 font-mono">({fraction})</span>}
               </span>
               {task.status === 'running' && task.progressDetails && (
-                <span className="truncate ml-1" title={task.progressDetails.current_module}>
-                  {task.progressDetails.current_module || '扫描中...'}
+                <span className="truncate ml-1" title={stage}>
+                  {stage ? getModuleLabel(stage) : '扫描中...'}
                 </span>
               )}
             </div>
@@ -300,9 +464,30 @@ export default function TasksPage() {
       {/* 创建任务弹窗 */}
       <TaskCreateDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen} />
 
-      {/* Filters */}
-      <div className="flex gap-4">
-        <div className="relative flex-1 max-w-sm">
+      {/* 指标卡（UI-DESIGN §6.9）：整卡可点即筛选，激活卡描边高亮 */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+        {STAT_CARDS.map((card) => {
+          const active = statusFilter === card.key
+          return (
+            <StatCard
+              key={card.key}
+              icon={card.icon}
+              label={card.label}
+              value={statValue(card)}
+              valueClassName={card.key === 'failed' ? 'text-destructive' : undefined}
+              loading={statsQuery.isPending}
+              error={statsQuery.isError}
+              onRetry={() => statsQuery.refetch()}
+              onClick={() => clickStatCard(card.key)}
+              className={active ? 'border-primary ring-1 ring-primary/20' : undefined}
+            />
+          )
+        })}
+      </div>
+
+      {/* Filters（§6.9：状态 / 任务类型 / 归属资产组 / 关键词全部写 URL） */}
+      <div className="flex flex-wrap gap-4">
+        <div className="relative flex-1 max-w-sm min-w-48">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
             placeholder="搜索任务..."
@@ -318,15 +503,69 @@ export default function TasksPage() {
           onChange={(v) => setStatusFilter(v)}
           options={[
             { value: 'all', label: '全部状态' },
-            { value: 'pending', label: '等待中' },
-            { value: 'running', label: '运行中' },
-            { value: 'paused', label: '已暂停' },
-            { value: 'completed', label: '已完成' },
-            { value: 'failed', label: '失败' },
-            { value: 'cancelled', label: '已取消' },
+            ...Object.entries(TASK_STATUS_LABELS).map(([value, label]) => ({ value, label })),
           ]}
         />
+        <Select
+          className="w-40"
+          value={typeFilter || undefined}
+          placeholder="任务类型"
+          allowClear
+          onChange={(v) => setTypeFilter(v ?? '')}
+          options={TYPE_VALUES.map((value) => ({ value, label: TASK_TYPE_LABELS[value] }))}
+        />
+        <Select
+          className="w-44"
+          value={projectFilter || undefined}
+          placeholder="归属资产组"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          onChange={(v) => setProjectFilter(v ?? '')}
+          options={(projectsQuery.data?.data ?? []).map((p) => ({
+            value: String(p.id),
+            label: p.name,
+          }))}
+        />
       </div>
+
+      {/* 批量操作条（UI-DESIGN §6.9）：勾选行后出现在筛选条下方 */}
+      {selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+          <span className="text-muted-foreground">
+            已选 <span className="text-foreground font-medium">{selectedIds.length}</span> 项
+          </span>
+          <Button
+            size="small"
+            disabled={pauseIds.length === 0 || batchPending}
+            onClick={() => runBatchAction('pause')}
+          >
+            <Pause className="mr-1 h-4 w-4" />
+            暂停
+          </Button>
+          <Button
+            size="small"
+            disabled={stopIds.length === 0 || batchPending}
+            onClick={() => runBatchAction('stop')}
+          >
+            <Square className="mr-1 h-4 w-4" />
+            停止
+          </Button>
+          <Button
+            size="small"
+            danger
+            disabled={deleteIds.length === 0 || batchPending}
+            onClick={() => runBatchAction('delete')}
+          >
+            <Trash2 className="mr-1 h-4 w-4" />
+            删除
+          </Button>
+          <Button size="small" onClick={() => setSelectedIds([])}>
+            <X className="mr-1 h-4 w-4" />
+            取消选择
+          </Button>
+        </div>
+      )}
 
       {/* Table */}
       <div className="rounded-lg border">
@@ -335,6 +574,7 @@ export default function TasksPage() {
           dataSource={tasks}
           rowKey="id"
           loading={isLoading}
+          rowSelection={rowSelection}
           locale={{
             emptyText: <EmptyState title="暂无数据" className="border-0" />,
           }}

@@ -166,10 +166,10 @@ export default function ProjectsPage() {
 
   return (
     <div className="space-y-4">
-      {/* 工作区页内页签：项目工作区（项目列表 / 种子 / 企业身份 / 数字资产 / 本地文档），详情页自动不渲染 */}
+      {/* 工作区页内页签：资产工作区（资产组 / 资产搜索 / 变更时间线 / 资产图谱 / 资产漏洞），详情页自动不渲染 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">项目列表</h1>
+          <h1 className="text-2xl font-bold">资产组</h1>
           <p className="text-muted-foreground mt-1 text-sm">
             项目是公司 / SRC 的资产边界，资产、种子与持续监控计划都挂在项目下。
           </p>

@@ -39,9 +39,11 @@ const SentinelReposPage = lazy(() => import('@/pages/sentinel/ReposPage'))
 const SentinelCommitsPage = lazy(() => import('@/pages/sentinel/audit/CommitsPage'))
 const SentinelCommitDetailPage = lazy(() => import('@/pages/sentinel/CommitDetailPage'))
 const QueuePage = lazy(() => import('@/pages/queue/QueuePage'))
-const CruisePage = lazy(() =>
-  import('@/pages/cruise').then((m) => ({ default: m.CruisePage }))
-)
+// P1 新页（UI-DESIGN §6.6–§6.8）：策略 / 计划与调度挂信息收集「任务」工作区，
+// MCP 中心挂系统「接入」工作区。
+const PolicyPage = lazy(() => import('@/pages/policies/PolicyPage'))
+const PlanningPage = lazy(() => import('@/pages/planning/PlanningPage'))
+const McpCenterPage = lazy(() => import('@/pages/mcp/McpCenterPage'))
 const TopologyPage = lazy(() => import('@/pages/topology/TopologyPage'))
 const ProjectsPage = lazy(() => import('@/pages/projects/ProjectsPage'))
 const ProjectDetailPage = lazy(() => import('@/pages/projects/ProjectDetailPage'))
@@ -75,6 +77,13 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   return <>{children}</>
+}
+
+/** 保留原 query 的旧地址重定向：P1 起 /cruise 改道 /planning，原 ?tab=cruise|inspect|batches
+    三页签值由规划页同名承接（UI-DESIGN §4 / §6.7）；P2 页级归并的旧地址可复用。 */
+function QueryRedirect({ to }: { to: string }) {
+  const location = useLocation()
+  return <Navigate to={`${to}${location.search}`} replace />
 }
 
 /**
@@ -183,9 +192,13 @@ function App() {
               <Route path="/tasks/new" element={<RoleRoute roles={ROLE_OPS}><TaskCreatePage /></RoleRoute>} />
               <Route path="/tasks/:id" element={<RoleRoute roles={ROLE_OPS}><TaskDetailPage /></RoleRoute>} />
               <Route path="/tasklogs" element={<RoleRoute roles={ROLE_OPS}><TaskLogsPage /></RoleRoute>} />
-              <Route path="/cruise" element={<RoleRoute roles={ROLE_OPS}><CruisePage /></RoleRoute>} />
-              {/* 原任务批次列表并入自动巡航「批次」页签；接管探测并入工具箱「接管」页签：旧深链重定向 */}
-              <Route path="/runs" element={<Navigate to="/cruise?tab=batches" replace />} />
+              {/* 策略 / 计划与调度（UI-DESIGN §6.6 / §6.7）：挂信息收集「任务」工作区 */}
+              <Route path="/policies" element={<RoleRoute roles={ROLE_OPS}><PolicyPage /></RoleRoute>} />
+              <Route path="/planning" element={<RoleRoute roles={ROLE_OPS}><PlanningPage /></RoleRoute>} />
+              {/* 自动巡航并入计划与调度：旧深链重定向，?tab= 原样保留 */}
+              <Route path="/cruise" element={<QueryRedirect to="/planning" />} />
+              {/* 原任务批次列表随 /cruise 改道计划与调度「计划批次」页签；接管探测并入工具箱「接管」页签：旧深链重定向 */}
+              <Route path="/runs" element={<Navigate to="/planning?tab=batches" replace />} />
               <Route path="/takeover" element={<Navigate to="/tools?tab=takeover" replace />} />
               <Route path="/vulnerabilities" element={<RoleRoute roles={ROLE_OPS}><VulnerabilitiesPage /></RoleRoute>} />
               <Route path="/vulnerabilities/:id" element={<RoleRoute roles={ROLE_OPS}><VulnerabilityDetailPage /></RoleRoute>} />
@@ -212,6 +225,8 @@ function App() {
               <Route path="/settings" element={<RoleRoute roles={ROLE_ADMIN}><SettingsPage /></RoleRoute>} />
               <Route path="/users" element={<RoleRoute roles={ROLE_ADMIN}><UsersPage /></RoleRoute>} />
               <Route path="/audit" element={<RoleRoute roles={ROLE_ADMIN}><AuditPage /></RoleRoute>} />
+              {/* MCP 中心（UI-DESIGN §6.8）：挂系统「接入」工作区 */}
+              <Route path="/mcp" element={<RoleRoute roles={ROLE_ADMIN}><McpCenterPage /></RoleRoute>} />
               {/* 原始漏洞情报记录并入统一情报列表（管理员页内切换 raw）：旧深链重定向 */}
               <Route path="/vuln-intel" element={<Navigate to="/intel?tab=raw" replace />} />
 

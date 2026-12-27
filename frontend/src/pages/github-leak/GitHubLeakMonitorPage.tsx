@@ -60,7 +60,7 @@ export default function GitHubLeakMonitorPage() {
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold">
-            <Github className="size-6 text-primary" /> 泄露监控
+            <Github className="size-6 text-primary" /> 代码泄露
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             全局持续监控 GitHub 公开仓库的凭据泄露；项目维度的开关、Token 与关键词仍在各项目详情页配置。

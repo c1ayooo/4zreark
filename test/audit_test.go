@@ -49,4 +49,23 @@ func TestAuditFiltered(t *testing.T) {
 	if err != nil || total != 0 {
 		t.Fatalf("动作过滤不符: total=%d err=%v", total, err)
 	}
+
+	// 时间范围（含首尾）：落库时刻落在 [now-1m, now+1m] 内应命中，
+	// 只取一小时前的窗口应不命中（MCP 中心调用审计的时间筛选依赖这条语义）。
+	now := time.Now()
+	from := now.Add(-time.Minute)
+	to := now.Add(time.Minute)
+	logs, total, err = r.Audits().ListFiltered(ctx, repo.AuditFilter{
+		Username: username, Start: &from, End: &to, Page: 1, PageSize: 10,
+	})
+	if err != nil || total != 1 || len(logs) != 1 {
+		t.Fatalf("时间范围过滤不符: total=%d len=%d err=%v", total, len(logs), err)
+	}
+	pastEnd := now.Add(-time.Hour)
+	_, total, err = r.Audits().ListFiltered(ctx, repo.AuditFilter{
+		Username: username, End: &pastEnd, Page: 1, PageSize: 10,
+	})
+	if err != nil || total != 0 {
+		t.Fatalf("过去窗口过滤不符: total=%d err=%v", total, err)
+	}
 }

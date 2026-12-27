@@ -79,7 +79,7 @@ export default function ProjectDeleteModal({
     >
       <p className="text-sm text-muted-foreground">
         将删除编码 <span className="font-mono text-foreground">{project.code}</span>{' '}
-        归属的全部数据：站点、原始记录、种子、巡航计划、任务（含扫描结果与队列作业）、巡航任务、关系图谱、企业身份、ICP
+        归属的全部数据：站点、原始记录、种子、巡航计划、任务（含扫描结果与队列作业）、巡航任务、关系图谱、企业测绘、ICP
         备案。<span className="text-destructive">此操作不可恢复。</span>
       </p>
       <div className="mt-3">

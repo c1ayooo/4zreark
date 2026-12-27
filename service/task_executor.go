@@ -1417,6 +1417,13 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 		config.PortRange = portRange
 	}
 
+	// 任务级「跳过 CDN」：放在 applyScanTypes 之后，让显式配置赢过模块装配
+	// 里「有端口扫描就默认跳过 CDN」的兜底（UI-DESIGN §6.6：策略页深度全量档
+	// 确认 CDN 放大后写 false）。nil = 未配置，保留调用方分支的预设值。
+	if task.Config.SkipCDN != nil {
+		config.SkipCDN = *task.Config.SkipCDN
+	}
+
 	// 爬虫深度/页数上限：此前从未从任务配置传进流水线，一直是摆设
 	//（站点巡检慢爬的 depth2/30页 口径也依赖这里生效）。
 	if config.WebCrawler {

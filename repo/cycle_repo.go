@@ -115,6 +115,9 @@ type RunRepo interface {
 	CreateRun(ctx context.Context, in CreateRunInput) (*Run, bool, error)
 	GetRun(ctx context.Context, id int64) (*Run, error)
 	ListRuns(ctx context.Context, projectID int64, limit int) ([]*Run, error)
+	// LatestRunsByPlan 返回每个计划最近一次批次（计划与调度门面聚合用）：
+	// DISTINCT ON 一条 SQL 拿全量，避免 service 层逐计划查询（N+1）。
+	LatestRunsByPlan(ctx context.Context) (map[int64]*Run, error)
 	TouchRunStarted(ctx context.Context, id int64) error
 	FinishRun(ctx context.Context, id int64, status string, stats map[string]any) error
 	// MergeRunStats 合并写入统计字段，不覆盖已有的 empty_reason 等键。
@@ -498,6 +501,27 @@ func (r *runRepo) ListRuns(ctx context.Context, projectID int64, limit int) ([]*
 			return nil, err
 		}
 		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
+// LatestRunsByPlan 每个计划只取 cycle_start 最新的一条批次。
+func (r *runRepo) LatestRunsByPlan(ctx context.Context) (map[int64]*Run, error) {
+	rows, err := r.r.pool.Query(ctx,
+		`select distinct on (plan_id) `+runColumns+` from runs
+		  order by plan_id, cycle_start desc, id desc`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[int64]*Run{}
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[run.PlanID] = run
 	}
 	return out, rows.Err()
 }

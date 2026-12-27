@@ -14,11 +14,12 @@ import {
 } from '@/api/runs'
 import EmptyState from '@/components/common/EmptyState'
 import { useToast } from '@/components/ui/use-toast'
+import { getErrorMessage } from '@/lib/errors'
 import { formatDate } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth'
 import { statusTagClass } from '@/components/ui/StatusTag'
 
-// 计划批次（/cruise?tab=batches，原 /runs 页面去掉页面壳后并入）：
+// 计划批次（/planning?tab=batches，原 /runs 页面并入；/runs 旧深链由 App.tsx 重定向）：
 // 治理计划到点生成的执行批次，主从布局——左批次列表、右批次详情 + 执行单元目标表。
 // stats.targets 可能是数字，也可能是按状态聚合的对象（{done:3, skipped:1}）。
 // 直接渲染对象会触发 React #31，这里统一折算成总数。
@@ -193,25 +194,40 @@ export default function PlanRunsPanel() {
 
       <div className="grid gap-4 xl:grid-cols-5">
         <div className="rounded-md border xl:col-span-3">
-          <Table
-            columns={runColumns}
-            dataSource={list}
-            rowKey="id"
-            loading={runs.isLoading}
-            pagination={false}
-            locale={{
-              emptyText: (
-                <EmptyState
-                  title="还没有批次（计划到点或手动触发后会生成）"
-                  className="border-0"
-                />
-              ),
-            }}
-            onRow={(r) => ({
-              onClick: () => setSelectedId(r.id),
-              className: 'cursor-pointer' + (selectedId === r.id ? ' bg-muted/60' : ''),
-            })}
-          />
+          {runs.isError ? (
+            <div className="flex items-center justify-between gap-3 px-4 py-6">
+              <span className="text-sm text-poison-text">
+                批次列表加载失败：{getErrorMessage(runs.error, '未知错误')}
+              </span>
+              <Button
+                size="small"
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                onClick={() => runs.refetch()}
+              >
+                重试
+              </Button>
+            </div>
+          ) : (
+            <Table
+              columns={runColumns}
+              dataSource={list}
+              rowKey="id"
+              loading={runs.isLoading}
+              pagination={false}
+              locale={{
+                emptyText: (
+                  <EmptyState
+                    title="还没有批次（计划到点或手动触发后会生成）"
+                    className="border-0"
+                  />
+                ),
+              }}
+              onRow={(r) => ({
+                onClick: () => setSelectedId(r.id),
+                className: 'cursor-pointer' + (selectedId === r.id ? ' bg-muted/60' : ''),
+              })}
+            />
+          )}
         </div>
 
         <Card

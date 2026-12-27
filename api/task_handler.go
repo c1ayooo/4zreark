@@ -136,8 +136,6 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 		Targets     []string          `json:"targets" binding:"required"`
 		TargetType  string            `json:"target_type" binding:"required"`
 		Config      models.TaskConfig `json:"config"`
-		IsScheduled bool              `json:"is_scheduled"`
-		CronExpr    string            `json:"cron_expr"`
 		Tags        []string          `json:"tags"`
 		NodeID      string            `json:"node_id"`
 	}
@@ -155,8 +153,6 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 		Targets:     req.Targets,
 		TargetType:  req.TargetType,
 		Config:      req.Config,
-		IsScheduled: req.IsScheduled,
-		CronExpr:    req.CronExpr,
 		Tags:        req.Tags,
 		NodeID:      req.NodeID,
 	}

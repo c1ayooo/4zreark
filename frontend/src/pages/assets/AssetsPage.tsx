@@ -980,7 +980,7 @@ export default function AssetsPage() {
       {/* 标题行：裸 h1（§3 不放说明副标题），统计与判定口径收进 Tooltip 图标 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <h1 className="text-2xl font-semibold">资产探索</h1>
+          <h1 className="text-2xl font-semibold">资产搜索</h1>
           <Tooltip
             title={
               <div className="space-y-1">

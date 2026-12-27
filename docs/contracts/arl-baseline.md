@@ -126,7 +126,7 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 | 阶段 | 内容 | 出口标准 |
 | --- | --- | --- |
 | **P0 基线固化** | 本契约 ＋ AGENTS/UI-DESIGN 对齐 ＋ `scripts/ci_db.sh`（一次性 CI 数据库：up/apply/psql/down，容器 `zreark-ci-pg@127.0.0.1:25433`，绝不触碰其它容器）【核注：脚本已存在且与该规格一致（`scripts/ci_db.sh:1-26`，2026-12-27 实测），当前为工作区未跟踪文件，随 P0 入库】 ＋ 空库建表复测 ＋ 带库门禁 | 契约评审通过；门禁全绿。pgvector 已知限制＝ci_db 首选镜像 `pgvector/pgvector:pg16`（`scripts/ci_db.sh:30`）pull 失败回退 `postgres:16-alpine` 时，容器内无 pgvector 扩展包，知识库迁移链假定 `vector` 类型存在、隔离库补建失败时相关用例按失败样貌暴露（`internal/testutil/testpostgres/postgres.go:119-124`）；此时仅豁免 `internal/githubleak/store_postgres_test.go` 的 3 个 store 用例（登记：`docs/reports/ARL-Next-v1.5-porting-candidates.md` §7.1「环境限制」行）。首选镜像可用时不适用任何豁免，其余用例一律不计豁免 |
-| **P1 概念对齐** | 术语与导航重排；策略页；计划与调度单表；`tasks.is_scheduled` 假开关收敛【核注：有写入方（`service/cruise_service.go:297`、MCP 建任务）与一处排除性读取（`service/stale_task_reaper.go:114`），无任何调度器消费 `cron_expr`】；任务列表改形（阶段名状态 / 指标卡即筛选 / 筛选进 URL / 批量操作）；MCP 中心独立页。**不改表结构** | 分步走通 §5 六步旅程：第 2/3/4/6 步完全对齐 ARL 操作路径；第 1/5 步骨架就位（术语与导航对齐；混填单表单与四档范围检索 P2 补齐后全六步闭环，口径见 §5 出口） |
+| **P1 概念对齐** | 术语与导航重排；策略页；计划与调度单表；`tasks.is_scheduled` 假开关收敛【核注：写入方仅巡航内部标记一处（`service/cruise_service.go:297`），排除性读取一处（`service/stale_task_reaper.go:114`）；对外输入面（HTTP API 与 MCP 建任务/编辑任务）均已移除，无任何调度器消费 `cron_expr`】；任务列表改形（阶段名状态 / 指标卡即筛选 / 筛选进 URL / 批量操作）；MCP 中心独立页。**不改表结构** | 分步走通 §5 六步旅程：第 2/3/4/6 步完全对齐 ARL 操作路径；第 1/5 步骨架就位（术语与导航对齐；混填单表单与四档范围检索 P2 补齐后全六步闭环，口径见 §5 出口） |
 | **P2 资产域** | 集团层（`project_groups` ＋ `projects.group_id`）；维度页签补齐（服务/证书/文件泄露/C段/指纹统计/WIH）＋ `site_endpoints` 加 `service`/`product`/`version`（现表无这三列，`docs/sql/migration_site_endpoints_reconcile.sql:26-37`）；四档范围检索；画像抽屉；站点时间线笔记；站点截图（默认关，rod 实现）；多工作表 XLSX 导出 | 资产页签集合与 ARL 12 维一一对应 |
 | **P3 测绘与武器库** | 企业测绘向导（企业名 → 候选 → 自动建组）；GitHub 泄露研判工作台（状态流转 / 噪音仓库屏蔽 / 代码阅读器 / 导出）；自建 nuclei 模板工作台（受限协议拦截 ＋ 在线单目标调试 ＋ 元数据守卫）；弱口令扫描器补实（SSH/MySQL/Redis 原生实现，默认关）；12-16 报告 §3.3 仍开着的流水线判定点（catch-all 去噪接线、418/421 空体准入、错误态统一响应早退、基础设施指纹特赦、fileLeak 动态备份字典、泛解析父域探测、上游 DNS 熔断、证书 SAN 回灌、WIH chunk 瀑布） | 企业名进、资产组出，全程一个入口 |
 | **P4 系统域** | 设置五域重组 ＋ 脏状态 ＋ 斜杠检索；代理节点池与三域策略 ＋ 探活（本仓模块→三域归组映射待 P4 设计稿定义——§2 核注只登记六个出站模块名，scan/osint/intel 是 ARL 侧的域；【推导：初步倾向 recon / fingerprint_sync / nuclei / tool_download → scan，intel / notify → intel，osint 在本仓无对应、并入 scan 或 intel，最终以设计稿为准】）；River 队列并发热调（Queues Remove+Add 换容量）；系统更新前置检与互斥（在途 409）；备份恢复界面（包装 `cmd/backup`） | 设置页可检索、改了没保存有提示 |
@@ -160,7 +160,7 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 
 | 问题 | 收敛阶段 |
 | --- | --- |
-| `tasks.is_scheduled`/`cron_expr` 有字段无消费者 | P1 |
+| `tasks.is_scheduled`/`cron_expr` 有字段无消费者 | ✅ P1 已交付：假开关收敛（对外输入面移除，仅巡航内部标记 ＋ reaper 排除读取；`cron_expr` 维持无调度器消费，表结构不动） |
 | 三套调度并列（cruise / monitoring / collection plans） | P1 门面 |
 | 指纹 / GitHub token / 数字资产导入路由重复 | P4 顺手收口 |
 | JS 审计流水线模块未接线 | P3 判定点一并处理 |

@@ -83,16 +83,14 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 				Title:       "创建扫描任务",
 				Description: "创建扫描任务（pending 状态并入队，需再调用 start_task 才会执行）。写操作。targets 非空；type 建议使用 full / asset_discovery / port_scan / subdomain / fingerprint / vuln_scan / dir_scan / crawler / takeover。推荐链路：create_task → start_task → wait_task（超时就再调）→ get_task_results。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id":   projectIDProp,
-					"name":         map[string]any{"type": "string"},
-					"description":  map[string]any{"type": "string"},
-					"type":         map[string]any{"type": "string"},
-					"targets":      map[string]any{"type": "array", "minItems": 1, "maxItems": 10000, "items": map[string]any{"type": "string"}},
-					"target_type":  map[string]any{"type": "string", "enum": []string{"ip", "domain", "url", "cidr"}},
-					"config":       map[string]any{"type": "object", "description": "TaskConfig，如 {scan_types, port_scan_mode, severity_filter}"},
-					"is_scheduled": map[string]any{"type": "boolean", "default": false},
-					"cron_expr":    map[string]any{"type": "string"},
-					"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"project_id":  projectIDProp,
+					"name":        map[string]any{"type": "string"},
+					"description": map[string]any{"type": "string"},
+					"type":        map[string]any{"type": "string"},
+					"targets":     map[string]any{"type": "array", "minItems": 1, "maxItems": 10000, "items": map[string]any{"type": "string"}},
+					"target_type": map[string]any{"type": "string", "enum": []string{"ip", "domain", "url", "cidr"}},
+					"config":      map[string]any{"type": "object", "description": "TaskConfig，如 {scan_types, port_scan_mode, severity_filter}"},
+					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				}, "name", "type", "targets", "target_type"),
 				Annotations: writeAnnotations(false),
 			},
@@ -105,20 +103,18 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "update_task",
 				Title:       "编辑任务",
-				Description: "修改任务的可编辑字段（名称、描述、目标、配置、调度、标签）。写操作。",
+				Description: "修改任务的可编辑字段（名称、描述、目标、配置、标签）。写操作。",
 				InputSchema: inputSchema(map[string]any{
 					"task_id": taskIDProp,
 					"updates": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"name":         map[string]any{"type": "string"},
-							"description":  map[string]any{"type": "string"},
-							"targets":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-							"target_type":  map[string]any{"type": "string"},
-							"config":       map[string]any{"type": "object"},
-							"is_scheduled": map[string]any{"type": "boolean"},
-							"cron_expr":    map[string]any{"type": "string"},
-							"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							"name":        map[string]any{"type": "string"},
+							"description": map[string]any{"type": "string"},
+							"targets":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							"target_type": map[string]any{"type": "string"},
+							"config":      map[string]any{"type": "object"},
+							"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						},
 					},
 				}, "task_id", "updates"),
@@ -415,8 +411,6 @@ func (s *MCPService) createTask(ctx context.Context, key *repo.APIKey, raw json.
 		Targets     []string          `json:"targets"`
 		TargetType  string            `json:"target_type"`
 		Config      models.TaskConfig `json:"config"`
-		IsScheduled bool              `json:"is_scheduled"`
-		CronExpr    string            `json:"cron_expr"`
 		Tags        []string          `json:"tags"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
@@ -446,8 +440,8 @@ func (s *MCPService) createTask(ctx context.Context, key *repo.APIKey, raw json.
 	task := &models.Task{
 		ProjectID: projectID, Name: args.Name, Description: args.Description,
 		Type: args.Type, Targets: args.Targets, TargetType: args.TargetType,
-		Config: args.Config, IsScheduled: args.IsScheduled, CronExpr: args.CronExpr,
-		Tags: args.Tags,
+		Config: args.Config,
+		Tags:   args.Tags,
 	}
 	task.ResultStats = models.TaskResultStats{TotalTargets: len(args.Targets)}
 	if err := s.tasks.CreateTask(task); err != nil {
@@ -473,7 +467,7 @@ func (s *MCPService) updateTask(ctx context.Context, key *repo.APIKey, raw json.
 	}
 	allowed := map[string]bool{
 		"name": true, "description": true, "targets": true, "target_type": true,
-		"config": true, "is_scheduled": true, "cron_expr": true, "tags": true,
+		"config": true, "tags": true,
 	}
 	updates := make(map[string]any, len(args.Updates))
 	for k, v := range args.Updates {

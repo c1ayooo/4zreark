@@ -81,6 +81,7 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 	registerToolRuntimeRoutes(protected)
 	registerSentinelRoutes(protected)
 	registerCruiseAndQueueRoutes(protected)
+	registerScheduleRoutes(protected)
 
 	return r
 }
@@ -1026,6 +1027,19 @@ func registerSentinelRoutes(protected *gin.RouterGroup) {
 		// 兼容旧版单轮调用与脚本
 		sentinelGroup.POST("/chat", middleware.RequirePermission("sentinel:write"), sentinelChatHandler.Chat)
 	}
+}
+
+// registerScheduleRoutes 计划与调度门面（只读聚合视图）。档位取三源中较严者：
+// 巡航源（GET /cruises）只受登录态约束，但巡检计划（GET /plans，governance:read）
+// 与采集计划（GET /collection/plans，task:read）的源端点都挂了权限码，user/viewer
+// 两角色只有 project:read + asset:read（docs/sql/migration_rbac_roles.sql）——
+// 聚合端点若只挂登录态，等于把这两源的行（含种子值等授权目标信息）降级给全角色。
+// 故挂 governance:read OR task:read 的组合校验：能读任一受保护源的账号才进得来；
+// 巡航源无独立权限码，不构成更严约束。启停 / 立即执行等变更由前端直调各源既有
+// API（cruise:write 等档位不变），不经过这里。
+func registerScheduleRoutes(protected *gin.RouterGroup) {
+	scheduleHandler := api.NewScheduleHandler()
+	protected.GET("/schedule", middleware.RequireAnyPermission("governance:read", "task:read"), scheduleHandler.List)
 }
 
 func registerCruiseAndQueueRoutes(protected *gin.RouterGroup) {

@@ -341,10 +341,10 @@ export default function TaskCreateForm({
 
   return (
     <div className="space-y-4">
-      {/* 模板：一键套用模块组合与节奏 */}
+      {/* 策略：一键套用模块组合与节奏（UI-DESIGN §8 术语：任务模板改称策略） */}
       <div className="flex items-end gap-2">
         <div className="flex-1 space-y-1.5">
-          <label className="text-sm font-medium">从模板创建</label>
+          <label className="text-sm font-medium">从策略创建</label>
           <Select
             className="w-full"
             value={templateId || 'none'}
@@ -356,15 +356,15 @@ export default function TaskCreateForm({
               const t = templates.find((item) => item.id === v)
               if (t) applyTemplate(t)
             }}
-            placeholder="不使用模板"
+            placeholder="不使用策略"
             options={[
-              { value: 'none', label: '不使用模板' },
+              { value: 'none', label: '不使用策略' },
               ...templates.map((t) => ({ value: t.id, label: t.name })),
             ]}
           />
         </div>
         <Button size="small" className="h-9" onClick={() => setTemplatesOpen(true)}>
-          管理模板
+          管理策略
         </Button>
       </div>
 

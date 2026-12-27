@@ -17,11 +17,15 @@ type AuditRepo interface {
 }
 
 // AuditFilter 审计日志查询条件。
+// Start/End 过滤 created_at（闭区间；零值或 nil 表示不限）。列名为白名单常量，
+// 时间值走占位参数，不存在注入面。
 type AuditFilter struct {
 	Username string
 	Action   string
 	Module   string
 	Status   *int
+	Start    *time.Time
+	End      *time.Time
 	Page     int
 	PageSize int
 }
@@ -68,6 +72,14 @@ func (r *auditRepo) ListFiltered(ctx context.Context, f AuditFilter) ([]*models.
 	if f.Status != nil {
 		w.parts = append(w.parts, "status = "+w.ph())
 		w.args = append(w.args, *f.Status)
+	}
+	if f.Start != nil {
+		w.parts = append(w.parts, "created_at >= "+w.ph())
+		w.args = append(w.args, f.Start.UTC())
+	}
+	if f.End != nil {
+		w.parts = append(w.parts, "created_at <= "+w.ph())
+		w.args = append(w.args, f.End.UTC())
 	}
 	cond := w.String()
 

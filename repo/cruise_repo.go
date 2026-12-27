@@ -21,6 +21,10 @@ type CruiseRepo interface {
 	Get(ctx context.Context, id string) (*models.CruiseTask, error)
 	List(ctx context.Context, workspaceID string, page, pageSize int, search string) ([]*models.CruiseTask, int64, error)
 	ListEnabled(ctx context.Context) ([]*models.CruiseTask, error)
+	// ListAll 取全部巡航任务，供计划与调度门面（service/schedule_service.go）聚合。
+	// 巡航是用户手建的配置行（量级小），一次全量拉回内存做筛选分页，
+	// 避免为跨源排序翻页查询；不做跨表 JOIN。
+	ListAll(ctx context.Context) ([]*models.CruiseTask, error)
 	UpdateFields(ctx context.Context, id string, fields map[string]any) error
 	Delete(ctx context.Context, id string) error
 
@@ -282,6 +286,25 @@ func (r *cruiseRepo) List(ctx context.Context, workspaceID string, page, pageSiz
 func (r *cruiseRepo) ListEnabled(ctx context.Context) ([]*models.CruiseTask, error) {
 	rows, err := r.r.pool.Query(ctx,
 		`select `+cruiseColumns+` from cruise_tasks where status = 'enabled' order by created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []*models.CruiseTask{}
+	for rows.Next() {
+		c, err := scanCruise(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *cruiseRepo) ListAll(ctx context.Context) ([]*models.CruiseTask, error) {
+	rows, err := r.r.pool.Query(ctx,
+		`select `+cruiseColumns+` from cruise_tasks order by created_at desc`)
 	if err != nil {
 		return nil, err
 	}

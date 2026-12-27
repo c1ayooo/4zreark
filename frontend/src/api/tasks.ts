@@ -145,6 +145,10 @@ export interface TaskConfig {
   // 扫描节奏（除漏洞扫描外全模块生效）
   rate_per_sec?: number
   target_delay_ms?: number
+  // 跳过 CDN（models.TaskConfig.SkipCDN）：undefined = 未配置（沿用执行器
+  // 默认跳过）；false = 不跳过，探测直达 CDN 边缘节点，请求量与误报放大，
+  // 策略页深度全量档确认后才写（UI-DESIGN §6.6）
+  skip_cdn?: boolean
   // 爬虫保护：每站页数 / 深度上限（留空用引擎默认 100 页 / 3 层）
   max_pages?: number
   max_depth?: number
@@ -168,6 +172,17 @@ export interface TaskLog {
   level: 'info' | 'warn' | 'error' | 'debug'
   message: string
   timestamp: string
+}
+
+// 任务统计（GET /tasks/stats，repo.StatusCounts 按 status 聚合）。
+// paused / cancelled 只出现在 by_status 里，前端统一从 by_status 读。
+export interface TaskStats {
+  total: number
+  running: number
+  completed: number
+  failed: number
+  pending: number
+  by_status: Record<string, number>
 }
 
 export interface TaskTemplate {
@@ -228,6 +243,9 @@ export const taskApi = {
       data: transformTask(response.data),
     }
   },
+
+  // 指标卡数据源（UI-DESIGN §6.9）：按状态聚合的任务计数
+  getStats: (): Promise<ApiResponse<TaskStats>> => api.get('/tasks/stats'),
 
   createTask: (data: {
     name: string

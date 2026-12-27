@@ -178,6 +178,12 @@ type TaskConfig struct {
 	RatePerSec    int `json:"rate_per_sec,omitempty" bson:"rate_per_sec,omitempty"`       // 每秒请求上限
 	TargetDelayMs int `json:"target_delay_ms,omitempty" bson:"target_delay_ms,omitempty"` // 单目标间隔（毫秒）
 
+	// SkipCDN 任务级「跳过 CDN」开关（UI-DESIGN §6.6 策略页「端口与服务」面板）。
+	// nil = 未显式配置，沿用调用方分支的预设（历史行为：各任务类型与 custom
+	// 默认都跳过）；显式 false = 不跳过 CDN，探测会直达 CDN 边缘节点——请求量
+	// 与误报显著放大，只有策略页「深度全量」档经二次确认后才写 false。
+	SkipCDN *bool `json:"skip_cdn,omitempty" bson:"skip_cdn,omitempty"`
+
 	// General Config
 	Threads     int      `json:"threads,omitempty" bson:"threads,omitempty"`
 	Timeout     int      `json:"timeout,omitempty" bson:"timeout,omitempty"`
