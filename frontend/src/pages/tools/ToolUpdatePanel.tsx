@@ -34,15 +34,17 @@ const STATUS_META: Record<ToolRuntimeStatus['status'], { color: string; label: s
   needs_review: { color: 'warning', label: '需复核' },
 }
 
-// rem 的反向转发依赖 fork 补丁（官方 release 数据面不通），自动升到官方版会断隧道
+// rem 的反向转发依赖 fork 补丁（官方上游数据面不通）。fork release（c1ayooo/rem）
+// 已携带全部补丁，下载/更新走 fork；自动更新仍默认关——节点隧道升错版本影响面大，
+// 跑过平台换装判定（TestRemReverseForwardVerdict）后再在界面开启。
 const TOOL_HINTS: Record<string, string> = {
-  rem: 'rem 当前为 fork 构建（官方版本反向转发不通）。建议关闭自动更新，或把版本锁定在 0.3.0，待官方修复后再放开。',
+  rem: 'rem 走 c1ayooo/rem fork release（含反向转发修复补丁）。自动更新默认关，验证通过后可开启。',
 }
 
 // 测绘引擎每日限额卡：GET /governance/engine-usage 读当日用量与限额，
-// PUT /governance/engine-usage/limits 保存（实现对照 components/settings/ToolRuntimePanel
-// 的 EngineUsageCard——设置页的运行时页签撤下后，能力由工具箱「更新策略」页签承载）。
-// 与参考实现的差异：限额输入框在数据加载后就地初始化，保存时提交全部引擎的当前值，
+// PUT /governance/engine-usage/limits 保存（设置页运行时页签撤下后，能力由
+// 工具箱「更新策略」页签承载）。
+// 与历史实现的差异：限额输入框在数据加载后就地初始化，保存时提交全部引擎的当前值，
 // 避免未编辑过的引擎以缺省 60 覆盖线上值。
 function EngineLimitsCard() {
   const { toast } = useToast()

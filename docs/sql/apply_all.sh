@@ -207,6 +207,7 @@ REQUIRED_TABLES=(
     fingerprint_rules fingerprint_candidates fingerprint_publish_log
     repo commit judgment finding artifact
     conversation message run run_event attachment audit
+    chat_tool_calls
     collection_plans collection_stages raw_snapshots ai_gate_verdicts ai_items diff_jobs
     vuln_intel
     vuln_intel_aliases vuln_intel_pocs vuln_intel_poc_snapshots
@@ -215,6 +216,7 @@ REQUIRED_TABLES=(
     user_watch_groups watch_hits sub_rules notify_deliveries
     notify_configs notifications notify_cooldowns
     dns_history
+    dict_path_candidates dict_publish_log
 )
 CHECK_SQL="select t from unnest(array[$(printf "'%s'," "${REQUIRED_TABLES[@]}" | sed 's/,$//')]) as t
             where to_regclass(t) is null"

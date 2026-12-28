@@ -55,8 +55,8 @@ func CollectionModuleSet() ModuleSet {
 		PortScan:    true,
 		Fingerprint: true,
 		Crawler:     true,
-		// JSAudit 使用 nuclei 官方 file/keys 规则（156 条），
-		// 执行器会按 custom-templates/keys → templates/file/keys 回退解析。
+		// JSAudit 走进程内 githubleak 检测器做密钥审计（js_secret_scan.go），
+		// 不依赖任何外部二进制。
 		JSAudit:   true,
 		APIProbe:  true,
 		DirScan:   true,

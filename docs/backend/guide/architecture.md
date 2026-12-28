@@ -67,9 +67,12 @@ S1 域名收集（不主动探目标） → S2 探活（httpx / 纯 Go）
 ## 扫描器与工具
 
 - 子域枚举、DNS、指纹、存活验证为纯 Go 实现（不调 subfinder/ksubdomain）。
-- 外部二进制：`gogo`（端口/协议）、`spray`（目录）、`katana`（爬虫）、
-  `nuclei`（漏洞）、`httpx`（探活）、`rem`（反连）、`chromium`（报告渲染）。
-- 统一路径：`ZRE_TOOL_<NAME>_PATH` → `data/tools/<os>/<name>`（托管）→
+- 外部二进制：`gogo`（端口/协议）、`spray`（目录/指纹/爬虫增强）、`katana`（爬虫）、
+  `httpx`（探活）、`rem`（反连）、`chromium`（报告渲染）。
+- 漏洞扫描与 PoC 验证不走外部二进制：内置 neutron 进程内引擎
+  （`internal/pocengine`，c1ayooo/neutron fork vendor 于 `third_party/neutron`，
+  兼容 nuclei 模板格式）。
+- 统一路径：`ZRE_TOOL_<NAME>_PATH` → `data/bin/tools/<os>/<name>`（托管）→
   `tools/<os>/<name>`（vendored）→ `PATH`；节点经清单自动同步。
 - 信息收集默认模块集：子域、接管、探活、端口、指纹、爬虫、JS 审计、接口探测、目录、敏感；
   漏洞扫描、自动验证、弱口令、PoC、gogo 内置 POC 默认关闭。

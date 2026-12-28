@@ -436,7 +436,7 @@ func (s *MCPService) scanNuclei(ctx context.Context, key *repo.APIKey, raw json.
 	}
 	res, err := s.scans.NucleiScan(ctx, args.Targets, args.Severity, args.TemplateIDs, args.Tags, args.Timeout)
 	if err != nil {
-		return toolError("nuclei 扫描失败: " + err.Error())
+		return toolError("漏洞扫描失败: " + err.Error())
 	}
 	return toolOK(res)
 }

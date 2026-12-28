@@ -35,8 +35,8 @@ import (
 //   - 质量分 0–100 按 AGENTS §4.6 映射 S/A/B/C；
 //   - 危险能力默认关：intel.analysis.enabled=false 时返回明确中文错误（硬规则 4）；
 //   - 每次调用记 llm_usage（purpose=intel_report），usage_json 随行落 analysis；
-//   - 模型配置热重载：每次调用经 EffectiveLLMConfig 解析（llm_settings DB 优先），
-//     指纹变了重建模型（与 SentinelJudge.currentEvaluator 同法）。
+//   - 模型配置热重载：每次调用经 effectiveIntelReportLLMConfig 解析（llm_settings DB
+//     优先，再压 intel_report 用途覆盖层），指纹变了重建模型（与 SentinelJudge.currentEvaluator 同法）。
 //
 // 触发：管理员手动触发（API）+ intel_report 队列 worker 调 AnalyzePending
 //（service/intel_queue.go，契约 §C.11；触发范围默认 manual，即默认不自动研判）。
@@ -198,13 +198,14 @@ type IntelReportService struct {
 }
 
 // NewIntelReportService 构造研判服务：接缝默认接 repo.Default() 与
-// EffectiveLLMConfig（llm_settings DB 配置优先、保存后立即生效）。
+// effectiveIntelReportLLMConfig（llm_settings DB 配置优先、再压 intel_report
+// 用途覆盖层，保存后立即生效）。
 func NewIntelReportService() *IntelReportService {
 	s := &IntelReportService{}
 	if cfg := config.Loaded(); cfg != nil {
 		s.fallback = cfg.LLM
 	}
-	s.effective = EffectiveLLMConfig
+	s.effective = effectiveIntelReportLLMConfig
 	s.buildModel = func(ctx context.Context, live config.LLMConfig) (model.BaseChatModel, error) {
 		return llm.NewJSONChatModel(ctx, live)
 	}
@@ -271,7 +272,7 @@ const (
 func (s *IntelReportService) currentModel(ctx context.Context) (model.BaseChatModel, config.LLMConfig, error) {
 	effective := s.effective
 	if effective == nil {
-		effective = EffectiveLLMConfig
+		effective = effectiveIntelReportLLMConfig
 	}
 	live := effective(ctx, s.fallback)
 	if live.MaxTokens < intelReportMaxTokens {

@@ -45,11 +45,13 @@
 ### 概览与资产
 
 - 仪表盘：概览卡、资产增长趋势、采集管道健康、资产组资产分布、接口面 TOP、JS 密钥审计命中、事件流、端口/技术栈分布、测绘引擎用量，全部可点下钻。
-- 资产组管理、种子管理（domain / cidr / company / repo / app / dict / cert）。
+- 资产组管理；采集目标页 `/collection`：种子（domain / cidr / company / repo / app / dict / cert）／企业候选／发现候选合并表 ＋ 企业 / 数字资产 / 本地文档 / 备案查询页签（原 `/seeds`、`/enterprise`、`/digital-assets`、`/local-documents` 旧地址重定向至此）。
 - 资产总览、资产探索（DSL 查询、风险评分）、指纹评分、资产星图。
 - 原始记录保留采集原貌，站点按 `host` 归并，端口落 `site_endpoints`；路由表跟随站点真实状态（404/410/5xx 反向删除）。
 
 ### 数字足迹
+
+入口在采集目标页 `/collection`（2026-12-28 起，原独立页面已并入为页签）。
 
 - 数字资产候选池：入池对账、批量确认、撤销回退，小蓝本 + ENScan_GO 双数据源。
 - 企业身份：小蓝本 BFS 穿透子公司树（root/branch/invest），页面操作全局串行锁。
@@ -68,7 +70,7 @@
 - 爬虫带 JS 接口提取（katana `-jc`/`-jsl`，SPA headless XHR 渲染），接口落 `site_routes`。
   `-jsl` 会把 JS 解析结果驻留内存，已做四道防护：子进程 `GOMEMLIMIT=1GiB`、单响应上限
   `-mrs 1MB`、每域页数 `-mdp 500` 构造期兜底、超大 JS 目标可 `DisableJSL` 降级。
-- 自动巡航：被动发现 / 端口 / 指纹 / 爬虫 / 企业深度 / 数字资产多类型错峰调度。
+- 自动巡航（入口：「调度」工作区 `/planning`「巡航」页签，资产组详情页头部另有巡航弹窗）：被动发现 / 端口 / 指纹 / 爬虫 / 企业深度 / 数字资产多类型错峰调度。
 - 执行记录、任务日志；暂停/继续/停止/重试/重新扫描，结果边发现边写入。
 
 ### 情报库
@@ -82,7 +84,7 @@
 
 - 漏洞管理：严重程度、状态流转、复核台账。
 - 漏洞情报：拉取、分析、模板草稿（自动生成默认关闭，需人工确认）。
-- POC 管理：Nuclei 模板/POC 导入、运行时执行、批量验证。
+- POC 管理：nuclei 格式模板导入、内置 neutron 引擎进程内执行、批量验证。
 
 ### 节点与执行
 
@@ -90,7 +92,7 @@
   （Linux 瘦安装，worker 经节点网关自取）、执行型 / 代理型两种节点（rem 反连隧道由
   `pier/tunnel` 引擎托管，代理型把目标机网络位置变成平台的 SOCKS5 出口）、worker 自更新。
 - 任务队列：River 队列积压与重试可视化。
-- 工具箱：外部扫描工具（gogo / spray / katana / nuclei / rem / enscan）的下载、校验、更新与回滚。
+- 工具箱：外部扫描工具（gogo / spray / katana / rem / enscan）的下载、校验、更新与回滚；PoC 执行为内置 neutron 进程内引擎，无外部二进制。
 
 ### 平台扩展与管理
 
@@ -98,7 +100,9 @@
 - 用户与角色、审计日志、API Key、MCP 接入与治理（工具开关、限流）。
 - MCP 工具面覆盖信息收集与代码审计（sentinel_*）：外部 agent（Claude Code / Cursor 等）
   自带智能调用平台审计——读提交 diff、回写判定、请求沙箱复现，全部走密钥权限；
-  `llm:invoke` 按密钥控制是否可消耗平台自身 LLM。接入见 [docs/mcp-agent-guide.md](docs/mcp-agent-guide.md)。
+  采集目标与巡航工具组（`list_collection_targets` / `collect_seeds` / `set_seed_enabled` /
+  `list_cruises` / `upsert_cruise`，契约 [docs/contracts/collection-mcp.md](docs/contracts/collection-mcp.md)）
+  与页面同一治理面；`llm:invoke` 按密钥控制是否可消耗平台自身 LLM。接入见 [docs/mcp-agent-guide.md](docs/mcp-agent-guide.md)。
 - 系统设置：出网代理（全局 + 模块级）、保留策略、TLS/HTTPS、公开注册开关。
 
 ---
@@ -171,7 +175,7 @@
 
 **外部扫描工具**
 
-后端按需调用 `gogo`（端口/协议/内置 poc）、`spray`（目录）、`katana`（爬虫）、`nuclei`（漏洞）、`rem`（节点部署反向隧道）、`enscan`（企业信息，可选）、`chromium`（报告渲染）等外部二进制。子域枚举、测绘引擎、指纹识别、存活验证等能力为纯 Go 原生实现。`gogo`/`spray`/`katana`/`rem` 由工具运行时自动下载、校验、更新与回滚，worker 按清单同步；`nuclei` 由独立运行时自更新——均无需手工安装。
+后端按需调用 `gogo`（端口/协议/内置 poc）、`spray`（目录扫描/指纹/爬虫增强）、`katana`（爬虫）、`rem`（节点部署反向隧道）、`enscan`（企业信息，可选）、`chromium`（报告渲染）等外部二进制。子域枚举、测绘引擎、指纹识别、存活验证等能力为纯 Go 原生实现；漏洞扫描与 PoC 验证由内置 neutron 进程内引擎承担（兼容 nuclei 模板格式，无外部二进制）。`gogo`/`spray`/`katana`/`rem` 由工具运行时自动下载、校验、更新与回滚，worker 按清单同步——均无需手工安装。
 
 ---
 
@@ -183,7 +187,7 @@
 ├── cmd/                 独立子命令：backup、cyclecheck、fpmine、opscheck、sentinel-eval、wbcheck、zreimport、zremigrate
 ├── api/                 HTTP / WebSocket / 节点网关 / CommitSentinel 接口
 ├── middleware/          JWT、RBAC、幂等、强制改密、API Key
-├── config/              配置加载、字典、Nuclei 模板
+├── config/              配置加载、字典
 ├── configs/             验证 playbook
 ├── internal/            浏览器、指纹、验证、凭据、recon 能力包、githubleak
 ├── models/              数据模型
@@ -391,7 +395,7 @@ worker 用同一份二进制，只把 `ExecStart` 换成 `-role worker -platform
 | `node` | 角色、节点网关、证书、平台地址与 token、并发与能力标签 |
 | `scanner` | worker 数、超时、重试 |
 | `alert` / `thirdparty` | 通知与测绘引擎 |
-| `auto_verify` | 指纹命中后的 nuclei 最小验证（默认关闭） |
+| `auto_verify` | 指纹命中后的 PoC 最小验证（默认关闭） |
 | `mcp` | MCP 接入限流 |
 | `sentinel` | CommitSentinel：镜像目录、采集周期、判定模型、审计队列 |
 | `llm` | OpenAI 兼容接口地址、密钥环境变量名、模型与重试 |

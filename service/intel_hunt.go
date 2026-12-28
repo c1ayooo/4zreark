@@ -86,8 +86,9 @@ func kernelConfig() kernel.KernelSyncConfig {
 		return kernelConfigFn()
 	}
 	return kernel.KernelSyncConfig{
-		ProxyURL:    outbound.ProxyURLFor("intel"),
-		GitHubToken: kernel.GithubToken(),
+		ProxyURL: outbound.ProxyURLFor("intel"),
+		// 兜底链（main 未注入 SetKernelConfigFn 时）：高危待捕属仓库访问令牌档。
+		GitHubToken: ResolveGitHubToken(context.Background(), GitHubTokenRepoAccess),
 	}
 }
 

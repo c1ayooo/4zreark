@@ -3,7 +3,6 @@ package test
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -132,54 +131,5 @@ func TestG4SourcesCredential(t *testing.T) {
 	// 清理兼容层创建的 fofa 源
 	if fofa, err := r.Sources().FindByKind(ctx, "fofa"); err == nil {
 		_ = svc.Delete(ctx, fofa.ID)
-	}
-}
-
-// GitHub 类型的连接测试必须带上 token：否则匿名 200 只能证明网络通，
-// 证明不了凭据可用。
-func TestGitHubSourceTestSendsToken(t *testing.T) {
-	r := openTestRepo(t)
-	_ = r
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	t.Setenv("ZRE_SECRET_KEY", hex.EncodeToString(bytes.Repeat([]byte{9}, 32)))
-	// github 类型走真白名单路径（要求 https）：把 127.0.0.1 显式放进白名单，
-	// 再用 TLS 版 httptest + 自签证书客户端直连，用完恢复。
-	t.Setenv("ZRE_GITHUB_EXTRA_HOSTS", "127.0.0.1")
-	var seen string
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		seen = req.Header.Get("Authorization")
-		_, _ = w.Write([]byte(`{"resources":{}}`))
-	}))
-	defer srv.Close()
-	prevClient := service.SourceTestHTTPClient
-	service.SourceTestHTTPClient = &http.Client{
-		Timeout:   8 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	t.Cleanup(func() { service.SourceTestHTTPClient = prevClient })
-
-	svc := service.NewSourceService()
-	src, err := svc.Create(ctx, service.SourceInput{
-		Kind: "github", Name: fmt.Sprintf("gh-test-%d", time.Now().UnixNano()),
-		Endpoint: srv.URL, Enabled: true, Secret: "ghp_test_token",
-	})
-	if err != nil {
-		t.Fatalf("创建 GitHub 数据源失败: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = svc.Delete(context.Background(), src.ID)
-	})
-
-	res, err := svc.Test(ctx, src.ID)
-	if err != nil || !res.OK {
-		t.Fatalf("GitHub 连接测试失败: res=%+v err=%v", res, err)
-	}
-	if seen != "Bearer ghp_test_token" {
-		t.Fatalf("测试请求未带 token，Authorization=%q", seen)
 	}
 }

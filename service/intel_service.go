@@ -159,7 +159,8 @@ type IntelService struct {
 	counter *pollCounter
 	running bool
 	cancel  context.CancelFunc
-	// tokenFn 解析 GitHub 凭据；默认环境变量优先、其次 sources 表。
+	// tokenFn 解析 GitHub 检索凭据；默认走统一解析器 search 档
+	//（github_token.go：GITHUB_TOKEN → 检索池 → 仓库访问令牌链）。
 	tokenFn func(context.Context) string
 }
 
@@ -179,7 +180,7 @@ type intelSettings struct {
 
 func NewIntelService() *IntelService {
 	return &IntelService{tokenFn: func(ctx context.Context) string {
-		return intelGitHubToken(ctx)
+		return ResolveGitHubToken(ctx, GitHubTokenSearch)
 	}}
 }
 
@@ -188,21 +189,11 @@ func NewIntelServiceWithToken(fn func(context.Context) string) *IntelService {
 	return &IntelService{tokenFn: fn}
 }
 
-// intelGitHubToken 解析 GitHub 凭据：环境变量/数据源 github 凭据优先（显式配置），
-// 没有则回退平台统一 Token 池（github_token_pool，git 取号轮转）。
-// 池也为空时返回空串，由调用方报错。
-func intelGitHubToken(ctx context.Context) string {
-	if tok := NewSourceService().GitHubToken(ctx); tok != "" {
-		return tok
-	}
-	return PickGitHubToken(ctx)
-}
-
 func (s *IntelService) githubToken(ctx context.Context) string {
 	if s.tokenFn != nil {
 		return strings.TrimSpace(s.tokenFn(ctx))
 	}
-	return intelGitHubToken(ctx)
+	return ResolveGitHubToken(ctx, GitHubTokenSearch)
 }
 
 func (s *IntelService) store() (repo.IntelRepo, error) {
@@ -263,8 +254,8 @@ func (s *IntelService) build(cfg intelSettings) error {
 		// 硬编码 Medium 是刻意的：低危情报量大、信噪比低，默认不进库。
 		// 要放宽就改这里，不暴露成用户设置——避免出现「库里突然多出几万条低危」。
 		vulnmonitor.WithMinSeverity(grab.Medium),
-		// GitHub CVE 雷达：监听当日新出现的 CVE 相关仓库，复用本服务的
-		// GitHub 凭据解析（环境变量/sources 表/token 池）。
+		// GitHub CVE 雷达：监听当日新出现的 CVE 相关仓库，复用统一解析器的
+		// search 档取号（GITHUB_TOKEN → 检索池 → 仓库访问令牌链）。
 		vulnmonitor.WithExtraSources(grab.NewGithubCVECrawler().WithTokenFn(func(ctx context.Context) string {
 			return s.tokenFn(ctx)
 		})),
@@ -643,7 +634,7 @@ func (s *IntelService) EnrichIntel(uniqueKey string) (*githubpoc.Result, error) 
 
 	token := s.githubToken(ctx)
 	if token == "" {
-		return nil, errors.New("未配置 GitHub Token（环境变量 GITHUB_TOKEN、数据源 github 凭据或 Token 池均未就绪），GitHub 检索能力不可用")
+		return nil, errors.New("未配置 GitHub Token（GITHUB_TOKEN 环境变量、检索 Token 池与仓库访问令牌均未就绪），GitHub 检索能力不可用")
 	}
 	client := githubpoc.NewClient(func() string { return token })
 	client.Proxy = func() string { return outbound.ProxyURLFor("intel") }

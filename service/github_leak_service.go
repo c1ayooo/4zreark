@@ -75,8 +75,11 @@ func (s *GithubLeakService) Scan(ctx context.Context, in LeakScanInput) (*LeakSc
 		maxResults = 300
 	}
 
-	// 代理走设置页 recon 模块配置（每次请求时取，热生效）。
-	client := githubsearch.NewClientFromEnv(func() string { return outbound.ProxyURLFor("recon") })
+	// token 与代理都每次请求时取：token 走统一解析器 search 档（GITHUB_TOKEN →
+	// 检索池 → 仓库访问令牌链，热生效），代理走设置页 recon 模块配置（热生效）。
+	client := githubsearch.NewClient(
+		func() string { return ResolveGitHubToken(ctx, GitHubTokenSearch) },
+		func() string { return outbound.ProxyURLFor("recon") })
 	detector, err := githubleak.NewDetector(githubleak.Settings{
 		Enabled:              true,
 		FingerprintKey:       leakFingerprintKey(),

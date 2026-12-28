@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/config"
-	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
 )
 
@@ -82,26 +81,30 @@ type mcpToolHandler struct {
 
 // MCPService 的组合根：服务层对象在构造时创建，工具实现只调用服务层。
 type MCPService struct {
-	assets     *AssetService
-	governance *GovernanceService
-	tasks      *TaskService
-	results    *ResultService
-	scans      *ScanService
-	vulns      *VulnService
-	pocs       *POCService
-	enterprise *EnterpriseService
+	assets      *AssetService
+	governance  *GovernanceService
+	tasks       *TaskService
+	results     *ResultService
+	scans       *ScanService
+	vulns       *VulnService
+	pocs        *POCService
+	enterprise  *EnterpriseService
+	cruise      *CruiseService
+	seedCollect *SeedCollectionService
 }
 
 func NewMCPService() *MCPService {
 	return &MCPService{
-		assets:     NewAssetService(),
-		governance: NewGovernanceService(),
-		tasks:      NewTaskService(),
-		results:    NewResultService(),
-		scans:      NewScanService(),
-		vulns:      NewVulnService(),
-		pocs:       NewPOCService(),
-		enterprise: NewEnterpriseService(),
+		assets:      NewAssetService(),
+		governance:  NewGovernanceService(),
+		tasks:       NewTaskService(),
+		results:     NewResultService(),
+		scans:       NewScanService(),
+		vulns:       NewVulnService(),
+		pocs:        NewPOCService(),
+		enterprise:  NewEnterpriseService(),
+		cruise:      NewCruiseService(),
+		seedCollect: GetSeedCollectionService(),
 	}
 }
 
@@ -111,6 +114,8 @@ func (s *MCPService) toolRegistry() []mcpToolHandler {
 	out = append(out, s.assetTools()...)
 	out = append(out, s.projectTools()...)
 	out = append(out, s.governanceTools()...)
+	// 采集目标与巡航工具组（信息收集模块重设计）：合并表 / 触发采集 / 种子启停 / 巡航查询与设置。
+	out = append(out, s.collectionTools()...)
 	out = append(out, s.taskTools()...)
 	out = append(out, s.scanTools()...)
 	out = append(out, s.vulnTools()...)
@@ -120,6 +125,10 @@ func (s *MCPService) toolRegistry() []mcpToolHandler {
 	// 同一注册表，工具总闸、速率配额、tools/list 权限过滤自动覆盖。
 	out = append(out, s.aggregateTools()...)
 	out = append(out, s.sentinelTools()...)
+	// 威胁情报工具组（统一实体检索/详情/载体/命中/态势 ＋ 受控的 AI 研判触发）：
+	// 与其它工具同一注册表，总闸、治理页 ToolMetas、scope 过滤、SKILL.md 自动覆盖
+	// （对话模块方案 §2.2）。
+	out = append(out, s.intelTools()...)
 	return out
 }
 
@@ -199,6 +208,11 @@ func (s *MCPService) ConsumeCallQuota(ctx context.Context, key *repo.APIKey) err
 	if key == nil {
 		return nil
 	}
+	// 虚拟主体（chat 助手）的 key 不落库、ID=0：不占分钟桶——对话按用户走每日
+	// token 额度单独结算；若误把虚拟 key 送进来会污染 0 号共享分钟桶，在此断开。
+	if key.ID <= 0 {
+		return nil
+	}
 	limitPerMin := MCPDefaultRateLimit
 	if cfg := config.Loaded(); cfg != nil && cfg.MCP.RateLimitPerMin > 0 {
 		limitPerMin = cfg.MCP.RateLimitPerMin
@@ -263,7 +277,7 @@ func (s *MCPService) Handle(ctx context.Context, req *RPCRequest, key *repo.APIK
 	resp := &RPCResponse{JSONRPC: "2.0", ID: req.ID}
 	switch req.Method {
 	case "initialize":
-		resp.Result = s.initialize(req.Params)
+		resp.Result = s.initialize(ctx, req.Params, key)
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
@@ -300,7 +314,11 @@ func rpcError(req *RPCRequest, code int, msg string) *RPCResponse {
 	return r
 }
 
-func (s *MCPService) initialize(params json.RawMessage) map[string]any {
+// initialize 处理 MCP initialize：协议版本协商 ＋ 按这把 key 可见的工具生成
+// instructions（对话模块方案 §2.4）。旧版把整套哨兵工作流硬编码在提示词里，与
+// 注册表脱节、随版本漂移（还残留一句编辑脱漏的悬空残句），现改由 skillInstructions
+// 按 visibleTools 同一过滤语义按域生成，完整指南交给 /api/mcp/skill.md。
+func (s *MCPService) initialize(ctx context.Context, params json.RawMessage, key *repo.APIKey) map[string]any {
 	var in struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
@@ -323,105 +341,35 @@ func (s *MCPService) initialize(params json.RawMessage) map[string]any {
 			"title":   "4zreark 资产治理与扫描",
 			"version": MCPServerVersion,
 		},
-		"instructions": "按 API key 的权限操作 4zreark：资产/资产组/治理/任务/扫描/漏洞/POC/代码审计（sentinel_*）。" +
-			"每个 key 可绑定单个资产组，绑定后所有资产组内资源只在该资产组范围内读写；" +
-			"写操作与扫描工具会在描述中标注，执行前请确认目标与影响。" +
-			"先用 list_projects 确认可访问资产组，再按需调用 read/write 工具。" +
-			"代码审计工作流（自带分析能力，无需平台模型）：sentinel_list_repos → sentinel_list_commits(status=pending) → " +
-			"sentinel_get_commit 读 diff 自行分析 → sentinel_submit_judgment 回写（evidence 引用 hunk 头）→ " +
-			"sentinel_add_artifact 挂 PoC 与 repro-plan → 人工 verified 后 sentinel_request_repro → sentinel_wait_repro 取差分结论。" +
-			"判定深度要求（与平台内部判定同标准）：attack_path 必须分步给出（外部入口 → 传播 → 危险汇聚点，" +
-			"逐步标注 文件:函数 与数据形态，标明可控输入进入点与漏洞触发点）；impact 必须写明前置条件" +
-			"（所需权限/认证状态/编译选项/版本范围），无前置条件则写「无需前置条件」。" +
-			"evidence 必须逐字复制 diff 中真实 hunk 头，evidence_snippets 摘录的代码行必须在 diff 中逐字存在，" +
-			"对不上会被降权。" +
-			"sentinel_get_finding 返回的 artifacts 中，kind=report 且 title=repro-guide 是自动生成的分步复现指南" +
-			"（含攻击路径/前置条件/复现步骤/POC 命中），可直接消费；kind=report 且 title=deep-analysis 是" +
-			"高危发现的二轮深审报告（基于变更文件全文复核，结论为确认/降级/证伪/需更多信息），应优先于一级判定理由采信；" +
-			"kind=poc 且 title=python-poc 是自动草拟的 Python 验证脚本（目标从 TARGET 参数读取，授权环境直接执行）；" +
-			"kind=report 且 title=exploit-guide 是利用文档（前置条件/利用步骤/影响评估/修复确认）；" +
-			"kind=repro_log 且 title=poc-verify 是靶场验证结论（AI 选 vulhub 等公开靶场镜像 → docker 起 --internal 隔离内网靶场 → " +
-			"在靶场上执行 verified 的 python-poc → verdict=vulnerable/not_vulnerable/error）；" +
-			"端到端验证工作流：sentinel_get_finding 取 python-poc → 人工 verified（或由审核方确认）→ sentinel_verify_poc 入队 → " +
-			"sentinel_wait_poc_verify 等结论 → vulnerable 时 finding 自动 MarkFindingVerified；" +
-			"（含攻击路径/前置条件/复现步骤/POC 命中），可直接消费；kind=poc 的 draft 产物可能是 POC 库自动命中的模板。" +
-			"上传代码分析：sentinel_import_archive 上传 zip/tar.gz 压缩包（base64 ≤3MB），导入后采集与判定自动入队，" +
-			"用 sentinel_list_commits(repo_id) 查看新提交并按上述工作流分析。",
+		"instructions": s.initializeInstructions(ctx, key),
 	}
 }
 
+// initializeInstructions 按 visibleTools(ctx,key) 的同一过滤语义取可见工具集，
+// 交给 skillInstructions 按域渲染。以 visibleTools 的名字集合回捞注册表项而不
+// 重跑一遍治理查询：分组需要权限点与注解（mcpTool 只有名字与 schema）。
+func (s *MCPService) initializeInstructions(ctx context.Context, key *repo.APIKey) string {
+	allow := make(map[string]bool, 64)
+	for _, t := range s.visibleTools(ctx, key) {
+		allow[t.Name] = true
+	}
+	visible := make([]mcpToolHandler, 0, len(allow))
+	for _, h := range s.toolRegistry() {
+		if allow[h.Tool.Name] {
+			visible = append(visible, h)
+		}
+	}
+	return skillInstructions(visible)
+}
+
+// callTool 是 JSON-RPC tools/call 的入参解包薄壳：工具查找、总闸、scope 校验、
+// Run 与审计全部收进 Dispatch（mcp_dispatch.go），与内置助手共用同一治理链。
 func (s *MCPService) callTool(ctx context.Context, key *repo.APIKey, params json.RawMessage) any {
 	var call mcpToolCall
 	if err := json.Unmarshal(params, &call); err != nil {
 		return toolError("解析工具参数失败: " + err.Error())
 	}
-	if call.Name == "" {
-		return toolError("缺少工具名")
-	}
-	if key == nil {
-		return toolError("缺少 API key 上下文")
-	}
-
-	for _, h := range s.toolRegistry() {
-		if h.Tool.Name != call.Name {
-			continue
-		}
-		if g := mcpGovernance(); g != nil {
-			if enabled, err := g.ToolEnabled(ctx, h.Tool.Name); err == nil && !enabled {
-				return toolError(ErrMCPToolDisabled.Error())
-			}
-		}
-		for _, scope := range h.Scopes {
-			if !hasScope(key, scope) {
-				return toolError("该 API key 缺少 " + scope + " 权限")
-			}
-		}
-		if len(h.AnyScopes) > 0 {
-			allowed := false
-			for _, scope := range h.AnyScopes {
-				if hasScope(key, scope) {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
-				return toolError("该 API key 缺少以下任一权限: " + strings.Join(h.AnyScopes, " / "))
-			}
-		}
-		res := h.Run(ctx, key, call.Arguments)
-		if h.Tool.Annotations["readOnlyHint"] != true {
-			s.auditToolCall(key, h.Tool.Name, res)
-		}
-		return res
-	}
-	return toolError("未知工具: " + call.Name)
-}
-
-// auditToolCall 把写/扫描类工具调用落到 operation_logs，读工具不记，避免噪音。
-// 用独立短超时，调用方断开也尽量留下审计。
-func (s *MCPService) auditToolCall(key *repo.APIKey, toolName string, res *mcpToolResult) {
-	r := repo.Default()
-	if r == nil || key == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	status := 1
-	if res == nil || res.IsError {
-		status = 0
-	}
-	entry := &models.OperationLog{
-		Username:  "apikey:" + key.Name,
-		Action:    "mcp:" + toolName,
-		Module:    "MCP",
-		Target:    key.KeyPrefix,
-		Detail:    "scopes=" + strings.Join(key.Scopes, ","),
-		IP:        "",
-		UserAgent: "mcp",
-		Status:    status,
-		CreatedAt: time.Now(),
-	}
-	_ = r.Audits().Add(ctx, entry)
+	return s.Dispatch(ctx, newAPIKeyCaller(key), call.Name, call.Arguments)
 }
 
 // resolveKeyProject 统一项目边界：绑定项目的 key 只能读自己项目，

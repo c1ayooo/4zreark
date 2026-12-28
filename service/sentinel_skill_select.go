@@ -41,6 +41,10 @@ const (
 	SkillSourceSignal = "signal"
 	// SkillSourceExplicit 表示显式指定（点名或会话绑定），不要求过线。
 	SkillSourceExplicit = "explicit"
+	// SkillSourceIntent 表示 AI 按意图经 load_skill 工具加载（对话模块三来源之一）。
+	// 只随 skill.loaded 事件的 source 字段下发，不写 skill_usage.source——该列记
+	// 的是调用来源（chat / judge / judge_deep），语义不变（UI-DESIGN §6.23）。
+	SkillSourceIntent = "intent"
 )
 
 // loadEnabledSentinelSkills 返回全部可用技能（含 Prompt），是选择器、对话解析与技能目录

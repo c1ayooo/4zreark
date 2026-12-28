@@ -1004,14 +1004,16 @@ func (s *IntelPublishService) PublishToken() (string, error)
 func (s *IntelPublishService) PublishStatus(ctx context.Context) (map[string]any, error)
 ```
 
-### C.7 GitHub token 统一解析（S1/S2 共用）
+### C.7 GitHub token 统一解析（✅ 2026-12-28 定稿；原 IntelGithubTokenUnified 单链顺序从未实现，撤销）
+
+按用途解析，落 `service/github_token.go`（新文件）：
 
 ```go
-// intelGithubTokenUnified：GHP_TOKEN > GH_TOKEN > GITHUB_TOKEN > ZRE_GITHUB_TOKEN >
-// $HOME/.config/4zrecon/github.env(GH_TOKEN) > 数据源 github 凭据 > github_token_pool。
-// 放 service/github_token.go（新文件，S1 写，S2 只调用）。
-func IntelGithubTokenUnified(ctx context.Context) string
+func ResolveGitHubToken(ctx context.Context, purpose GitHubTokenPurpose) string
+func GitHubTokenSource(ctx context.Context, purpose GitHubTokenPurpose) string
 ```
+
+`purpose` ∈ `repo_access` / `search` / `git_auth`，取号顺序与测试缝见 AGENTS §7.3-12 与仓库内该文件注释；发布令牌 `PublishToken` 三级回退不受影响。
 
 ### C.8 `service/watch_service.go` ＋ `service/watch_match_service.go` — 关注清单与命中（S2）
 
@@ -1147,6 +1149,50 @@ ScanQueue 共用 pgxpool）。新队列名与 job kind 固定：
 | `intel.publish.repo` | `c1ayooo/4zrecon-template` | 目标仓 |
 | `intel.publish.ref` | `main` | 目标分支 |
 | `intel.match.throttle_seconds` | `60` | 手动 watch match 节流（距最近一次匹配跑完不足该秒数时返回 `throttled`） |
+
+### C.13 MCP scope 与情报工具组（✅ 2026-12-28 对话模块接入，本文登记）
+
+对话模块（AGENTS §3.3「对话与 AI 工具循环」）把内置助手接到平台 MCP 工具注册表上：外部 Agent
+（MCP JSON-RPC）与内置助手共用同一注册表与同一治理入口 `Dispatch`
+（`service/mcp_dispatch.go`：逐工具总闸 → scope 校验 → 执行 → 审计，顺序与既有 `callTool` 一致）。
+工具数以注册表实况为准，本文不写死。
+
+**新增 scope**（`service/mcp_scopes.go`，`ScopeCatalog` 加两条，Group=「威胁情报」）：
+
+| scope | 名称 | 危险 | 语义 |
+| --- | --- | --- | --- |
+| `intel:read` | 读威胁情报 | 否 | 查看统一情报实体（`vp_id` 非空）、PoC 载体索引、命中我方记录与威胁态势；PoC 正文一律按文本返回，不执行 |
+| `intel:write` | 情报研判 | 是 | 触发统一情报实体的 AI 研判；还需 `llm:invoke`，且受 `intel.analysis.enabled`（§C.12，默认关）第二道闸约束 |
+
+**新增工具组**（`service/mcp_tools_intel.go`，6 个挂进 `toolRegistry()`——不挂注册表则总闸、治理页、
+SKILL.md 三处同时失效）。统一实体口径：**只看 `vp_id` 非空的实体**（被吸收的源记录行不出现）；
+PoC 正文按文本返回、不执行；**不提供任何修改成熟度或验真状态的工具**（注册表断言：Scopes 含
+`intel:write` 的工具只有 `request_intel_analysis`）：
+
+| 工具 | Scopes | 参数 | 返回 |
+| --- | --- | --- | --- |
+| `search_intel` | `[intel:read]` | `q?, severity?, maturity?, tier?, kev?, mine?, year?, sort?`（全部白名单）、`page, page_size`（≤50） | 实体投影列表（vp_id / title / severity / maturity / urgency / kev / epss / summary_zh / published_at / hit_mine）＋ `total/page/page_size` |
+| `get_intel` | `[intel:read]` | `vp_id`（也收源 unique_key） | 实体全投影 ＋ 别名表 |
+| `list_intel_pocs` | `[intel:read]` | `vp_id, kind?, purpose?, audit_state?, include_content?, page, page_size`（≤50） | 载体列表；`include_content=true` 时快照文本 12KB 截断返回 |
+| `list_intel_asset_matches` | `[intel:read]` | `vp_id?` | 传 `vp_id`＝该实体的命中；不传＝当前用户词库命中；附匹配状态计数 |
+| `get_intel_stats` | `[intel:read]` | 无 | 态势总览：KPI ＋ 严重度 / 成熟度分布 ＋ 高危待捕总数 |
+| `request_intel_analysis` | `[intel:write, llm:invoke]` | `vp_id` | `report_md`（12KB 截断）/ `quality_score` / `poison_risk` / `usage` / `ai_generated:true`；开关未开启时透传「未开启」中文业务错误。**受控工具**：不进对话静态目录，随写工具动态附加并走确认卡；其内部研判用量由 `intel_report_service.go` 记 `purpose='intel_report'`（与页面手动研判同账本，不计入对话每日额度——有意口径） |
+
+**chat 来源的 Dispatch 治理语义**（对话内置助手的调用主体，`Caller{Origin:"chat"}`，虚拟 key 不落库、
+`ProjectID=nil`）：
+
+- **审计**：apikey 来源维持基座行为（只记写工具）；chat 来源**读写都记** `operation_logs`——
+  `Module="对话"`、`Action="chat:<工具名>"`、`Detail` 带 `session=<会话ID> scopes=...` 与用户名。
+- **配额**：chat 来源不走 HTTP 每分钟限流（`ConsumeCallQuota` 留在 MCP handler）；改按用户每日 token
+  额度（`chat.assistant.daily_token_quota`，默认 200000，purpose='chat' 口径，东八区日界），超限拒绝并
+  在 `run.finished` 事件附 `{quota:{used,limit}}`。外部 API Key 的每分钟限流不变。
+- **确认**：写工具与受控工具在对话内被调用时不执行，落台账行 `status='pending_confirm'`，前端出确认卡；
+  用户确认后服务端**重新校验** scope、开关（`chat.assistant.write_tools_enabled` /
+  `scans_run_enabled` / `llm_invoke_enabled`，全部默认关）与资产组边界（虚拟 key 未绑定资产组时项目维度
+  工具须显式传合法 `project_id`；confirm 端点不接受任何新参数、按台账行 args 原样执行），经 `Dispatch`
+  执行并回填会话；拒绝记 `denied`。发包类工具的范围守卫（AGENTS 硬规则 1）在 chat 来源下行为不变。
+- **角色 → scope**：viewer / user 只读（含 `intel:read`）；operator 附加 `projects/tasks/vulns/pocs/
+  sentinel` 的 write；admin 全量（写仍受上述独立开关闸）。
 
 ---
 
@@ -1459,7 +1505,7 @@ UI-DESIGN §2.5 主题）、`FileTree`、`FileChipBar`、`CommandBar`、`HttpPai
 | PoC 管道代理（2026-12-24 越界登记） | `repo/intel_poc_repo.go` 中仅 `SetEvidenceMaturity` 一个方法（接口 ＋ 实现，护栏见 §B.2 与实现注释）；`service/intel_poc_service.go`、`service/poc_audit_service.go`、`service/template_publisher.go` 及各自 `_test.go` | `repo/` 其余一切；`internal/pocaudit/` 的 L1 规则改放 `service/intel_poc_service.go`（该代理未建 pocaudit 包） |
 | Repo 代理 | `repo/intel_repo.go`（扩展）、`repo/intel_poc_repo.go`、`repo/intel_alias_repo.go`、`repo/intel_http_pair_repo.go`、`repo/intel_audit_repo.go`、`repo/intel_exposure_repo.go`、`repo/watch_repo.go`、`repo/user_watch_repo.go`、`repo/watch_hit_repo.go`、`repo/sub_repo.go`、`repo/notify_delivery_repo.go`、`repo/notify_repo.go`（仅 §B.10 扩展）、`repo/repo.go`（仅 requiredTables 追加）；上述接口的 `_test.go` | service/api/frontend；建新表 DDL（归 DB 代理） |
 | Kernel 代理 | `internal/kernel/`（kernel.go、sync.go、templatesync.go 及测试）；`go.mod`/`go.sum`（仅新增 `github.com/c1ayooo/4zrecon` 依赖） | main.go（装配归集成修复工）；业务编排 |
-| 情报主线代理 S1 | `service/intel_merge.go`、`service/intel_analysis.go`、`service/poc_audit_service.go`、`service/intel_archive.go`、`service/intel_case.go`、`service/intel_publish.go`、`service/github_token.go`、`service/intel_queue.go`、`internal/pocaudit/`（含 `rules.go`、测试）；各自 `_test.go` | `service/intel_service.go`（既有文件，只允许在 §C.1-7 所述 `WithNotifyHook` 处追加一行入队调用；除此之外不动）、`internal/llm/`、`service/watch_*` |
+| 情报主线代理 S1 | `service/intel_merge.go`、`service/intel_analysis.go`、`service/poc_audit_service.go`、`service/intel_archive.go`、`service/intel_case.go`、`service/intel_publish.go`、`service/github_token.go`（统一解析，§C.7）、`service/intel_queue.go`、`internal/pocaudit/`（含 `rules.go`、测试）；各自 `_test.go` | `service/intel_service.go`（既有文件，只允许在 §C.1-7 所述 `WithNotifyHook` 处追加一行入队调用；除此之外不动）、`internal/llm/`、`service/watch_*` |
 | 关注订阅代理 S2 | `service/watch_service.go`、`service/watch_match_service.go`、`service/sub_service.go`、`service/watch_queue.go`、`service/intel_asset_match.go`（仅 §C.8 所述最小扩展）、`service/notify/delivery.go`、`service/notify/manager.go`（仅 §C.10 所述 user 隔离改动）、`service/notify/notifier.go`（仅 `NotifyConfig.UserID` 字段）；各自 `_test.go` | `service/notify` 其余文件（email/mask/security/targeted/sources）；`api/` |
 | API 代理 | `api/intel_entity_handler.go`、`api/watch_handler.go`、`api/sub_handler.go`、`api/intel_handler.go`（响应扩展）、`api/notify_handler.go`（scope 语义）；**`router/router.go`（唯一所有者；集成修复工除外）**；handler 测试 | service/repo 实现；权限中间件 |
 | 前端代理 | `frontend/src/api/intel.ts`（扩展）、`api/watch.ts`、`api/sub.ts`、`api/notify.ts`（scope 扩展）、`pages/intel/`（OverviewPage、IntelListPage、IntelDetailPage、components/）、`pages/watch/`、`App.tsx`（路由）、`layouts/`（侧栏/页头/铃铛）、`index.css`、`tailwind.config.*`、`components/`（新增通用组件） | 后端一切；引入新运行时依赖（AGENTS §10.5） |
@@ -1488,6 +1534,15 @@ UI-DESIGN §2.5 主题）、`FileTree`、`FileChipBar`、`CommandBar`、`HttpPai
 - [ ] 对本文的任何偏离已回写本文并说明理由
 
 ## 变更记录
+
+- 2026-12-28 对话模块（b5-docs 回写）：新增 §C.13——`intel:read` / `intel:write` 两个 scope
+  （`service/mcp_scopes.go` ScopeCatalog「威胁情报」组）、6 个情报 MCP 工具（`service/mcp_tools_intel.go`，
+  挂 `toolRegistry()`）、chat 来源 `Dispatch` 的治理语义（审计读写都记 Module=「对话」／用户每日 token
+  额度取代分钟限流／写工具与受控工具确认卡复核 scope·开关·边界）。工具数一律以注册表为准不写死。
+  同时登记接口契约：对话独立模块走 `/api/chat/*`（protected 组、按 `user_id` 隔离），与旧
+  `/api/sentinel/conversations*`、`/api/sentinel/uploads` 挂同一批 handler 方法与服务实现
+  （旧组权限码 `sentinel:read/write` 与路径冻结不变，行为随服务演进——会话消息路径同样进入工具循环并受
+  每日额度；`POST /api/sentinel/chat` 单轮纯文本端点不进工具循环、无额度闸，继续服务降级路径）。
 
 - 2026-12-24 PoC 管道代理：`repo/intel_poc_repo.go` 越界登记 `IntelPocRepo.SetEvidenceMaturity(ctx, intelID, target, evidencePocID) (bool, error)`。为什么：§C.4 要求载体管道把「≥1 份载体 pass 且有快照」的实体晋级 T2，而 §B.1 的 `SetEntityCore` 只允许归并器写 T0/T1（该闸门保留不动），接口里没有任何 T2 写入口。护栏：target 只收 t1/t2；只升不降（成熟度秩写进 WHERE）；t2 由数据库自验「audit_state='pass' 载体 + 快照」证据；同一条 UPDATE 按 §4.6 公式重算 urgency；返回 false 表示守卫未放行。同时该代理的三份独占文件按交接指示命名为 `service/intel_poc_service.go`（归档＋推演＋L1）、`service/poc_audit_service.go`（L2）、`service/template_publisher.go`（发布，含 `poc_publish` 队列），代替 §C.4/§C.6 起草时的 `intel_archive.go`/`intel_publish.go` 文件名；L1 规则放 `service/intel_poc_service.go` 而非 `internal/pocaudit/`（该代理未建独立包）。设置键以交接指示为准：`poc_publish.enabled`（默认 false，兼容 `intel.publish.enabled`）、`poc_publish.repo`、`poc_publish.ref`、`poc_publish.last_result`。
 - 2026-12-24 二次核验（接线审计后的三处收口）：

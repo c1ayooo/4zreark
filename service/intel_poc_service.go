@@ -548,7 +548,8 @@ var archiveFileExts = map[string]bool{
 // 绝对路径与 `..`（硬规则 2）。
 func (s *IntelPocService) fetchGitHubRepo(ctx context.Context, fullName string) ([]archivedFile, string, error) {
 	client := outbound.HTTPClient("intel", intelHTTPDownloadTimeout)
-	token := intelGitHubToken(ctx)
+	// 统一解析器 search 档：codeload tarball 下载与下面的 HEAD 查询共用此值。
+	token := ResolveGitHubToken(ctx, GitHubTokenSearch)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		"https://codeload.github.com/"+fullName+"/tar.gz/HEAD", nil)

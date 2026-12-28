@@ -32,7 +32,7 @@ export default function VulnDetailModal({
                 </Tag>
               )}
               <span className="text-muted-foreground">
-                {(selectedVuln.source as string) || 'nuclei'}
+                {(selectedVuln.source as string) || 'PoC 扫描'}
               </span>
             </div>
 

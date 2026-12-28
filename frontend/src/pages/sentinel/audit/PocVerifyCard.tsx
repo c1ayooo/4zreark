@@ -96,7 +96,7 @@ export default function PocVerifyCard({ findingId }: { findingId: number }) {
               title="发起靶场验证？"
               description={
                 status.has_nuclei && !status.has_poc
-                  ? 'AI 选公开靶场镜像（白名单约束）→ docker 起 --internal 隔离内网靶场 → 用 nuclei 模板打靶判定。无外网出口。'
+                  ? 'AI 选公开靶场镜像（白名单约束）→ docker 起 --internal 隔离内网靶场 → 内置 neutron 引擎执行 nuclei 模板打靶判定。无外网出口。'
                   : 'AI 选公开靶场镜像（白名单约束）→ docker 起 --internal 隔离内网靶场 → 执行 python-poc 判定可行性。无外网出口。'
               }
               onConfirm={() => verifyMutation.mutate({ force: false })}
@@ -140,7 +140,7 @@ export default function PocVerifyCard({ findingId }: { findingId: number }) {
                   status.has_poc
                     ? 'python-poc'
                     : status.has_nuclei
-                      ? 'nuclei 模板（引擎=nuclei）'
+                      ? 'nuclei 模板（内置 neutron 引擎执行）'
                       : '暂无可用 PoC / nuclei 模板'
                 }
               />

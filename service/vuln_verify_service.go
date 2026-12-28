@@ -52,9 +52,8 @@ func (s *VulnVerifyService) init() {
 	if r == nil {
 		return
 	}
-	// 模板物化根：跟随 nuclei 运行时根（data/bin/nuclei/poc-cache），不再写死
-	// 旧位置 data/nuclei/poc-cache——那会让已收编的 bin 树旁边重新长出散目录。
-	// 执行载体是进程内引擎（pocengine），本目录就是引擎加载的物化产物。
+	// 模板物化根：data/bin/nuclei/poc-cache（沿用收编后的 bin 树路径，避免
+	// 迁移存量）。执行载体是进程内引擎（pocengine），本目录是引擎加载的物化产物。
 	cacheDir := filepath.Join(datadir.BinRoot(), "nuclei", "poc-cache")
 	_ = os.MkdirAll(cacheDir, 0o750)
 
@@ -74,7 +73,7 @@ func (s *VulnVerifyService) init() {
 		}
 	}
 	s.svc = vulnverify.New(vulnverify.Options{
-		Store: newPGVulnVerifyStore(r),
+		Store: newPGVulnVerifyStore(),
 		Cfg:   cfgFn,
 		// 模板目录由调用方传入（物化产物），不再依赖 nuclei 运行时。
 		TemplatesRoot: func() string { return cacheDir },
@@ -281,16 +280,24 @@ func parseInt64(s string) (int64, error) {
 }
 
 // pgVulnVerifyStore 是 vulnverify.JobStore 的 PG 实现。
-type pgVulnVerifyStore struct{ r *repo.Repo }
+//
+// 不捕获 Repo 引用、每次调用解析 repo.Default()：本服务是 sync.Once 进程级
+// 单例，生产环境默认仓储启动时打开、停机才关闭，逐调用解析与捕获行为完全
+// 一致；但测试进程里带库用例每个都会 repo.Open 顶掉默认仓储并在 cleanup 关池
+// （test/intel_test.go 的 openTestRepo）——若在 init() 时捕获池，第一个起完整
+// 路由的用例（router.SetupRouter 组装 VulnVerifyHandler 即构造本单例）会把
+// 单例永久绑死在一个随后被关闭的池上，其后所有用例的入账全部报 closed pool。
+type pgVulnVerifyStore struct{}
 
-func newPGVulnVerifyStore(r *repo.Repo) vulnverify.JobStore { return &pgVulnVerifyStore{r: r} }
+func newPGVulnVerifyStore() vulnverify.JobStore { return &pgVulnVerifyStore{} }
 
 func (s *pgVulnVerifyStore) EnqueueJob(ctx context.Context, task vulnverify.Task, recheckDays int) (bool, error) {
-	if s == nil || s.r == nil {
+	r := repo.Default()
+	if s == nil || r == nil {
 		return true, nil
 	}
 	var exists bool
-	err := s.r.Pool().QueryRow(ctx, `SELECT EXISTS(
+	err := r.Pool().QueryRow(ctx, `SELECT EXISTS(
 		SELECT 1 FROM vulnverify_jobs
 		WHERE target=$1 AND product=$2 AND (
 			status IN ('queued','running')
@@ -302,7 +309,7 @@ func (s *pgVulnVerifyStore) EnqueueJob(ctx context.Context, task vulnverify.Task
 	if exists {
 		return false, nil
 	}
-	_, err = s.r.Pool().Exec(ctx, `INSERT INTO vulnverify_jobs(id, project_id, target, product, status)
+	_, err = r.Pool().Exec(ctx, `INSERT INTO vulnverify_jobs(id, project_id, target, product, status)
 		VALUES($1, $2, $3, $4, 'queued')`,
 		"vv_"+oid.NewObjectID().Hex(), task.ProjectID, task.Target, task.Product)
 	if err != nil {
@@ -313,7 +320,8 @@ func (s *pgVulnVerifyStore) EnqueueJob(ctx context.Context, task vulnverify.Task
 }
 
 func (s *pgVulnVerifyStore) FinishJob(task vulnverify.Task, status, vulnID, errMsg string, templateIDs []string) error {
-	if s == nil || s.r == nil {
+	r := repo.Default()
+	if s == nil || r == nil {
 		return nil
 	}
 	if templateIDs == nil {
@@ -323,7 +331,7 @@ func (s *pgVulnVerifyStore) FinishJob(task vulnverify.Task, status, vulnID, errM
 	if len(errMsg) > 2000 {
 		errMsg = errMsg[:2000]
 	}
-	_, err := s.r.Pool().Exec(context.Background(), `UPDATE vulnverify_jobs
+	_, err := r.Pool().Exec(context.Background(), `UPDATE vulnverify_jobs
 		SET status=$3, result_vuln_id=$4, error=$5, template_ids=$6::jsonb, finished_at=now()
 		WHERE target=$1 AND product=$2 AND status IN ('queued','running')`,
 		task.Target, task.Product, status, vulnID, errMsg, string(idsJSON))

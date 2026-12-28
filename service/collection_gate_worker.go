@@ -16,7 +16,10 @@ import (
 	"github.com/c1ayooo/4zreark/internal/entityid"
 	"github.com/c1ayooo/4zreark/internal/llm"
 	"github.com/c1ayooo/4zreark/repo"
+	"github.com/cloudwego/eino/callbacks"
+	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/schema"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -40,7 +43,8 @@ func (CollectionGateArgs) Kind() string { return CollectionGateJobKind }
 // CollectionGate 执行 Gate 判定并落 trace。它不读扫描结果、不写结论字段，
 // 只在独立队列里消费，绝不阻塞信息收集主链。
 type CollectionGate struct {
-	// fallback 是启动配置；实际模型每次 Evaluate 时由 EffectiveLLMConfig 解析，
+	// fallback 是启动配置；实际模型每次 Evaluate 时按 pipeline 用途解析
+	// （effectivePipelineLLMConfig = EffectiveLLMConfigFor(…, LLMPurposePipeline)），
 	// 因此系统设置页保存后无需重启即可生效。
 	fallback  config.LLMConfig
 	store     *repo.CollectionAIRepo
@@ -51,7 +55,7 @@ type CollectionGate struct {
 	modelName   string
 	fingerprint string
 
-	// 便于测试注入；生产使用 EffectiveLLMConfig 与 eino JSON 图。
+	// 便于测试注入；生产使用 effectivePipelineLLMConfig 与 eino JSON 图。
 	effective func(context.Context, config.LLMConfig) config.LLMConfig
 	build     func(context.Context, config.LLMConfig) (compose.Runnable[GatePrompt, *gateRunOutput], error)
 }
@@ -64,7 +68,8 @@ func NewCollectionGate(cfg config.LLMConfig) *CollectionGate {
 		store:     repo.NewCollectionAIRepo(),
 		promptVer: "gate_v1",
 	}
-	g.effective = EffectiveLLMConfig
+	// 采集 gate 属流水线用途：跟随 pipeline 覆盖层。
+	g.effective = effectivePipelineLLMConfig
 	g.build = func(ctx context.Context, live config.LLMConfig) (compose.Runnable[GatePrompt, *gateRunOutput], error) {
 		cm, err := llm.NewJSONChatModel(ctx, live)
 		if err != nil {
@@ -75,6 +80,12 @@ func NewCollectionGate(cfg config.LLMConfig) *CollectionGate {
 	return g
 }
 
+// SetEffectiveForTest 覆盖 Gate 的活模型配置解析，供外部测试包（test/）把判定
+// 指向 httptest 假 LLM；生产代码不要调（生产解析见 ensureGraph）。
+func (g *CollectionGate) SetEffectiveForTest(fn func(context.Context, config.LLMConfig) config.LLMConfig) {
+	g.effective = fn
+}
+
 // ensureGraph 按「有效配置指纹」缓存 eino 图：配置不变复用，变化则重建。
 func (g *CollectionGate) ensureGraph(ctx context.Context) (compose.Runnable[GatePrompt, *gateRunOutput], string, error) {
 	if g == nil {
@@ -82,7 +93,7 @@ func (g *CollectionGate) ensureGraph(ctx context.Context) (compose.Runnable[Gate
 	}
 	effective := g.effective
 	if effective == nil {
-		effective = EffectiveLLMConfig
+		effective = effectivePipelineLLMConfig
 	}
 	live := effective(ctx, g.fallback)
 	fingerprint := llmConfigFingerprint(live)
@@ -119,6 +130,38 @@ func llmConfigFingerprint(cfg config.LLMConfig) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// llmUsageCollector 从 eino 回调累计一次 Gate 判定的 token 用量。Gate 图校验失败
+// 会回灌重试（最多 gateMaxAttempts 次），每次模型调用的用量都要计入。chat model
+// 节点由组件实现注入 *model.CallbackOutput（带 TokenUsage）；非 callbacks-aware 的
+// 实现（如桩模型）由 compose 注入原始 *schema.Message（用量在 ResponseMeta），
+// 两种形态都认。lambda 节点的输出既不是这两种类型，天然被过滤。
+type llmUsageCollector struct {
+	promptTokens     int
+	completionTokens int
+}
+
+func (c *llmUsageCollector) addPrompt(prompt, completion int) {
+	c.promptTokens += prompt
+	c.completionTokens += completion
+}
+
+func (c *llmUsageCollector) handler() callbacks.Handler {
+	return callbacks.NewHandlerBuilder().OnEndFn(
+		func(ctx context.Context, _ *callbacks.RunInfo, output callbacks.CallbackOutput) context.Context {
+			switch v := output.(type) {
+			case *model.CallbackOutput:
+				if v.TokenUsage != nil {
+					c.addPrompt(v.TokenUsage.PromptTokens, v.TokenUsage.CompletionTokens)
+				}
+			case *schema.Message:
+				if v.ResponseMeta != nil {
+					c.addPrompt(v.ResponseMeta.Usage.PromptTokens, v.ResponseMeta.Usage.CompletionTokens)
+				}
+			}
+			return ctx
+		}).Build()
+}
+
 // Evaluate 读原文快照 → 模型判定 → 写 ai_gate_verdicts。
 // 没有快照/模型 partial 时不写判定，交给人工或下一轮补判。
 func (g *CollectionGate) Evaluate(ctx context.Context, rawID string) error {
@@ -133,6 +176,12 @@ func (g *CollectionGate) Evaluate(ctx context.Context, rawID string) error {
 		}
 		return err
 	}
+	// 与 ensureGraph 同源的活配置：价格字段在 cfg 上，成本算式要用它（10s 缓存，重复解析无开销）。
+	effective := g.effective
+	if effective == nil {
+		effective = effectivePipelineLLMConfig
+	}
+	liveCfg := effective(ctx, g.fallback)
 	body, entityID, err := g.store.Snapshot(ctx, rawID)
 	if err != nil {
 		return nil // 没有快照不是错误：影子跑允许缺数据
@@ -142,14 +191,18 @@ func (g *CollectionGate) Evaluate(ctx context.Context, rawID string) error {
 		return nil
 	}
 
+	// 用量从 eino 回调取：图内可能多次调模型，collector 全量累计。
+	// 即使判定输出不合法（partial），token 也已消耗，照记。
+	usage := &llmUsageCollector{}
 	start := time.Now()
 	out, err := graph.Invoke(ctx, GatePrompt{
 		System: gateSystemPrompt,
 		User:   "标题/来源：未知\n摘要：\n" + gateTruncate(body, 800),
-	})
+	}, compose.WithCallbacks(usage.handler()))
 	if err != nil {
 		return err
 	}
+	recordLLMUsageModel(ctx, LLMUsagePurposeCollectionGate, modelName, liveCfg, usage.promptTokens, usage.completionTokens, "", "")
 	if out == nil || out.Verdict == nil {
 		log.Printf("[CollectionGate] raw=%s 判定输出不合法（partial），稍后补判: %s", rawID, out.LastError)
 		return nil

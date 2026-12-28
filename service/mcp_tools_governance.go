@@ -16,9 +16,10 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 	return []mcpToolHandler{
 		{
 			Tool: mcpTool{
-				Name:        "list_seeds",
-				Title:       "列出种子",
-				Description: "列出采集种子。绑定资产组的 key 只返回自己的资产组；全资产组 key 可省略 project_id 表示全部。",
+				Name:  "list_seeds",
+				Title: "列出种子",
+				Description: "已废弃，请改用 list_collection_targets（同数据还并入企业候选与发现候选，且按 key 权限过滤来源）。" +
+					"本工具保留兼容：列出采集种子。绑定资产组的 key 只返回自己的资产组；全资产组 key 可省略 project_id 表示全部。",
 				InputSchema: inputSchema(map[string]any{"project_id": projectIDProp}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -34,7 +35,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 				Description: "预览种子会展开出哪些目标，不落库。live=true 时会访问外部数据源（测绘/证书等），可能较慢。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id": projectIDProp,
-					"kind":       map[string]any{"type": "string", "enum": []string{"domain", "cidr", "company", "repo", "app", "dict"}},
+					"kind":       map[string]any{"type": "string", "enum": []string{"domain", "cidr", "company", "cert", "repo", "app", "dict"}},
 					"value":      map[string]any{"type": "string", "description": "种子值"},
 					"capability": map[string]any{"type": "object", "description": "扩展能力参数"},
 					"live":       map[string]any{"type": "boolean", "default": false, "description": "是否访问外部数据源"},
@@ -53,7 +54,7 @@ func (s *MCPService) governanceTools() []mcpToolHandler {
 				Description: "为资产组新增采集种子。写操作。",
 				InputSchema: inputSchema(map[string]any{
 					"project_id": projectIDProp,
-					"kind":       map[string]any{"type": "string", "enum": []string{"domain", "cidr", "company", "repo", "app", "dict"}},
+					"kind":       map[string]any{"type": "string", "enum": []string{"domain", "cidr", "company", "cert", "repo", "app", "dict"}},
 					"value":      map[string]any{"type": "string"},
 					"capability": map[string]any{"type": "object"},
 				}, "kind", "value"),

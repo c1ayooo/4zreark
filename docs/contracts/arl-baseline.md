@@ -37,16 +37,15 @@
 | ARL-Next 概念 | 本仓对应 | 动作（落点阶段） |
 | --- | --- | --- |
 | `asset_group` 集团（`backend/app/routes/assetGroup.py`） | 无对应（`workspaces` 是多租户遗留，`models/user.go:68`） | 新建 `project_groups` 表 ＋ `projects.group_id`，只归集不授权（P2） |
-| `asset_scope` 资产组（`frontend/src/views/AssetScope.vue`） | `projects` ＋ `seeds` | 界面改称「资产组」，`/seeds` 并为「资产范围」页签（P1 术语、P2 归并） |
+| `asset_scope` 资产组（`frontend/src/views/AssetScope.vue`） | `projects` ＋ `seeds` | 界面改称「资产组」；`/seeds` 原计划并为「资产范围」页签，✅ 2026-12-28 改道采集目标页 `/collection?tab=targets`（§3 变更注） |
 | `policy` 策略（`backend/app/routes/policy.py`） | `task_templates`（`docs/sql/schema_init.sql:141`） | 提升为策略页：三档预设 ＋ 四面板 ＋ 立即下发（P1）。三档＝fast / normal / deep（快速发现 / 标准发现 / 完整发现），ARL 原生在下发弹窗的扫描插件预设按钮（`reference/ARL-Next/frontend/src/views/TaskList.vue:1258-1267`），**不在策略页**；四面板＝策略行展开区四段（域名与资产发现 / 端口与服务 / Web 发现 / 漏洞与风险扫描，`reference/ARL-Next/frontend/src/views/Policy.vue:82-107`）。本仓承载：四面板进策略页本体；三档预设按旗舰交付落在策略页（预设条），任务下发表单是否同时保留预设入口由 P1 设计稿定 |
 | `task` 任务 | `tasks`（17 种类型，`models/task.go:13-36`） | 状态显示「进行中 · 阶段名」；批量操作；结果按维度页签（P1） |
-| `task_schedule` 计划任务 ＋ `scheduler` 资产监控（`backend/app/routes/task_schedule.py`、`PlanningTasks.vue`） | `cruise_tasks`（`docs/sql/schema_init.sql:414`）/ `monitoring_plans`＋`runs`（`repo/repo.go:43`）/ 采集计划 `collection_plans`（`docs/sql/migration_collection_plan.sql:3`）三套并列 | 前端并成「计划与调度」单表；后端收 `service/schedule` 门面，**表不合并**（P1） |
+| `task_schedule` 计划任务 ＋ `scheduler` 资产监控（`backend/app/routes/task_schedule.py`、`PlanningTasks.vue`） | `cruise_tasks`（`docs/sql/schema_init.sql:414`）/ `monitoring_plans`＋`runs`（`repo/repo.go:43`）/ 采集计划 `collection_plans`（`docs/sql/migration_collection_plan.sql:3`）三套并列 | 前端并成「巡航」单表（✅ 2026-12-28 修订，此前叫「计划与调度」，见 §3 变更注）；后端收 `service/schedule` 门面，**表不合并**（P1） |
 | 12 维资产视图（站点/子域名/IP/证书/服务/文件泄露/URL/C段/指纹统计/WIH/风险/Nuclei，`AssetSearch.vue:1195-1207`） | site / domain / ip 粒度已有（`repo/assets_query.go:17-26`；另有 record 原始记录粒度） | 补服务/证书/文件泄露/C段/指纹统计/WIH 页签（P2） |
 | 四档范围检索（全库/已纳管/按集团/指定资产组，`backend/app/helpers/asset_scope_filter.py` `VALID_SCOPE_MODES=("all","managed","group","scope")`） | 只能按项目筛 | 列表接口加 `group`/`scope` 维度（P2） |
 | `ChainDrawer` 画像抽屉（`frontend/src/components/ChainDrawer.vue`） | 资产详情抽屉 | 扩成跨维度画像（P2） |
 | `site_note` 站点时间线笔记（`SiteNoteDrawer.vue`/`SiteNoteCell.vue`；`backend/app/services/site_note_service.py` 按站取多条） | `sites.note` 单条文本（`docs/sql/migration_site_governance.sql:5`） | 新表 `site_notes`，旧值迁为首条（P2） |
-| MCP 中心（11 工具 ＋ 密钥 ＋ 审计 ＋ 试跑台，`mcp-server/server.py` 实测 11 个工具；`McpCenter.vue` 审计页签/密钥管理/在线试跑台） | 107 工具【核注：起草口径 91 有误，2026-12-27 实测修正为 107——统计口径：tool 级 `Name` 字段（排除参数名与测试文件），`grep -h -A1 'Tool: mcpTool{' service/mcp_tools_*.go | grep -c 'Name:'` ＝ 107、`sort -u` 去重后仍 107（无重名）；九组全部挂进 toolRegistry（`service/mcp_service.go:108-121`）】＋ 治理面板埋在设置页（`SettingsPage.tsx:629`） | 独立 `/mcp` 页（P1）＋ 5 个同名聚合工具（P5，命名对齐见 §6 P5） |
-| 系统设置五域 ＋ 斜杠检索（`SystemSettings.vue:1634-1638` 五域；`:4061` 按 `/` 聚焦跨域检索） | 设置 10 页签（`SettingsPage.tsx:243-690`）＋ 工具箱 11 页签（`ToolkitPage.tsx:47-57`）平铺 | P4 重组（§6 P4） |
+| MCP 中心（11 工具 ＋ 密钥 ＋ 审计 ＋ 试跑台，`mcp-server/server.py` 实测 11 个工具；`McpCenter.vue` 审计页签/密钥管理/在线试跑台） | 工具数**不写死**【核注：基线曾写死 91→107，注册表随批次漂移（2026-12-28 威胁情报组 6 工具、采集目标与巡航工具组（toolRegistry 第 4 组 collectionTools）先后入册，内置助手共用同一注册表），一律以 `toolRegistry()` 注册表实况为准——治理页、SKILL.md、`tools/list` 均由注册表生成】＋ 治理面板埋在设置页（`SettingsPage.tsx:629`） | 独立 `/mcp` 页（P1）＋ 5 个同名聚合工具（P5，命名对齐见 §6 P5） || 系统设置五域 ＋ 斜杠检索（`SystemSettings.vue:1634-1638` 五域；`:4061` 按 `/` 聚焦跨域检索） | 设置 10 页签（`SettingsPage.tsx:243-690`）＋ 工具箱 11 页签（`ToolkitPage.tsx:47-57`）平铺 | P4 重组（§6 P4） |
 | 代理池三域 scan / osint / intel（`backend/app/services/proxy_service.py:34` `TRAFFIC_DOMAINS`） | `internal/outbound` 按模块单出口【核注：本仓模块名为 `fingerprint_sync/nuclei/tool_download/intel/recon/notify` 六个，`internal/outbound/outbound.go:88`；scan/osint/intel 是 ARL 侧的域，非本仓现状】 | `proxy_nodes` 表 ＋ 三域策略（P4；本仓模块→三域的归组映射待 P4 设计稿定义，见 §6 P4） |
 | GitHub 泄露研判工作台（`GithubManage.vue`：研判备注、已屏蔽仓库管理、triage_note） | githubleak 页面在「发现」区（`frontend/src/components/layout/nav.ts:90`，监控列表形态 `GitHubLeakMonitorPage.tsx`） | 迁威胁情报模块并改工作台形态（P3） |
 | 字典武器库三栏式（分类/清单/内容分栏，`SystemSettings.vue:890-910` split 布局） | 字典页 ＋ 热词学习（`frontend/src/pages/dictionaries/DictionariesPage.tsx:248` 自动学习页签） | 改三栏式（P4） |
@@ -56,32 +55,35 @@
 
 ## 3. 目标信息架构（导航树）
 
-三层壳不动：侧栏 5 模块 → 页头工作区（≥2 个才显示）→ 页内页签；唯一事实源 `frontend/src/components/layout/nav.ts`。下表为目标成员（P1 改导航与新页骨架，P2/P3/P4 逐页充实）：
+三层壳不动：侧栏 6 模块（✅ 2026-12-28 增「对话」，紧跟总览排第 2 项）→ 页头工作区（≥2 个才显示）→ 页内页签；唯一事实源 `frontend/src/components/layout/nav.ts`。下表为目标成员（P1 改导航与新页骨架，P2/P3/P4 逐页充实）：
+
+> **变更注（✅ 2026-12-28，信息收集模块重设计）**：信息收集模块的工作区目标形态改为 **资产 / 采集 / 调度 / 武器库**——新增「采集」工作区（`/collection` 采集目标，单成员工作区，页面规格 UI-DESIGN §6.24、接口契约 [collection-targets.md](collection-targets.md)）；原「任务」工作区改称「调度」，成员 `/planning` 由「计划与调度」改称「巡航」（路径与页面内页签不变）；原「测绘」工作区撤销，`/enterprise` 及其四个页签并入采集目标页（旧地址重定向，见下表）。武器库原样保留。下表按修订后形态登记。
 
 | 模块 | 工作区 | 成员页面（路径 · 名称） |
 | --- | --- | --- |
 | 总览 | — | `/` 统一首页（不动） |
+| 对话 | — | `/chat` 对话（✅ 2026-12-28，本仓独有：紧跟总览排第 2 项，AI 工具循环入口，会话进 URL `/chat/:id`；无工作区，页头不留页签） |
 | 信息收集 | 资产 | `/projects` 资产组 · `/assets` 资产搜索 · `/events` 变更时间线 · `/topology` 资产图谱 · `/vulnerabilities` 资产漏洞 |
-| 信息收集 | 任务 | `/tasks` 任务管理 · `/policies` 策略（新） · `/planning` 计划与调度（新） · `/tasklogs` 运行日志 |
-| 信息收集 | 测绘 | `/enterprise` 企业测绘（并入企业身份 / ICP / 数字资产 / 本地文档） |
-| 信息收集 | 武器库 | `/fingerprints` 指纹库 · `/pocs` POC 与模板 · `/dictionaries` 字典 · `/sources` 数据源 |
+| 信息收集 | 采集 | `/collection` 采集目标（✅ 2026-12-28 新页：`targets` 种子／企业候选／发现候选合并表 ＋ `enterprise` 企业 ＋ `digital` 数字资产 ＋ `docs` 本地文档 ＋ `icp` 备案查询，五页签） |
+| 信息收集 | 调度 | `/tasks` 任务管理 · `/policies` 策略（新） · `/planning` 巡航（原「计划与调度」，路径与页内页签不变） · `/tasklogs` 运行日志 |
+| 信息收集 | 武器库 | `/fingerprints` 指纹库 · `/pocs` POC 与模板 · `/dictionaries` 字典 · `/sources` 数据源（原样保留） |
 | 威胁情报 | — | `/intel` 漏洞情报 · `/github-leaks` 代码泄露 · `/watch` 关注与订阅 |
 | 代码审计 | 不变 | ARL 无对应物，本仓独有 |
 | 系统 | 接入 | `/mcp` MCP 中心（新） · `/users` 用户 · `/audit` 审计日志 |
 | 系统 | 运维 | `/nodes` 节点 · `/queue` 队列 · `/tools` 工具箱 · `/settings` 设置 |
 
-表中「—」的两种语义（定案）：**总览**的「—」＝无工作区，页头不留页签；**威胁情报**的「—」＝无聚合工作区，三个成员页面沿用现状的「单页工作区」形态（`nav.ts:132-154` 实测：每页自成一个工作区，页头 3 个页签即页面本身，页内不渲染页签条）。P1 把 `/pocs` 挪入武器库、`/github-leaks` 挪入本模块后，威胁情报仍保持此形态。
-
-被并入页面与去向（旧地址一律重定向，沿用 `frontend/src/App.tsx:152-222` 既有 `<Route><Navigate>` legacy 模式）：
+表中「—」的三种语义（定案）：**总览**的「—」＝无工作区，页头不留页签；**对话**的「—」＝无工作区模块（✅ 2026-12-28），落地页 `/chat` 即模块本体，页头同样不留页签（同总览形态）；**威胁情报**的「—」＝无聚合工作区，三个成员页面沿用现状的「单页工作区」形态（`nav.ts` 实测：每页自成一个工作区，页头 3 个页签即页面本身，页内不渲染页签条）。P1 把 `/pocs` 挪入武器库、`/github-leaks` 挪入本模块后，威胁情报仍保持此形态。「采集」工作区只有 `/collection` 一个成员，同属单页工作区形态。
+被并入页面与去向（旧地址一律重定向，沿用 `frontend/src/App.tsx` 既有 `<Route><Navigate>` legacy 模式；✅ 2026-12-28 起按下表右列生效，原 query（`?project_id=` 等）保留）：
 
 | 旧地址 | 去向 |
 | --- | --- |
-| `/seeds` | 资产组页签（资产范围） |
-| `/verifications` | 资产组 |
+| `/seeds` | `/collection?tab=targets`（✅ 2026-12-28；原「并资产组页签（资产范围）」的 P2 计划作废，改道采集目标页） |
+| `/enterprise` | `/collection?tab=enterprise`（✅ 2026-12-28；旧 `?tab=` 值映射：identity→enterprise、digital→digital、docs→docs、icp→icp） |
+| `/digital-assets` `/local-documents` | `/collection?tab=digital`、`/collection?tab=docs`（✅ 2026-12-28） |
+| `/verifications` | 资产组（未落地，路由保留直达） |
 | 指纹评分（`/assets/fingerprint-scores`） | 资产搜索 |
 | 关系图 `/relations` | 资产图谱 |
-| 数字资产 / 备案 / 本地文档（`/digital-assets` 等） | 企业测绘 |
-| `/cruise` | `/planning`【推导：目标任务工作区无 `/cruise`，由「计划与调度单表」合并三套调度推出】 |
+| `/cruise` | `/planning`【推导：目标「调度」工作区无 `/cruise`，由「巡航单表」合并三套调度推出】 |
 
 P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨架并挂进 `nav.ts`；`/enterprise` 已有路由与页面（`frontend/src/App.tsx:194`，已在项目工作区挂页签），P1 换骨架并承接数字资产 / 备案 / 本地文档归并；其余成员按上表改归属；`/pocs` 从威胁情报移入武器库、`/github-leaks` 从信息收集「发现」移入威胁情报均为 P1 挪位置，页面充实分别落在 P3/P4。
 
@@ -94,7 +96,7 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 | asset scope 资产组 | 资产组 | `projects` |
 | asset group 集团 | 集团 | `project_groups`（新） |
 | policy 策略 | 策略 | `task_templates` |
-| 计划任务 ＋ 持续监控 | 计划与调度 | cruise ＋ plans 门面 |
+| 计划任务 ＋ 持续监控 | 巡航（✅ 2026-12-28 修订，原「计划与调度」） | cruise ＋ plans 门面 |
 | 资产搜索 | 资产搜索 | `assets` |
 | 画像 | 资产画像 | 详情抽屉 |
 | 纳管 | 纳管 | 已确认资产 |
@@ -110,12 +112,12 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 
 | # | 步骤 | ARL 怎么做 | 本仓现状 | 差什么 |
 | --- | --- | --- | --- | --- |
-| 1 | 建组（手工混填 IP/CIDR/域名；企业测绘向导为进阶） | `AssetScope.vue` 单表单混填目标，`SyncToScopeModal.vue` 一键纳管；进阶走企业测绘（天眼查/FOFA，`TycTaskModal.vue`、`EnterpriseOsintPanel.vue`） | 项目（`/projects`）与种子（`/seeds`）两页两步；种子 7 类（`SeedsPage.tsx:15-21`）无混填单表单 | 建组单页混填（P2 资产组归并）；集团层（P2）；企业测绘向导（P3） |
+| 1 | 建组（手工混填 IP/CIDR/域名；企业测绘向导为进阶） | `AssetScope.vue` 单表单混填目标，`SyncToScopeModal.vue` 一键纳管；进阶走企业测绘（天眼查/FOFA，`TycTaskModal.vue`、`EnterpriseOsintPanel.vue`） | 资产组（`/projects`）与采集目标（`/collection`，✅ 2026-12-28 起含种子与候选）两页两步；种子 7 类无混填单表单 | 建组单页混填（P2 资产组归并）；集团层（P2）；企业测绘向导（P3） |
 | 2 | 选策略（三档预设） | `Policy.vue`/`policy.py`：插件开关、自定义模板模式（`custom_template_mode`）等面板化配置 | `task_templates` 表已有（`schema_init.sql:141`），但只在任务表单里选，无独立策略页 | 策略页：三档预设 ＋ 四面板 ＋ 立即下发（P1） |
 | 3 | 下发任务 | `TaskList.vue` 状态胶囊 ＋ 批量操作；任务类型从策略带出 | `/tasks` 创建已有 17 种类型；列表缺阶段名状态、筛选不进 URL、无批量 | 任务列表改形：状态「进行中 · 阶段名」／指标卡即筛选／筛选进 URL／批量操作（P1） |
 | 4 | 看结果（任务详情按维度页签） | `TaskDetail.vue` 按结果维度开页签（site/domain/ip/cert/service/fileleak/url/cip…） | 任务详情已有维度页签（`TaskDetailPage.tsx:49-65`，15 个页签按产物过滤） | 基本对齐；剩余为步骤 3 的列表侧改形（P1） |
 | 5 | 资产搜索（四档范围 × 维度页签） | `AssetSearch.vue` 四档范围（`asset_scope_filter.py`）× 12 维页签（`:1195-1207`）＋ 服务端导出 | `/assets` 只有 site/domain/ip 粒度（`repo/assets_query.go:17-26`） | 维度页签补齐（服务/证书/文件泄露/C段/指纹统计/WIH）＋ 四档范围检索（均 P2） |
-| 6 | 计划与调度 | `PlanningTasks.vue` 单表管计划任务与资产监控，自动刷新、状态过滤 | 三套并列：自动巡航（`/cruise`）、资产监控（monitoring_plans）、采集计划（collection_plans） | 「计划与调度」单表 ＋ `service/schedule` 门面（P1） |
+| 6 | 计划与调度 | `PlanningTasks.vue` 单表管计划任务与资产监控，自动刷新、状态过滤 | 三套并列：自动巡航（`/cruise`）、资产监控（monitoring_plans）、采集计划（collection_plans） | 「巡航」单表（`/planning`）＋ `service/schedule` 门面（P1；✅ 2026-12-28 改称） |
 
 出口（分步口径，与 §6 P1 一致）：熟悉 ARL-Next 的人不看文档，能按 §5 走通六步。P1 收口第 2/3/4/6 步完全对齐 ARL 操作路径；第 1 步「建组单页混填」、第 5 步「四档范围检索」落在 P2——P1 收口时这两步骨架就位（术语与导航对齐，暂走项目＋种子两页与 site/domain/ip 检索），P2 补齐混填单表单与四档范围后全六步闭环。
 
@@ -156,14 +158,14 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 - 集团层只做归集与汇总：所有查询仍带 `project_id`；跨项目聚合走显式 `group_id` 参数且受权限码约束。
 - 术语变更不动表名/路由/代码标识符；旧地址一律重定向。
 - 新表一律 `bigserial`；幂等 SQL 进 `docs/sql/`；既有表只加列。
-- **代码审计技能按需调用，无默认技能**（✅ 2026-12-27 定案）：技能只影响「看什么、按什么顺序看」，不改工具权限与判定枚举；技能由信号匹配或显式指定才会注入，无信号则不注入；任何路径都不得回退到某个默认技能。
+- **代码审计技能按需调用，无默认技能**（✅ 2026-12-27 定案；✅ 2026-12-28 对话模块补第三种选择来源）：技能只影响「看什么、按什么顺序看」，不改工具权限与判定枚举；技能由信号匹配、显式指定或**模型按意图加载**（对话 `load_skill` 工具，AI 判断需要时加载）三者之一才会注入，无信号且无指定则不注入；任何路径都不得回退到某个默认技能。选择原因（手动指定 / 按内容信号 / 模型按意图加载）随 `skill.loaded` 事件 payload.source 下发，不落 `skill_usage.source` 列（该列仍记调用来源）。
 - 已登记待收敛问题：
 
 | 问题 | 收敛阶段 |
 | --- | --- |
 | `tasks.is_scheduled`/`cron_expr` 有字段无消费者 | ✅ P1 已交付：假开关收敛（对外输入面移除，仅巡航内部标记 ＋ reaper 排除读取；`cron_expr` 维持无调度器消费，表结构不动） |
 | 三套调度并列（cruise / monitoring / collection plans） | P1 门面 |
-| 指纹 / GitHub token / 数字资产导入路由重复 | P4 顺手收口 |
+| 指纹 / GitHub token / 数字资产导入路由重复 | P4 顺手收口（GitHub token 部分 ✅ 2026-12-28 已收口：/api/github-tokens 七条删除，检索池与仓库访问令牌统一挂 /api/github/*；指纹与数字资产导入路由仍待 P4） |
 | JS 审计流水线模块未接线 | P3 判定点一并处理 |
 
 ---

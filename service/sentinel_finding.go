@@ -19,7 +19,6 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/llm"
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
@@ -261,18 +260,15 @@ func GenerateNucleiTemplate(ctx context.Context, findingID int64) (*repo.CommitA
 		diff = diff[:12000] + "\n…（超长截断）"
 	}
 
-	var fallback config.LLMConfig
-	if cfg := config.GetConfig(); cfg != nil {
-		fallback = cfg.LLM
+	// 活模型配置走深审链同一取用缝（effectiveDeepLLMOf，生产 = effectivePipelineLLMConfig），
+	// 用量记账与测试注入点同源。判定场景的 MaxTokens（默认 2048）是为短 JSON 输出
+	// 设的；reasoning 类模型的思考也计入输出预算，2048 会被思考全吃掉、正文截空
+	//（finish=length）。模板生成长输出，单独放大到安全水位，且在 pipeline 覆盖之后套用。
+	live := effectiveDeepLLMOf(ctx)
+	if live.cfg.MaxTokens < 16384 {
+		live.cfg.MaxTokens = 16384
 	}
-	live := EffectiveLLMConfig(ctx, fallback)
-	// 判定场景的 MaxTokens（默认 2048）是为短 JSON 输出设的；reasoning 类模型
-	// 的思考也计入输出预算，2048 会被思考全吃掉、正文截空（finish=length）。
-	// 模板生成长输出，单独放大到安全水位。
-	if live.MaxTokens < 16384 {
-		live.MaxTokens = 16384
-	}
-	cm, err := llm.NewChatModel(ctx, live)
+	cm, err := llm.NewChatModel(ctx, live.cfg)
 	if err != nil {
 		if errors.Is(err, llm.ErrNoKey) {
 			return nil, errors.New("未配置模型密钥：先在 设置 → 模型接入 配置，再生成模板")
@@ -280,7 +276,7 @@ func GenerateNucleiTemplate(ctx context.Context, findingID int64) (*repo.CommitA
 		return nil, fmt.Errorf("构建模型失败: %w", err)
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, time.Duration(live.TimeoutSeconds)*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, time.Duration(live.cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
 	user := fmt.Sprintf(
 		"漏洞类别: %s\n严重度: %s\n发现标题: %s\n仓库: %s\n提交: %s\n判定理由: %s\n\n修复 diff:\n%s",
@@ -292,6 +288,13 @@ func GenerateNucleiTemplate(ctx context.Context, findingID int64) (*repo.CommitA
 	if err != nil {
 		return nil, fmt.Errorf("模型调用失败: %w", llm.Classify(err))
 	}
+	// 用量记账（统一入口 llm_usage_record.go）：模板草拟失败不回滚用量——
+	// token 已消耗，账要如实记；解析失败在下方另行返回错误。
+	tokensIn, tokensOut := 0, 0
+	if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
+		tokensIn, tokensOut = msg.ResponseMeta.Usage.PromptTokens, msg.ResponseMeta.Usage.CompletionTokens
+	}
+	recordLLMUsage(ctx, LLMUsagePurposeSentinelFinding, live.cfg, tokensIn, tokensOut, "", "")
 
 	content := strings.TrimSpace(msg.Content)
 	log.Printf("[Sentinel] nuclei 生成回包: finding=%d content_len=%d finish 提示=%q head=%q",

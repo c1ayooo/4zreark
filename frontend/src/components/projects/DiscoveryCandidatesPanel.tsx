@@ -330,15 +330,10 @@ export function DiscoveryCandidatesPanel({ projectId }: { projectId: number }) {
   return (
     <Card
       title={
-        <div className="flex flex-col gap-1">
-          <span className="flex items-center gap-2">
-            发现候选
-            {pendingCount > 0 && <Badge count={pendingCount} size="small" />}
-          </span>
-          <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-            从证书透明日志与测绘引擎自动发现的疑似资产；接受后转为资产组种子，进入常规采集。
-          </span>
-        </div>
+        <span className="flex items-center gap-2">
+          发现候选
+          {pendingCount > 0 && <Badge count={pendingCount} size="small" />}
+        </span>
       }
     >
       <div className="flex flex-wrap items-center gap-2">

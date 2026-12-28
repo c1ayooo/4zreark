@@ -348,14 +348,13 @@ func TestIntelEnrichLive(t *testing.T) {
 
 	key := "test:enrich-live-" + time.Now().Format("150405")
 	// 真实富化会拉仓库树与文件摘要，慢网络下可能接近 2 分钟；读回也要留足时间。
+	// 打真实网络的 live 探针，凭据只认显式环境变量，不接统一解析器
+	// （service/github_token.go），避免把检索池 / 库内凭据引进测试。
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
 	if token == "" {
-		token = service.NewSourceService().GitHubToken(ctx)
-	}
-	if token == "" {
-		t.Skip("跳过真实富化：环境变量与数据源都没有 GitHub 凭据")
+		t.Skip("跳过真实富化：未设置 GITHUB_TOKEN")
 	}
 	if _, err := r.Intels().UpsertIntel(ctx, repo.IntelUpsert{
 		UniqueKey: key, Title: "Log4Shell", Severity: "critical",

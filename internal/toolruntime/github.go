@@ -28,6 +28,19 @@ const (
 	ghProxyEnv = "ZRE_TOOL_PROXY"
 )
 
+// ghTokenFn 是工具自更新（release 列表查询）的取号缝：默认读 ZRE_GITHUB_TOKEN。
+// internal 包不得 import service（§4.3 分层），控制面装配时经 SetGitHubTokenFn
+// 注入统一解析器（service.ResolveGitHubToken 的 repo_access 档），取到库内
+// 仓库访问令牌；worker 无人注入时保持环境变量语义。
+var ghTokenFn func() string = func() string { return strings.TrimSpace(os.Getenv(ghAPITokenEnv)) }
+
+// SetGitHubTokenFn 注入取号函数；nil 忽略（装配顺序无关，重复注入以最后一次为准）。
+func SetGitHubTokenFn(fn func() string) {
+	if fn != nil {
+		ghTokenFn = fn
+	}
+}
+
 type ghRelease struct {
 	TagName    string    `json:"tag_name"`
 	Prerelease bool      `json:"prerelease"`
@@ -50,7 +63,7 @@ func (m *Manager) listReleases(ctx context.Context, repo string) ([]ghRelease, e
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	useragent.Apply(req)
-	if tok := strings.TrimSpace(os.Getenv(ghAPITokenEnv)); tok != "" {
+	if tok := ghTokenFn(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := m.httpClient().Do(req)

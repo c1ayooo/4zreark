@@ -3,7 +3,9 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { Badge, Button, Card, Input, Skeleton, Switch, Table, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { Github, Plus } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { githubMonitorApi, type GitHubFinding } from '@/api/githubMonitor'
+import { useAuthStore } from '@/store/auth'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatDate } from '@/lib/utils'
 
@@ -42,7 +44,7 @@ const STATUS_OPTIONS = [
 export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
-  const [tokenInput, setTokenInput] = useState('')
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
   const [ruleInput, setRuleInput] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [page, setPage] = useState(1)
@@ -53,8 +55,10 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
     refetchInterval: 60000,
   })
   const overview = overviewQuery.data?.data
-  const settings = overview?.settings
   const rules = overview?.rules ?? []
+  // 开关与文案一律用有效值：没保存过设置的资产组默认「监控中」，
+  // 与后端 coalesce(s.enabled, true) 的实际参与口径一致。
+  const effectiveEnabled = overview?.effective_enabled ?? false
 
   const findingsQuery = useQuery({
     queryKey: ['github-monitor-findings', projectId, statusFilter, page],
@@ -71,11 +75,9 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
   }
 
   const settingsMutation = useMutation({
-    mutationFn: (body: { enabled: boolean; token?: string }) =>
-      githubMonitorApi.saveSettings(projectId, body),
+    mutationFn: (body: { enabled: boolean }) => githubMonitorApi.saveSettings(projectId, body),
     onSuccess: (res) => {
       toast({ title: res.message || '已保存，监控循环 2 分钟内生效' })
-      setTokenInput('')
       invalidate()
     },
     onError: (e: Error) => toast({ title: '保存失败', description: e.message, variant: 'destructive' }),
@@ -220,48 +222,55 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
   return (
     <Card
       title={
-        <div className="flex flex-col gap-1">
-          <span className="flex items-center gap-2">
-            <Github className="size-4" />
-            GitHub 监控
-            {newCount > 0 && <Badge count={newCount} size="small" />}
-          </span>
-          <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-            按keywords周期搜索 GitHub 公开仓库，识别本资产组资产的凭据泄露与敏感代码；关键词命中即入库人工研判。
-          </span>
-        </div>
+        <span className="flex items-center gap-2">
+          <Github className="size-4" />
+          GitHub 监控
+          {newCount > 0 && <Badge count={newCount} size="small" />}
+        </span>
       }
     >
       {overviewQuery.isLoading ? (
         <Skeleton active title={false} paragraph={{ rows: 4 }} />
+      ) : overviewQuery.isError && !overview ? (
+        // 首载失败（无缓存数据）显式报错并提供重试：不能回退成「已暂停 / 池未配置」——
+        // 那是把瞬时错误渲染成配置事实；已有缓存数据时仍渲染旧数据，等 60s 轮询自愈。
+        <div className="space-y-2 py-2">
+          <p className="text-destructive text-xs">
+            监控总览加载失败：{overviewQuery.error instanceof Error ? overviewQuery.error.message : '未知错误'}
+          </p>
+          <Button size="small" onClick={() => overviewQuery.refetch()}>
+            重试
+          </Button>
+        </div>
       ) : (
         <div className="space-y-4">
-          {/* 设置行：开关 + token */}
-          <div className="flex flex-wrap items-center gap-3">
-            <Switch
-              checked={settings?.enabled ?? false}
-              loading={settingsMutation.isPending}
-              onChange={(enabled) => settingsMutation.mutate({ enabled, token: tokenInput })}
-            />
-            <span className="text-sm">{settings?.enabled ? '监控中' : '已停用'}</span>
-            <Input.Password
-              size="small"
-              className="w-72"
-              placeholder={settings?.token_configured ? '已配置 Token（输入新值可更换）' : 'GitHub Token（必填后才能启用）'}
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-            />
-            <Button
-              size="small"
-              disabled={!tokenInput.trim()}
-              loading={settingsMutation.isPending}
-              onClick={() => settingsMutation.mutate({ enabled: settings?.enabled ?? false, token: tokenInput })}
-            >
-              保存 Token
-            </Button>
-            {!overview?.monitor_ready && (
-              <span className="text-destructive text-xs">{overview?.monitor_error}</span>
-            )}
+          {/* 设置行：开关（有效口径：未保存过设置的资产组默认监控中）+ 检索池状态 */}
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <Switch
+                checked={effectiveEnabled}
+                loading={settingsMutation.isPending}
+                onChange={(enabled) => settingsMutation.mutate({ enabled })}
+              />
+              <span className="text-sm">{effectiveEnabled ? '监控中' : '已暂停'}</span>
+              {!overview?.monitor_ready && (
+                <span className="text-destructive text-xs">{overview?.monitor_error}</span>
+              )}
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {overview?.token_pool?.configured
+                ? `检索 Token 池：${overview.token_pool.enabled} 个号可用`
+                : isAdmin
+                  ? '检索 Token 池未配置'
+                  : '检索 Token 池未配置，请联系管理员'}
+              {/* 管理员恒给设置页深链：池未配置时正是需要管理员去配置的时刻，不能只留「请联系管理员」；
+                  operator 仅状态（UI-DESIGN：管理员带 /settings?tab=github-tokens 深链，operator 仅状态）。 */}
+              {isAdmin && (
+                <Link to="/settings?tab=github-tokens" className="text-primary hover:underline">
+                  {' '}· 前往系统设置配置 →
+                </Link>
+              )}
+            </p>
           </div>
 
           {/* 规则：关键词集合 */}

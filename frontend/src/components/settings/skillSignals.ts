@@ -1,17 +1,36 @@
 import type { ChatMsg } from '@/api/chat'
 
 /**
- * 技能信号的前端口径（纯函数，不依赖渲染）。
+ * 技能信号与选中来源的前端口径（纯函数，不依赖渲染）。
  *
  * 技能按需调用、没有默认技能：技能自带的信号是确定性选择器判断「该不该用这个技能」的唯一依据
- * （docs/UI-DESIGN §6.23）。这里放三件事，技能库抽屉、对话工作台与提交详情共用：
+ * （docs/UI-DESIGN §6.23）。这里放四件事，技能库抽屉、对话工作台与提交详情共用：
  *   - normalizeSignals / validateSignals：与后端 service/sentinel_skills.go 的 normalizeSignals
  *     同口径（去首尾空白、转小写、去重、丢空项；单项 ≤64 字符、每组 ≤64 项）。表单提交前先在
  *     这里整理并校验，错误就地显示在字段下方，不用等后端 400 再弹 toast；后端仍是最终守门人。
  *   - parseAutoPick / skillAutoPickFromMessages：解析对话 SSE 的 skill.loaded 载荷，以及刷新后
  *     从落库的消息事件里把它还原出来。
  *   - splitMatchedSignals：把命中信号按词信号 / 路径信号分列。
+ *   - SKILL_SOURCE_LABELS / skillSourceLabel：选中原因三来源的中文文案（手动指定 / 已按内容
+ *     选用 / AI 按意图加载）。三来源随 skill.loaded 事件 payload.source 下发，不落
+ *     skill_usage.source——那列记的是调用来源（chat / judge / judge_deep），两个维度别混。
  */
+
+/** 技能「选中原因」三来源（与后端 sentinel_skill_select.go 的常量同口径） */
+export type SkillSource = 'explicit' | 'signal' | 'intent'
+
+export const SKILL_SOURCE_LABELS: Record<SkillSource, string> = {
+  explicit: '手动指定',
+  signal: '已按内容选用',
+  intent: 'AI 按意图加载',
+}
+
+/** 选中原因 → 中文文案；未知值按显式指定兜底 */
+export function skillSourceLabel(source: string | null | undefined): string {
+  if (source === 'intent') return SKILL_SOURCE_LABELS.intent
+  if (source === 'signal') return SKILL_SOURCE_LABELS.signal
+  return SKILL_SOURCE_LABELS.explicit
+}
 
 export const MAX_SIGNAL_ITEM_LEN = 64
 export const MAX_SIGNAL_ITEM_COUNT = 64
@@ -51,28 +70,40 @@ export function validateSignals(items: readonly string[], label: string): string
   return null
 }
 
-/** 一次「按内容自动选用」的结果：选中的技能与命中的信号 */
+/** 一次「非显式选中」的结果：选中的技能、命中的信号与选中原因（signal / intent 二选一） */
 export interface SkillAutoPick {
   skill: string
   name: string
   version: string
   matched: string[]
+  source: Exclude<SkillSource, 'explicit'>
 }
 
 /**
  * 解析 skill.loaded 的载荷（SSE 实时事件与落库后回放的事件同一个结构）。
- * 只有自动选中（auto=true）才返回值：显式指定 / 会话绑定的技能不需要「为什么选它」的解释。
- * 旧消息的事件里没有 matched，按空数组处理——芯片照常显示，只是没有信号可展开。
+ * 选中原因（payload.source）优先：explicit（手动指定 / 会话绑定）返回 null——不需要
+ * 「为什么选它」的解释；signal（按内容信号）与 intent（AI 经 load_skill 按意图加载）
+ * 返回芯片数据。旧事件没有 source 字段，按兼容字段 auto 推断：旧链路 auto=true 只在
+ * 词信号命中时出现（等价 signal），auto 缺省即显式指定。旧消息的事件里没有 matched，
+ * 按空数组处理——芯片照常显示，只是没有信号可展开。
  */
 export function parseAutoPick(payload: unknown): SkillAutoPick | null {
   if (!payload || typeof payload !== 'object') return null
   const p = payload as Record<string, unknown>
-  if (p.auto !== true || typeof p.skill !== 'string' || !p.skill) return null
+  if (typeof p.skill !== 'string' || !p.skill) return null
+  let source: SkillSource = 'explicit'
+  if (p.source === 'signal' || p.source === 'intent' || p.source === 'explicit') {
+    source = p.source
+  } else if (p.auto === true) {
+    source = 'signal'
+  }
+  if (source === 'explicit') return null
   return {
     skill: p.skill,
     name: typeof p.name === 'string' && p.name ? p.name : p.skill,
     version: typeof p.version === 'string' ? p.version : '',
     matched: asStringList(p.matched),
+    source,
   }
 }
 

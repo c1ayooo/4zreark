@@ -1382,7 +1382,9 @@ func sentinelLLMReady(ctx context.Context) error {
 	if cfg == nil {
 		return fmt.Errorf("配置未加载")
 	}
-	eff := EffectiveLLMConfig(ctx, cfg.LLM)
+	// 预检的对象是哨兵工具链真正要用的配置：按流水线用途解析（EffectiveLLMConfigFor），
+	// 只配了 pipeline 覆盖层时这里也能看到。
+	eff := effectivePipelineLLMConfig(ctx, cfg.LLM)
 	if _, err := llm.NewJSONChatModel(ctx, eff); err != nil {
 		return fmt.Errorf("平台模型未配置（管理后台 → 设置 → 模型接入）: %w", err)
 	}

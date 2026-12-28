@@ -32,6 +32,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/pocengine"
 	"github.com/c1ayooo/4zreark/internal/recon/cdnmatch"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
+	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/router"
 	"github.com/c1ayooo/4zreark/service"
@@ -528,6 +529,16 @@ func main() {
 	//（EPSS、PoC 检索、全量回填）默认关闭，前两个走设置键、后一个走环境变量，
 	// 管理员显式开启（硬规则 4）。worker 无库，只在控制面启动。
 	if cfg.Node.RunsControlPlane() {
+		// GitHub 取号统一走 service/github_token.go 的三档解析器。内核与
+		// toolruntime 是 internal 包、不得 import service，取号在这里装配期注入：
+		// toolruntime 是懒加载单例（Default()），main 不构造其 Manager，
+		// 直接调包级注入函数即可；内核同步每轮经 KernelSyncConfig 闭包重新取号。
+		toolruntime.SetGitHubTokenFn(func() string {
+			return service.ResolveGitHubToken(context.Background(), service.GitHubTokenRepoAccess)
+		})
+		// 启动日志只打来源枚举，不打值（硬规则 6）。
+		log.Printf("[GitHubTokens] 仓库访问令牌来源: %s",
+			service.GitHubTokenSource(context.Background(), service.GitHubTokenRepoAccess))
 		if err := kernel.EnsureSchema(context.Background(), pg.Pool()); err != nil {
 			log.Printf("Warning: 内核情报表 DDL 失败（intel 同步不可用）: %v", err)
 		} else {
@@ -539,7 +550,7 @@ func main() {
 				return kernel.KernelSyncConfig{
 					ProxyURL:     outbound.ProxyURLFor("intel"),
 					NvdAPIKey:    os.Getenv("ZRE_NVD_API_KEY"),
-					GitHubToken:  kernel.GithubToken(),
+					GitHubToken:  service.ResolveGitHubToken(setCtx, service.GitHubTokenRepoAccess),
 					PocEnabled:   service.PoCLookupEnabled(setCtx),
 					EPSSEnabled:  settingBool("intel.kernel.epss_enabled") || os.Getenv("ZRE_INTEL_EPSS") == "1",
 					BackfillDays: envInt("ZRE_INTEL_BACKFILL_DAYS", 0),
@@ -582,10 +593,12 @@ func main() {
 			tplCancel()
 			log.Printf("Warning: 模板仓同步初始化失败（指纹模板库不可用）: %v", tplErr)
 		} else {
+			// 模板/fingers 同步的 cfg 是静态串：装配期求值一次仓库访问令牌，
+			// 换号（环境变量/github.env/库内值）需重启生效。
 			tplRunner := kernel.StartTemplateSync(tplMgr, kernel.TemplateSyncCfgFunc(
 				envOr("ZRE_TEMPLATE_REPO", "c1ayooo/4zrecon-template"),
 				envOr("ZRE_TEMPLATE_REF", "main"),
-				kernel.GithubToken(),
+				service.ResolveGitHubToken(context.Background(), service.GitHubTokenRepoAccess),
 				outbound.ProxyURLFor("intel"),
 				30*time.Minute, false))
 			tplStop := make(chan struct{})
@@ -642,7 +655,8 @@ func main() {
 			fgRunner := kernel.StartTemplateSync(fgMgr, kernel.TemplateSyncCfgFunc(
 				fgRepo,
 				envOr("ZRE_FINGERS_REF", "master"),
-				kernel.GithubToken(),
+				// 同上：装配期求值一次，换号需重启。
+				service.ResolveGitHubToken(context.Background(), service.GitHubTokenRepoAccess),
 				outbound.ProxyURLFor("intel"),
 				6*time.Hour, false))
 			fgStop := make(chan struct{})
@@ -853,7 +867,7 @@ func main() {
 	log.Println("Vuln intel poller started")
 	defer intelService.Stop()
 
-	// 指纹命中后的自动 nuclei 验证（默认关闭；开启前确认项目种子即授权边界）
+	// 指纹命中后的自动 PoC 验证（默认关闭；开启前确认项目种子即授权边界）
 	vulnVerifyService := service.GetVulnVerifyService()
 	vulnVerifyService.Start(context.Background())
 	defer vulnVerifyService.Stop()

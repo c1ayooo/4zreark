@@ -26,11 +26,12 @@ import (
 //   - 服务端 `-s ... -l port://A/B`：解析失败，回落默认 socks5。
 //
 // 因此 node_tunnel.go 保留 gost（已收编 toolruntime：版本 pin + checksums）。
-// 上游（chainreactors/rem）发布新版本后，重跑本测试：
+// fork（c1ayooo/rem）已带反向转发补丁并随 release 发布；fork 出新版本后，
+// 用新 release 二进制重跑本判定（升级门，非等上游）：
 //
-//	ZRE_REM_BIN=/path/to/rem go test ./internal/toolruntime/ -run TestRemReverseForwardVerdict -v
+//	ZRE_REM_BIN=/path/to/rem ZRE_REM_VERDICT=1 go test ./internal/toolruntime/ -run TestRemReverseForwardVerdict -v
 //
-// 通过（PASS）即代表可以改写 node_tunnel.go 换装 rem。
+// 通过（PASS）即代表该版本可上节点隧道。
 //
 // 测试自带 HTTP 后端（127.0.0.1:BACKEND），全回环，不打外网。
 func TestRemReverseForwardVerdict(t *testing.T) {
