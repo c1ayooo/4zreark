@@ -23,6 +23,7 @@ const transformNode = (n: Record<string, unknown>): ScannerNode => {
     port: (n.port as number) || 0,
     status: n.status as ScannerNode['status'],
     type: (n.type as ScannerNode['type']) || 'worker',
+    isLocal: n.is_local === true,
     capabilities: (n.capabilities as string[]) || [],
     tags: (n.tags as string[]) || [],
     maxConcurrency: (n.max_tasks as number) || 0,
@@ -60,6 +61,8 @@ export interface ScannerNode {
   port: number
   status: 'online' | 'offline' | 'busy' | 'disabled' | 'error'
   type: 'master' | 'worker' | 'general' | 'special' | 'internal' | 'local'
+  /** 平台控制面进程自己注册的本机节点（节点页据此显示「本机」标记） */
+  isLocal: boolean
   capabilities: string[]
   tags: string[]
   maxConcurrency: number

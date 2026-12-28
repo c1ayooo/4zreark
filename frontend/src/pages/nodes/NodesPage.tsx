@@ -409,7 +409,7 @@ export default function NodesPage() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
         {nodes.length === 0 && !isError ? (
           <div className="col-span-full text-center py-8 text-muted-foreground">
-            暂无节点。启动一个 `role: worker` 的扫描端后会自动出现在这里。
+            暂无节点：本机扫描未启用（node.local_scan=false）且还没有远程节点接入；可添加节点或用一键部署接入 worker。
           </div>
         ) : (
           nodes.map((node, index) => (
@@ -421,6 +421,11 @@ export default function NodesPage() {
                       <p className="truncate text-sm font-semibold" title={node.capabilities.join(', ')}>
                         {node.name}
                       </p>
+                      {node.isLocal && (
+                        <Tag className="border-transparent bg-primary/10 px-1.5 py-0 text-[10px] text-primary hover:bg-primary/20">
+                          本机
+                        </Tag>
+                      )}
                       <Tag className={cn(getStatusColor(node.status), 'border-transparent px-1.5 py-0 text-[10px]')}>
                         {STATUS_LABELS[node.status] || node.status}
                       </Tag>
@@ -507,6 +512,11 @@ export default function NodesPage() {
         <p className="text-sm text-muted-foreground">
           启用/停用与并发上限保存即生效，无需重启；worker 只需要平台地址和节点密钥，不需要数据库账号。
         </p>
+        {editing?.isLocal && (
+          <p className="mt-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-primary">
+            本机节点停用后，平台自身不再执行扫描；没有可用远程节点时，任务将持续等待。
+          </p>
+        )}
         <div className="space-y-4 mt-4">
           <div className="grid gap-2">
             <label className="text-sm font-medium" htmlFor="node-name">节点名称</label>

@@ -85,6 +85,11 @@ func (s *NodeService) RegisterNode(node *models.ScannerNode) error {
 		if node.Name == "" {
 			delete(updates, "name")
 		}
+		// 本机节点升级后 is_local 可能为默认 false：本机进程重新注册时补置位，
+		// 让节点页立刻看到「本机」标记；远程 worker 注册不带 IsLocal，不碰这一列。
+		if node.IsLocal {
+			updates["is_local"] = true
+		}
 		// status 需要保持在线：节点进程已经起来了，管理员之前的停用应由启动动作解除。
 		return s.UpdateNode(existing.ID.Hex(), updates)
 	}

@@ -35,6 +35,9 @@ type ScannerNode struct {
 	Description string       `json:"description" bson:"description"`
 	Type        NodeType     `json:"type" bson:"type"`
 	Status      NodeStatus   `json:"status" bson:"status"`
+	// IsLocal 标记「平台控制面进程自己注册的本机节点」；远程 worker 与手动创建的记录为 false。
+	// 由 NodeRuntime 写入，接口不接受外部修改。
+	IsLocal bool `json:"is_local" bson:"is_local"`
 
 	// Node Info
 	IP      string `json:"ip" bson:"ip"`
