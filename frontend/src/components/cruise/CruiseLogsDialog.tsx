@@ -14,6 +14,10 @@ import {
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
+// 巡航运行日志弹窗（GET /api/cruises/:id/logs，UI-DESIGN §6.7 操作映射）。
+// 自 /cruise 页平移而来；2026-12-28 随 CruiseEditDialog 一起从 pages/planning/components/
+// 抽到公共位置，/planning 与资产组详情页的巡航弹窗共用，内容不变。
+
 interface CruiseLogsDialogProps {
   cruise: CruiseTask
   open: boolean
