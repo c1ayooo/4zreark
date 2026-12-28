@@ -28,9 +28,11 @@
   （seed/enterprise/discovery）、`status`、`keyword`、`limit`（1–100，默认 50）。
 - 返回 `{items, total, limit, sources}`：`sources` 是本次实际包含的来源段——
   key 缺某段读权限时变短，Agent 以此判断数据覆盖面。
-- **按调用方可读源过滤**（本契约的关键决策）：合并表是全注册表唯一用 AnyScopes 的
-  读工具，可见性扩大但数据逐段过滤——`governance:read`→种子段、`enterprise:read`→
-  企业候选段、`assets:read`→发现候选段。指定 `src` 而缺对应权限时明确报错；
+- **按调用方可读源过滤**（本契约的关键决策）：合并表工具用 AnyScopes（注册表第 4 个——
+  此前 `list_projects` / `get_project` / `list_asset_groups` 三个工具的 AnyScopes 是
+  assets/projects 双权限回落，不承担分域数据门禁），可见性扩大但数据逐段过滤——
+  `governance:read`→种子段、`enterprise:read`→企业候选段、`assets:read`→发现候选段。
+  指定 `src` 而缺对应权限时明确报错；
   只有一部分来源可读时逐段取回按创建时间归并（每段上限 100 条）。
 - 行的 `src`＋`id` 是复合主键（各源表主键不同，统一转字符串）；写路径不在本工具：
   种子行用 `collect_seeds`/`set_seed_enabled`，候选行的接受/拒绝仍在页面
@@ -62,7 +64,7 @@
 | --- | --- | --- |
 | 巡航并入治理域 | `list_cruises`/`upsert_cruise` 用 `governance:read`/`governance:write`，不新增 cruise scope | 巡航与种子/监控计划同属采集调度域；scope 是密钥级白名单，与 RBAC 角色权限码（`cruise:write`，`docs/sql/migration_rbac_roles.sql:29`）是两套体系，不再另开一档。已回写 `mcp_scopes.go` 的目录文案（读治理/改治理两行） |
 | 危险巡航加闸 | `vuln_scan`/`bruteforce` 巡航在 governance:write 之上要求 `scans:run` | 漏洞扫描与弱口令是 AGENTS 硬规则 4 的危险能力；先例是 `preview_seed` 的 live 运行时闸（`mcp_tools_governance.go`） |
-| 合并表用 AnyScopes | 三个读权限任一即可见，数据逐段过滤 | 对齐 HTTP 侧意图：发现候选页面挂 `asset:read`（`router/router.go:334`）、企业候选挂 `digital:read`、种子挂 `governance:read`；`assets:read` 是未指定 scope 的默认回落，故必须配逐段过滤，不能只扩大可见性（口径先例见 `mcp_tools_aggregate.go` 头注） |
+| 合并表用 AnyScopes | 三个读权限任一即可见，数据逐段过滤 | 对齐 HTTP 侧意图：发现候选页面挂 `asset:read`（`router/router.go:341`）、企业候选挂 `digital:read`（`router/router.go:935`）、种子挂 `governance:read`（`router/router.go:296`）；`assets:read` 是未指定 scope 的默认回落，故必须配逐段过滤，不能只扩大可见性（口径先例见 `mcp_tools_aggregate.go` 头注） |
 
 ## 3. 兼容与废弃
 
