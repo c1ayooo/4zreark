@@ -20,6 +20,12 @@ releases/
 
 # 节点网关自签证书/私钥与运行时工具
 data/
+# 例外：cdncheck IP 段索引随仓嵌入（internal/recon/cdnmatch/data，
+# 来源与更新步骤见同目录 SOURCES.md、NOTICE）。data/ 是无锚定模式，
+# 会吞掉任意深度的同名目录，不豁免的话 git add 会把这两个文件静默漏掉
+# ——本地能编译、CI 全新 checkout 上 go:embed 直接编译失败（2026-12-28 实测）。
+!internal/recon/cdnmatch/data/
+!internal/recon/cdnmatch/data/**
 
 # 报告测试产物（go test 在包目录下生成的临时报告）
 test/data/
