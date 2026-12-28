@@ -93,8 +93,10 @@ SELECT count(*) FROM asset_events
 	}
 
 	// 第二轮：换成 Beta —— Alpha 移除、Beta 新增，应有一条事件。
+	// 标题刻意不带 login / dashboard 这类词：探测侧现在会求值库内全部 expression 规则
+	// （种子 Auth-Portal-Title-EN 匹配 title~="log ?in"），带上就会多出一条与本用例无关的命中。
 	if _, _, err := svc.ApplyToSite(ctx, siteID, service.ResponseSnapshot{
-		StatusCode: 200, Title: "BetaConsole Login",
+		StatusCode: 200, Title: "BetaConsole",
 	}, nil); err != nil {
 		t.Fatalf("第二轮 ApplyToSite 失败: %v", err)
 	}
@@ -125,7 +127,7 @@ SELECT title, before, after FROM asset_events
 
 	// 第三轮：同样命中 Beta，集合未变，不应再产生事件。
 	if _, _, err := svc.ApplyToSite(ctx, siteID, service.ResponseSnapshot{
-		StatusCode: 200, Title: "BetaConsole Dashboard",
+		StatusCode: 200, Title: "BetaConsole v2",
 	}, nil); err != nil {
 		t.Fatalf("第三轮 ApplyToSite 失败: %v", err)
 	}
