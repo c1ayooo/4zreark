@@ -67,6 +67,11 @@ const sentinelChatPersona = `你是 CommitSentinel 的代码审计助手，服�
 4. 中文回答，代码与标识符保持原文。`
 
 // Chat 调一次模型并返回回答。
+//
+// 旧单轮路径（POST /api/sentinel/chat）定案（对话模块方案 §2.6）：不进工具循环、
+// 无每日额度闸，继续服务纯文本调用方；但统一用量记账适用——每次模型调用写
+// llm_usage（purpose='chat'，conversation_id 空串；user_id 按请求上下文取，handler
+// 未注入时为空串）。这条路径的技能沿用旧文案（无 load_skill，工具循环只在会话路径）。
 func (s *SentinelChatService) Chat(ctx context.Context, req ChatRequest) (*ChatReply, error) {
 	msgs := normalizeChatMessages(req.Messages)
 	if len(msgs) == 0 {
@@ -95,7 +100,7 @@ func (s *SentinelChatService) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	if loaded := config.Loaded(); loaded != nil {
 		cfg = loaded.LLM
 	}
-	cfg = EffectiveLLMConfig(ctx, cfg)
+	cfg = EffectiveLLMConfigFor(ctx, cfg, LLMPurposeChat)
 	if strings.TrimSpace(cfg.EffectiveAPIKey()) == "" {
 		return nil, ErrLLMNotConfigured
 	}
@@ -131,6 +136,17 @@ func (s *SentinelChatService) Chat(ctx context.Context, req ChatRequest) (*ChatR
 	if out.ResponseMeta != nil && out.ResponseMeta.Usage != nil {
 		reply.PromptTokens = out.ResponseMeta.Usage.PromptTokens
 		reply.CompletionTokens = out.ResponseMeta.Usage.CompletionTokens
+	}
+	// 统一用量记账：这条端点的模型调用按 purpose='chat' 落 llm_usage。
+	// conversation_id 恒空串（无会话）。user_id 取请求上下文里的身份——本端点的
+	// handler 刻意不注入（全仓的 WithMCPUserID 注入点只在 /api/chat 会话路径），
+	// 所以这条路径恒为空串、不进任何用户的每日额度口径。这是有意的现状而非遗漏：
+	// 旧单轮端点定案不设额度闸（方案 §2.6），而额度按 user_id 统计，一旦归属到用户
+	// 就等于间接施闸；代价是这部分用量无法按用户审计。要让旧端点进额度口径，需先
+	// 改定案，再在 api/sentinel_chat_handler.go 注入身份。
+	if reply.PromptTokens > 0 || reply.CompletionTokens > 0 {
+		chatRecordLLMUsage(ctx, cfg, cfg.Model, reply.PromptTokens, reply.CompletionTokens,
+			MCPUserIDFromCtx(ctx), "")
 	}
 	if hasSkill {
 		s := skill

@@ -120,6 +120,15 @@ var skillDomains = []skillDomain{
 		When: "需要判断某次提交是否引入漏洞时；需要跟进一个仓库的安全修复与发现、取 PoC 与复现结论时；" +
 			"需要纳管新仓库或上传代码包分析时。",
 	},
+	{
+		Group: "威胁情报", Title: "威胁情报",
+		What: "统一漏洞情报实体（多源归并后 vp_id 非空的实体，被吸收的源记录不在此列）的查询与研判：" +
+			"实体列表与详情（严重度、成熟度 T0–T4、紧迫度、KEV、EPSS）、PoC 载体索引与归档快照正文" +
+			"（按文本阅读，平台不执行任何 PoC 内容）、命中我方资产的记录、威胁态势总览；" +
+			"以及触发一次 AI 研判生成结构化报告（消耗平台模型，受平台开关约束）。命中只产事件，不代表漏洞存在。",
+		When: "需要查一个 CVE 或漏洞情报的详情、载体与研判结论时；需要盘点当前威胁态势与高危待捕时；" +
+			"需要确认哪些情报命中我方资产时。",
+	},
 }
 
 // skillReadRoles 是只读工具在域内的陈列分组，按工具名里的词归组，空组不显示。
@@ -194,6 +203,43 @@ func renderSkillDoc(reg []mcpToolHandler) string {
 		no++
 	}
 	skillErrorSection(&b, byName, no)
+	return b.String()
+}
+
+// skillInstructionsGuide 是 instructions 指向完整指南的路径，与 api/mcp_handler.go
+// 的 SkillDoc 路由同址；这里用常量，测试盯住文案不与路由脱钩。
+const skillInstructionsGuide = "/api/mcp/skill.md"
+
+// skillInstructions 生成 MCP initialize 的 instructions（对话模块方案 §2.4）：
+// 按这把 key 可见的工具集回答「能用什么」——能力域清单与各域工具数，完整指南
+// 指向 /api/mcp/skill.md。为什么不在提示词里复制工作方法与错误契约：SKILL.md 是
+// 唯一完整事实源，提示词再抄一份必然随版本漂移（旧版 instructions 硬编码整套
+// 哨兵工作流，还残留一句编辑脱漏的悬空残句）；600 字上限让 instructions 只做
+// 目录、不做教程。viewer 等只读 key 的可见集不含写工具，摘要自然不含——这里
+// 不做任何按角色的特判，过滤全部来自 visibleTools 的同一语义。
+// 输出确定性要求与 renderSkillDoc 相同：同一可见集逐字节一致，否则 MCP 客户端
+// 每次握手拿到的系统提示都在抖动。
+func skillInstructions(reg []mcpToolHandler) string {
+	if len(reg) == 0 {
+		return "这把 API key 当前没有任何可用工具：权限点为空，或工具已被管理员停用。" +
+			"请管理员在 Key 上追加权限点或启用工具；完整指南见 " + skillInstructionsGuide + "。"
+	}
+	shown, _ := skillShownDomains(reg)
+	var b strings.Builder
+	b.WriteString("按这把 API key 的权限操作 4zreark（资产侦察与漏洞管理平台）。当前可用工具 ")
+	b.WriteString(strconv.Itoa(len(reg)))
+	b.WriteString(" 个，按能力域：")
+	for i, g := range shown {
+		if i > 0 {
+			b.WriteString("、")
+		}
+		b.WriteString(g.domain.Title)
+		b.WriteString(" ")
+		b.WriteString(strconv.Itoa(len(g.reads) + len(g.writes)))
+	}
+	b.WriteString("。工具全表与参数以 tools/list 为准；写操作与扫描类工具会在描述中标注，" +
+		"调用前确认目标在授权范围内，未绑定资产组的 key 需显式传 project_id。" +
+		"完整工作指南（能力域索引、工作方法与错误契约）见 " + skillInstructionsGuide + "，用同一 API key 获取。")
 	return b.String()
 }
 

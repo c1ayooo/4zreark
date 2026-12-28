@@ -27,6 +27,12 @@ const (
 	ScopeEnterpriseWrite = "enterprise:write"
 	ScopeSentinelRead    = "sentinel:read"
 	ScopeSentinelWrite   = "sentinel:write"
+	// ScopeIntelRead / ScopeIntelWrite 是统一情报实体（vuln_intel，vp_id 非空）的
+	// 读写权限点（对话模块方案 §2.2）。读面只给查询：实体、载体、命中、态势；
+	// 写面目前只有一个工具（request_intel_analysis，触发 AI 研判），刻意不提供
+	// 任何修改成熟度或验真状态的工具——T0–T4 晋级只能由数据库按证据放行（AGENTS §4.6）。
+	ScopeIntelRead  = "intel:read"
+	ScopeIntelWrite = "intel:write"
 	// ScopeLLMInvoke 是密钥级「平台模型调用」开关：默认不授，
 	// 授予后才能调用消耗平台自身 LLM 的工具（判定排队、模板生成等）。
 	ScopeLLMInvoke = "llm:invoke"
@@ -59,6 +65,8 @@ var ScopeCatalog = []ScopeInfo{
 	{ScopeEnterpriseWrite, "企业采集", "企业", "发起/取消子公司深度采集、调整采集上限（热更新，立即生效）", true},
 	{ScopeSentinelRead, "读代码审计", "代码审计", "查看哨兵仓库、提交与 diff、判定、发现、复现批次与审计技能（仅全资产组 key）", false},
 	{ScopeSentinelWrite, "代码审计", "代码审计", "纳管仓库、触发采集、提交外部判定、挂产物、请求沙箱复现（仅全资产组 key）", true},
+	{ScopeIntelRead, "读威胁情报", "威胁情报", "查看统一情报实体（vp_id 非空）、PoC 载体索引、命中我方记录与威胁态势（只读，PoC 正文按文本返回）", false},
+	{ScopeIntelWrite, "情报研判", "威胁情报", "触发统一情报实体的 AI 研判（消耗平台自身模型；还需 llm:invoke，且受 intel.analysis.enabled 开关约束，默认关）", true},
 	{ScopeLLMInvoke, "调用平台模型", "模型", "调用消耗平台自身 LLM 的工具（内部判定排队、nuclei 模板生成）；默认不授，按密钥单独勾选", true},
 }
 

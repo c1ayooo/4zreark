@@ -5,18 +5,20 @@ import type { ColumnsType } from 'antd/es/table'
 import { Activity, ListChecks, RefreshCw } from 'lucide-react'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { SkillLibraryPanel } from '@/components/settings/SkillLibraryPanel'
+import { SKILL_SOURCE_LABELS } from '@/components/settings/skillSignals'
 import { chatApi, type SkillUsageItem } from '@/api/chat'
 
 /**
  * 代码审计 → 技能库。
  *
  * 两个 tab 是一次完整的「定义 → 使用」闭环：
- *   - 技能库：定义检查清单与信号（新建 / 编辑 / 导入文件）；没有默认技能，技能按信号匹配或手动指定才会注入
+ *   - 技能库：定义检查清单与信号（新建 / 编辑 / 导入文件）；没有默认技能，技能按
+ *     三种来源之一选中才会注入（选中原因三文案见 skillSignals 的 SKILL_SOURCE_LABELS）
  *   - 调用记录：每一次注入技能的真实执行情况（模型、tokens、耗时、失败原因）
  *
  * 放在代码审计下而不是系统设置：技能是审计口径的一部分，改它等于改判定标准，
  * 和「模型接入 / 用户管理」这类平台配置不是一类东西，埋进设置里没人会去找。
- * SkillsPanel 同时被 AI 对话页的「技能库」页签复用（2026-12-25 合并）。
+ * SkillsPanel 同时被对话独立模块的技能下拉与提交详情复用（AI 对话页签已退役为 /chat）。
  */
 export default function SkillsPage() {
   return (
@@ -24,7 +26,9 @@ export default function SkillsPage() {
       <div>
         <h1 className="text-lg font-semibold tracking-tight">技能库</h1>
         <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-          技能是一段注入给模型的检查清单与顺序：按内容信号自动匹配，或手动指定。
+          技能是一段注入给模型的检查清单与顺序。选中来源三种：
+          {'「' + SKILL_SOURCE_LABELS.explicit + '」「' + SKILL_SOURCE_LABELS.signal +
+            '」（词 / 路径信号过线）「' + SKILL_SOURCE_LABELS.intent + '」（对话内按需加载）。'}
         </p>
       </div>
 
@@ -154,8 +158,15 @@ function SkillUsagePanel() {
       ),
     },
     {
-      // 来源：对话（chat）带会话 id；提交判定（judge）与高危深审（judge_deep）没有会话，直接写来源
-      title: '来源',
+      // 来源＝调用入口（skill_usage.source 语义，UI-DESIGN §6.23）：对话（chat）带会话 id；
+      // 提交判定（judge）与高危深审（judge_deep）没有会话，直接写来源。
+      // 选中原因（手动指定 / 已按内容选用 / AI 按意图加载，SKILL_SOURCE_LABELS）是另一个
+      // 维度：随 skill.loaded 事件在对话页下发显示，不落本表，故本列不展示。
+      title: (
+        <Tooltip title="调用入口；选中原因（手动指定 / 已按内容选用 / AI 按意图加载）随对话的 skill.loaded 事件显示，不落本表">
+          <span>来源</span>
+        </Tooltip>
+      ),
       dataIndex: 'conversation_id',
       width: 100,
       render: (v: string, r) => {

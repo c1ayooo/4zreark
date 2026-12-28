@@ -158,10 +158,14 @@ func judgeSkillSummary(recs []repo.JudgmentSkill) string {
 	return strings.Join(parts, "、")
 }
 
-// skillSourceLabel 是选中方式的中文文案（UI-DESIGN §6.23：信号匹配 / 手动指定）。
+// skillSourceLabel 是选中方式的中文文案（UI-DESIGN §6.23：信号匹配 / 手动指定 /
+// 按意图加载——第三种来自对话 load_skill 工具，随 skill.loaded 事件下发）。
 func skillSourceLabel(source string) string {
 	if source == SkillSourceSignal {
 		return "信号匹配"
+	}
+	if source == SkillSourceIntent {
+		return "按意图加载"
 	}
 	return "手动指定"
 }

@@ -388,7 +388,7 @@ func (s *PocVerifyService) planEnv(ctx context.Context, f *repo.CommitFinding, p
 	if err != nil {
 		return nil, err
 	}
-	live := effectiveDeepLLMConfig(ctx)
+	live := effectiveDeepLLMOf(ctx)
 	if live.cfg.MaxTokens < 4096 {
 		live.cfg.MaxTokens = 4096
 	}
@@ -403,7 +403,7 @@ func (s *PocVerifyService) planEnv(ctx context.Context, f *repo.CommitFinding, p
 		user += "\n" + parsed + "\n"
 	}
 	user += "\n请为该验证输入生成靶场环境方案（JSON）。"
-	raw, err := llmArtifactCall(ctx, live, pocVerifyEnvSystemPrompt, user)
+	raw, err := llmArtifactCall(ctx, LLMUsagePurposeSentinelPocVerify, live, pocVerifyEnvSystemPrompt, user)
 	if err != nil {
 		return nil, err
 	}
