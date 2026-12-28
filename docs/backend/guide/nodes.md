@@ -75,22 +75,60 @@ Web UI/管理 API 仍然在 `server.port`（默认 8080）；节点数据面走
 
 1. 选择目标系统：**Linux amd64** 或 **Windows amd64**。
 2. 填写 SSH 主机、端口、用户名，以及密码或私钥（私钥支持口令）。
-3. 平台上传 worker 二进制和一个只包含 `node.role=worker`、`platform_url`、
-   节点密钥、并发配置的 `config/config.yaml`（**不含数据库账号**）。
+3. 平台上传节点引导配置：`config/config.yaml`（只含 `node.role=worker`、
+   `platform_url`、节点密钥与并发配置，**不含数据库账号**）与 `config/node-gateway.crt`。
+   Linux 默认走**瘦安装**（见下节），不随部署上传 worker 二进制；请求字段
+   `full_upload: true` 或 Windows 目标机才把 worker 二进制一并上传。
 4. Linux 由 [`4zrouter`](https://github.com/c1ayooo/4zrouter) 的 `pier/deploy` 托管启动
    （见下节）；Windows 用 PowerShell 在隐藏窗口启动 `worker.exe`。
-5. worker 自动连回 Master，节点页显示在线；启动结果随部署响应返回。
+5. worker 自动连回 Master，节点页显示在线；瘦安装会等节点上线才把部署判定为成功
+   （响应 message 为「节点已部署并上线」）。
 
 Linux 安装目录默认 `/opt/4zreark-worker`，Windows 默认 `C:\4zreark-worker`。Windows 的
 配置位于 `C:\4zreark-worker\config\config.yaml`，日志为 `worker.log` / `worker.err.log`。
+
+### 瘦安装（Linux 默认；2026-12-28 起）
+
+瘦安装把部署载荷压到最小：**只上传节点配置、网关证书与引导脚本 `bootstrap.sh`**（0700，
+内含节点密钥，与 `config/config.yaml` 同一暴露面），worker 二进制、扫描工具与字典都
+不随部署传输：
+
+- **worker 自取**：目标机首次启动时，引导脚本经节点网关拉取 `/api/node/binary`
+  （带 `Authorization: Bearer <节点密钥>`，`--cacert` 校验平台 CA；rem 反连时该地址
+  就是隧道入口 `https://127.0.0.1:<隧道端口>`），解压成 `./worker` 后 `exec` 启动。
+- **版本判断**：版本即二进制内容的 SHA-256 前 12 位（与自更新同一口径）。引导脚本先
+  探测 `GET /api/node/binary/version`（纯文本），与本地 `sha256sum ./worker` 比对：
+  一致就不下载；本地没有 worker 时直接拉整包；**平台探测不到时先用本地已有的启动**，
+  落后版本由连上平台后的心跳自更新校准（可用性优先）。下载失败重试 3 次后仍无二进制
+  才失败退出。
+- **工具与字典**：不上传。worker 连上平台后按 `/api/node/tools` 清单自行同步；字典
+  回退二进制内置词表（子域/目录爆破不受影响）。
+- **成功判定**：部署响应等节点第一次连上网关（hello 握手）才判定成功，超时 3 分钟
+  报「未连上平台」并附目标机日志尾部与排查顺序；**超时不删节点、不拆隧道**——节点
+  可能仍在慢链路上下载，连上即自动恢复。
+- **目标机要求**：`curl` 或 `wget`（优先 curl），加上 `gzip` / `sha256sum`（常规
+  Linux 都有）；都没有时用 `full_upload` 完整上传。
+- **平台侧托管**：`/api/node/binary` 的来源是 `ZRE_WORKER_BINARY` 或默认的
+  `data/dist/worker-linux-amd64.gz`；文件缺失且平台自身运行在 linux/amd64 时，启动
+  会自动把平台可执行文件 gzip 成托管包（master 与 worker 同二进制），日志记
+  `[NodeBinary]`。操作者手工准备的托管包永远优先，不会被覆盖。
+- **引导脚本的引导**：pier 路径由托管单元 `exec ./bootstrap.sh`（`sh bootstrap.sh`
+  语义相同）；keyboard-interactive 回退路径由 `nohup ./bootstrap.sh` 拉起——脚本
+  `exec ./worker` 保住进程号，两种托管看到的 pid 都是 worker 自己的。
+
+`full_upload: true` 保留旧行为：worker 二进制、字典与托管工具随部署一并推到目标机
+（离线内网、目标机无 curl/wget 时用）。Windows 目标机只有完整上传一条路，该字段
+对它不生效。
 
 #### Linux 部署走 pier/deploy（2026-12-28 起）
 
 Linux 目标机的上传、起进程、健康检查交给 `pier/deploy`（`v1.0.0`），与 rem 隧道用的
 `pier/tunnel` 同出一个仓：
 
-- **上传**按 SHA-256 增量：worker、`config/config.yaml`（0600）、`config/node-gateway.crt`
-  与目标机上摘要一致就不重传；字典与托管工具仍经部署请求的 SFTP 会话推送，失败只记日志。
+- **上传**按 SHA-256 增量：完整上传是 worker、`config/config.yaml`（0600）、
+  `config/node-gateway.crt`，与目标机上摘要一致就不重传；字典与托管工具仍经部署请求的
+  SFTP 会话推送，失败只记日志。瘦安装（默认）不含 worker，改传引导脚本 `bootstrap.sh`
+  （0700），字典与托管工具不上传（见上节）。
 - **启动**用 pier 的 nohup 托管（不往主机装 systemd 单元）：安装目录下多出三个点文件
   `.zreark-worker.start.sh`（启动脚本）、`.zreark-worker.pid`、`.zreark-worker.log`；
   worker 日志看后者，不再是 `worker.log`。重复部署幂等：文件没变不重启，变了才重启。
@@ -196,13 +234,16 @@ node:
 ### 要求与限制
 
 - Linux 目标机要求 Master 运行在 linux/amd64；Windows 目标机使用单独构建的 exe。
-- 目标机需要已有扫描工具、字典、`pocs/` 等运行资产；一键部署只传二进制和节点配置。
+- 瘦安装（Linux 默认）只传引导配置，worker 二进制由目标机经节点网关自取（要求
+  `curl`/`wget`）；`full_upload: true` 恢复完整上传。工具与字典两种模式下都不依赖
+  预置：worker 连上平台后按清单自同步，字典回退内置词表。
 - SSH 用户需要对安装目录有写权限（Linux 默认 `/opt` 通常需要 root 或 sudo）。
 - SSH 密码/私钥只在该请求内使用，不落库、不写日志；请求本身应走 HTTPS。
 - SSH 主机身份走 TOFU known-hosts（唯一台账 `<数据目录>/ssh_known_hosts.json`）：首次连接
   记录指纹并在日志与部署响应里回显，之后指纹不一致直接拒绝；主机重装后在部署请求里带
   `overwrite_fingerprint: true`（显式替换，部署页暂未暴露该字段）再部署。不再忽略主机密钥。
-- 部署完成后返回启动结果（`output`）；若 worker 未上线，Linux 看 `.zreark-worker.log`
+- 部署完成后返回启动结果（`output`）；瘦安装还会等节点上线（超时 3 分钟），超时信息
+  附目标机日志尾部。若 worker 未上线，Linux 看 `.zreark-worker.log`
   （回退路径与 Windows 看 `worker.log`）和节点页状态。
 
 ## 配置

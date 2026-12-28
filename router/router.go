@@ -1216,6 +1216,9 @@ func SetupNodeGatewayRouter(nodeHub *api.NodeHub, binaryHandler *api.NodeBinaryH
 	{
 		nodeAPI.GET("/ws", nodeGateway.WS)
 		nodeAPI.GET("/binary", binaryHandler.Download)
+		// 版本探测（纯文本，解压后内容的 sha256 前 12 位）：瘦安装引导脚本用它
+		// 判断本地 worker 是否需要重新自取，避免整包下载只为比对版本。
+		nodeAPI.GET("/binary/version", binaryHandler.VersionNode)
 		nodeAPI.GET("/tools", toolsHandler.List)
 		nodeAPI.GET("/tools/:name", toolsHandler.Download)
 		nodeAPI.GET("/tasks/:id", nodeGateway.GetTask)
