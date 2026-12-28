@@ -208,6 +208,8 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.GET("/llm/settings", middleware.RequirePermission("settings:write"), llmSettingsHandler.Get)
 		protected.PUT("/llm/settings", middleware.RequirePermission("settings:write"), llmSettingsHandler.Save)
 		protected.POST("/llm/settings/test", middleware.RequirePermission("settings:write"), llmSettingsHandler.Test)
+		// 模型用量卡：窗口内按用途（purpose）聚合的调用数 / token / 费用，管理端可见
+		protected.GET("/llm/usage", middleware.RequirePermission("settings:write"), llmSettingsHandler.Usage)
 		protected.POST("/system/update", middleware.RequirePermission("settings:write"), api.NewSystemUpdateHandler().StartUpdate)
 		// 备份与恢复（P4）：pg_dump/pg_restore 编排，备份含平台全部数据、恢复
 		// 会整库重建，五条只给管理员；恢复/上传即恢复走 confirm 门

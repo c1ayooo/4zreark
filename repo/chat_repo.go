@@ -25,15 +25,18 @@ import (
 
 // ChatConversation 是一次会话。
 type ChatConversation struct {
-	ID           string    `json:"id"`
-	UserID       string    `json:"user_id"`
-	Title        string    `json:"title"`
-	CommitID     *int64    `json:"commit_id,omitempty"`
-	SkillID      string    `json:"skill_id"`
-	Model        string    `json:"model"`
-	MessageCount int       `json:"message_count"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           string `json:"id"`
+	UserID       string `json:"user_id"`
+	Title        string `json:"title"`
+	CommitID     *int64 `json:"commit_id,omitempty"`
+	SkillID      string `json:"skill_id"`
+	Model        string `json:"model"`
+	MessageCount int    `json:"message_count"`
+	// PinnedAt 非空表示置顶；只有 ListConversationPage 读取它（旧 ListConversations
+	// 行为冻结，不查这一列，置顶状态对旧路径不可见）。
+	PinnedAt  *time.Time `json:"pinned_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // ChatMessage 是一条消息。events 保存该轮的渲染事件（技能加载 / 工具调用 / 用量），
@@ -136,10 +139,16 @@ type ChatRepo interface {
 	EnsureChatSchema(ctx context.Context) error
 
 	ListConversations(ctx context.Context, userID string, limit int) ([]ChatConversation, error)
+	// ListConversationPage 是对话独立模块的列表查询：q 按标题模糊检索、
+	// 置顶优先（组内 updated_at desc）、分页并返回匹配总数。旧三参
+	// ListConversations 签名与行为原样冻结（唯一调用点在 service 层，
+	// 由对话模块批次切换到本方法），两者并存不是疏漏。
+	ListConversationPage(ctx context.Context, userID, q string, page, pageSize int) ([]ChatConversation, int64, error)
 	CreateConversation(ctx context.Context, c *ChatConversation) (*ChatConversation, error)
 	GetConversation(ctx context.Context, id, userID string) (*ChatConversation, error)
 	RenameConversation(ctx context.Context, id, userID, title string) error
 	SetConversationSkill(ctx context.Context, id, userID, skillID string) error
+	SetConversationPinned(ctx context.Context, id, userID string, pinned bool) error
 	DeleteConversation(ctx context.Context, id, userID string) error
 	TouchConversation(ctx context.Context, id, model string) error
 
@@ -184,6 +193,16 @@ func (r *chatRepo) EnsureChatSchema(ctx context.Context) error {
 	stmts := []string{
 		`alter table conversation add column if not exists skill_id text not null default ''`,
 		`alter table conversation add column if not exists model text not null default ''`,
+		// 会话置顶列与 docs/sql/migration_chat_module.sql 双通道同笔（老库没跑
+		// apply_all 时由这里的 ALTER 兜底，改一边要同步改另一边）。自检只查表存在，
+		// 列缺失不拦启动，补齐后置顶即可用；索引两处都幂等建，谁先跑都一样。
+		`alter table conversation add column if not exists pinned_at timestamptz`,
+		`create index if not exists conversation_user_pin_idx
+			on conversation (user_id, pinned_at desc nulls last, updated_at desc)`,
+		// 用量归属列，与 migration_chat_module.sql 双通道同笔。对话用量按
+		// user_id/conversation_id 归账，缺列时 Insert 直接失败，所以必须兜底。
+		`alter table llm_usage add column if not exists user_id char(24) not null default ''`,
+		`alter table llm_usage add column if not exists conversation_id text not null default ''`,
 		`alter table message add column if not exists attachments jsonb not null default '[]'::jsonb`,
 		`alter table message add column if not exists events jsonb not null default '[]'::jsonb`,
 		`alter table message add column if not exists usage jsonb not null default '{}'::jsonb`,
@@ -287,6 +306,55 @@ select c.id, c.user_id, c.title, c.commit_id, c.skill_id, c.model,
 	return out, rows.Err()
 }
 
+// ListConversationPage 按页返回当前用户的会话列表：置顶优先（组内 updated_at desc）、
+// q 按标题模糊检索（通配符已转义）、附带匹配总数供前端算页码。
+// 检索暂不上 pg_trgm，单用户会话量级下 ILIKE 够用（plan §2.8 定案，实测慢再补）。
+func (r *chatRepo) ListConversationPage(ctx context.Context, userID, q string, page, pageSize int) ([]ChatConversation, int64, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 50
+	}
+	pattern := ""
+	if strings.TrimSpace(q) != "" {
+		pattern = likePattern(strings.TrimSpace(q))
+	}
+
+	var total int64
+	if err := r.r.pool.QueryRow(ctx, `
+select count(*) from conversation
+ where user_id = $1
+   and ($2 = '' or title ilike $2)`, userID, pattern).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	rows, err := r.r.pool.Query(ctx, `
+select c.id, c.user_id, c.title, c.commit_id, c.skill_id, c.model,
+       (select count(*) from message m where m.conversation_id = c.id) as message_count,
+       c.pinned_at, c.created_at, c.updated_at
+  from conversation c
+ where c.user_id = $1
+   and ($2 = '' or c.title ilike $2)
+ order by c.pinned_at desc nulls last, c.updated_at desc, c.id desc
+ limit $3 offset $4`, userID, pattern, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatConversation, 0, pageSize)
+	for rows.Next() {
+		var c ChatConversation
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Title, &c.CommitID, &c.SkillID, &c.Model,
+			&c.MessageCount, &c.PinnedAt, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, c)
+	}
+	return out, total, rows.Err()
+}
+
 func (r *chatRepo) CreateConversation(ctx context.Context, c *ChatConversation) (*ChatConversation, error) {
 	if strings.TrimSpace(c.ID) == "" {
 		c.ID = NewChatID()
@@ -342,6 +410,23 @@ func (r *chatRepo) SetConversationSkill(ctx context.Context, id, userID, skillID
 	ct, err := r.r.pool.Exec(ctx,
 		`update conversation set skill_id=$3, updated_at=now() where id=$1 and user_id=$2`,
 		id, userID, skillID)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetConversationPinned 置顶 / 取消置顶。刻意不动 updated_at：置顶不是内容变更，
+// 若连带刷新时间，置顶分组内（组内按 updated_at desc 排）的相对顺序会被悄悄打乱，
+// 与「置顶优先、组内按活跃时间」的列表语义冲突。
+func (r *chatRepo) SetConversationPinned(ctx context.Context, id, userID string, pinned bool) error {
+	ct, err := r.r.pool.Exec(ctx, `
+update conversation
+   set pinned_at = case when $3 then now() else null end
+ where id = $1 and user_id = $2`, id, userID, pinned)
 	if err != nil {
 		return err
 	}

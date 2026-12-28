@@ -119,6 +119,10 @@ func (s *MCPService) toolRegistry() []mcpToolHandler {
 	// 同一注册表，工具总闸、速率配额、tools/list 权限过滤自动覆盖。
 	out = append(out, s.aggregateTools()...)
 	out = append(out, s.sentinelTools()...)
+	// 威胁情报工具组（统一实体检索/详情/载体/命中/态势 ＋ 受控的 AI 研判触发）：
+	// 与其它工具同一注册表，总闸、治理页 ToolMetas、scope 过滤、SKILL.md 自动覆盖
+	// （对话模块方案 §2.2）。
+	out = append(out, s.intelTools()...)
 	return out
 }
 
