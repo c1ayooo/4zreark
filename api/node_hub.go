@@ -107,6 +107,10 @@ type wsCommand struct {
 	BinaryURL     string `json:"binary_url,omitempty"`
 	ToolsHash     string `json:"tools_hash,omitempty"`
 	ToolsURL      string `json:"tools_url,omitempty"`
+	// Egress 是任务出口 URL（c 代理型节点：任务带 egress_id 时由 master 解析后随 scan
+	// 指令下发；worker 不连库，这是唯一通道）。含 SOCKS 凭据：只进 worker 内存里的
+	// 任务 ctx，绝不落盘、不进日志。
+	Egress string `json:"egress,omitempty"`
 }
 
 type wsNodeMessage struct {
@@ -182,6 +186,23 @@ func (h *NodeHub) Dispatch(ctx context.Context, taskID string) error {
 		return err
 	}
 
+	// 任务出口（c 代理型节点）：解析好的出口 URL 只随这条指令下发。解析不到就不派——
+	// 把任务落成失败、写一条运行日志，让 River 作业取消，而不是让它反复重试。
+	var egress string
+	if task.EgressID > 0 {
+		raw, eerr := egressForDispatch(ctx, task.EgressID)
+		if eerr != nil {
+			msg := eerr.Error()
+			_ = h.tasks.AddLogCategory(ctx, taskID, "system", "error", msg, "")
+			_ = h.tasks.UpdateTask(taskID, map[string]interface{}{
+				"status": models.TaskStatusFailed, "last_error": msg,
+				"completed_at": time.Now(),
+			})
+			return eerr
+		}
+		egress = raw
+	}
+
 	h.mu.Lock()
 	reqID := uuid.NewString()
 	if h.pending[c.nodeID] == nil {
@@ -205,7 +226,7 @@ func (h *NodeHub) Dispatch(ctx context.Context, taskID string) error {
 	}
 	defer c.release()
 
-	if err := c.sendJSON(wsCommand{Type: "scan", RequestID: reqID, TaskID: taskID, NodeID: c.nodeID}); err != nil {
+	if err := c.sendJSON(wsCommand{Type: "scan", RequestID: reqID, TaskID: taskID, NodeID: c.nodeID, Egress: egress}); err != nil {
 		return err
 	}
 

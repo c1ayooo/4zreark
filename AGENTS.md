@@ -45,6 +45,13 @@
 2. **出站流量走受控通道。** `internal/outbound`（按模块代理）＋ `internal/safehttp`（拦截回环、链路本地、
    云元数据 `169.254.0.0/16` 与 `100.100.100.200`、CGNAT `100.64.0.0/10`）；`/api/scan/*` 过元数据守卫；
    git 调用带 `GitSafeEnv` / `GitSafeConfigFlags`；tarball 解包拒绝非常规条目与 `..`。
+   **代理型出口节点（2026-12-28，c 代理型节点）的受控豁免**：出口是平台自己监督的本机 rem 客户端
+   （`127.0.0.1:<端口>` 上带随机凭据的 SOCKS5），`internal/safehttp` 的**可信本机出口登记处**
+   （`TrustLocalProxy`，只收环回字面 IP）只由隧道监督进程在引擎拉起后写入、停掉时撤销；出口复判
+   （`internal/outbound/policy.go`）与连接级校验两道守卫都只对已登记的 ip:port 放行，手工录入的环回
+   代理照常被拒，直连拨号器与请求级 `CheckHost` 不认登记处，目标本身的判定不因走代理放松。
+   任务出口 URL（含凭据）只经派发指令（WebSocket 内存态）下发或本机现场解析，绝不进 `tasks.config`、
+   任务日志与 API 响应（`internal/scanegress`、`service/task_egress.go`）。
 3. **PoC 是不可信数据。** 采集、归档、展示的 PoC / 模板 / 脚本只做静态解析与审计；运行只进隔离环境
    （`--network none` 或 `--internal`、镜像白名单、内存与 CPU 上限）。前端按文本渲染，禁用 `dangerouslySetInnerHTML`。
 4. **危险能力默认关闭。** 漏洞扫描、自动验证、弱口令、PoC、gogo POC、对外推送、AI 自动生成模板默认 off，
@@ -214,6 +221,7 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 | 订阅规则 | `sub_rules` | 按用户 |
 | 渠道（扩展） | `notify_configs` ＋ `user_id` | 空值表示系统级；个人渠道按用户隔离 |
 | 投递记录 | `notify_deliveries` | 规则 × 情报 × 渠道、状态、去重键 |
+| 代理型出口节点（c 代理型节点，2026-12-28） | `node_tunnels`（`migration_node_tunnels.sql`）＋ `proxy_nodes` 加 `source`（manual / tunnel）与可空 `tunnel_id` ＋ `tasks` 加可空 `egress_id` | 隧道密钥、带 wrapper 的 LINK、SOCKS 凭据走 secretbox 信封加密落 `node_tunnels`（仓储 `ensureCipher` 式闸门拒明文），接口与界面只给掩码；出口在代理池里是 `type=socks5 · host=127.0.0.1 · source=tunnel` 一行；`tasks.egress_id` 只是引用，出口 URL 不落库 |
 
 既有表里 24 位十六进制 `oid` 与 `bigserial` 两种主键并存，不动；**新增表一律 `bigserial`**。
 
@@ -269,6 +277,13 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `service/intel_adopt.go` 直接用 `ghintel` / `ghintel/quarantine`，`service/template_publisher.go` 直接用
   `intel.GitSafe*` 与 `template.Validate`；新代码不要再直接 import 4zrecon。
 - 关注与订阅：`service/watch_*.go`、`service/sub_*.go`、`api/watch_handler.go`；投递并入 `service/notify/delivery.go`。
+- 代理型出口节点（c 代理型节点，2026-12-28）：引擎编排在 `api/node_egress_tunnel.go`（与回连型
+  `api/node_tunnel.go` 共用 pier 的 rem 引擎、注册表与等待节奏；接入经 `POST /api/nodes/deploy` 的
+  `kind=proxy` 分流），数据面在 `service/node_tunnel_service.go`（加解密、掩码、状态落库、隧道探活）与
+  `repo/node_tunnel_repo.go`；代理池里隧道行的处理（探活、编辑限制、删除拒绝）在
+  `service/proxy_pool_service.go`；任务出口的内存态通道在 `internal/scanegress`，执行器接线在
+  `service/task_egress.go`，派发在 `api/node_hub.go`；前端在 `pages/nodes/components/`
+  （`ProxyDeployFields`、`EgressNodesSection`）与节点页的类型切换。
 - 情报模块开关管理面与高危待捕检索：`service/intel_module_settings.go`（全部 §C.12 键的定义表、
   校验与操作日志审计；`PUT /api/vuln-intel/settings` 的 `module` 对象）、`service/intel_hunt.go`（检索轮转）、
   `internal/kernel/hunt.go`（GitHub 检索适配）、`api/intel_v2_handler.go` 同文件复用；前端 `pages/intel/components/IntelSettingsModal.tsx`（仅管理员）。

@@ -699,13 +699,18 @@ func restoreRemTunnels(nodeActive func(nodeID string) bool, logf func(string, ..
 // 记录在 <数据目录>/tunnels；旧版留在 tmp 目录下的记录读一次、恢复成功后迁走。
 func RestoreRemTunnels() {
 	nodes := service.NewNodeService()
+	active := func(nodeID string) bool {
+		node, err := nodes.GetNodeByID(nodeID)
+		return err == nil && node.TokenHash != "" && node.RevokedAt == nil
+	}
 	service.GoSafe("restore-rem-tunnels", func() {
-		n := restoreRemTunnels(func(nodeID string) bool {
-			node, err := nodes.GetNodeByID(nodeID)
-			return err == nil && node.TokenHash != "" && node.RevokedAt == nil
-		}, log.Printf)
+		n := restoreRemTunnels(active, log.Printf)
 		if n > 0 {
 			log.Printf("[rem] 启动恢复完成，共恢复 %d 条隧道", n)
+		}
+		// 代理型出口节点的隧道记录在库里（node_tunnels），按同一口径接着恢复
+		if m := restoreEgressTunnels(active, log.Printf); m > 0 {
+			log.Printf("[egress] 启动恢复完成，共恢复 %d 条出口", m)
 		}
 	})
 }

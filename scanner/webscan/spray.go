@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/internal/datadir"
+	"github.com/c1ayooo/4zreark/internal/scanegress"
 	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/scanner/core"
 )
@@ -142,7 +143,8 @@ func (s *SprayScanner) ScanWithWordlist(ctx context.Context, target string, word
 	defer os.Remove(outputPath)
 
 	// 构建命令参数
-	args := s.buildArgs(target, outputPath, wordlists)
+	// 任务出口（c 代理型节点）：ctx 里的代理 URL 含凭据，只交给子进程；打印命令行时抹掉凭据
+	args := s.buildArgs(target, outputPath, wordlists, scanegress.Proxy(ctx))
 
 	// 创建带超时的上下文
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(s.ExecutionTimeout)*time.Minute)
@@ -150,7 +152,7 @@ func (s *SprayScanner) ScanWithWordlist(ctx context.Context, target string, word
 
 	cmd := exec.CommandContext(execCtx, s.BinPath, args...)
 
-	fmt.Printf("[*] Running Spray: %s %s\n", s.BinPath, strings.Join(args, " "))
+	fmt.Printf("[*] Running Spray: %s %s\n", s.BinPath, scanegress.Redact(strings.Join(args, " ")))
 
 	// 执行命令
 	output, err := cmd.CombinedOutput()
@@ -228,8 +230,8 @@ func (s *SprayScanner) ScanBatchWithWordlist(ctx context.Context, targets []stri
 	outputFile.Close()
 	defer os.Remove(outputPath)
 
-	// 构建命令参数（批量模式使用 -l）
-	args := s.buildBatchArgs(targetPath, outputPath, wordlists)
+	// 构建命令参数（批量模式使用 -l）；任务出口（c 代理型节点）同单目标路径
+	args := s.buildBatchArgs(targetPath, outputPath, wordlists, scanegress.Proxy(ctx))
 
 	// 创建带超时的上下文
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(s.ExecutionTimeout)*time.Minute)
@@ -237,7 +239,7 @@ func (s *SprayScanner) ScanBatchWithWordlist(ctx context.Context, targets []stri
 
 	cmd := exec.CommandContext(execCtx, s.BinPath, args...)
 
-	fmt.Printf("[*] Running Spray batch: %s %s\n", s.BinPath, strings.Join(args, " "))
+	fmt.Printf("[*] Running Spray batch: %s %s\n", s.BinPath, scanegress.Redact(strings.Join(args, " ")))
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -266,8 +268,9 @@ func (s *SprayScanner) ScanBatchWithWordlist(ctx context.Context, targets []stri
 	return result, nil
 }
 
-// buildArgs 构建单目标扫描参数
-func (s *SprayScanner) buildArgs(target, outputPath string, wordlists []string) []string {
+// buildArgs 构建单目标扫描参数。proxy 非空且是 socks5 时带 --proxy（任务出口，
+// c 代理型节点）；flag 形态与 spray 帮助文本一致（toolruntime 换版门禁按 --proxy 匹配）。
+func (s *SprayScanner) buildArgs(target, outputPath string, wordlists []string, proxy string) []string {
 	args := []string{
 		"-u", target,
 		"-t", fmt.Sprintf("%d", s.Concurrency),
@@ -317,11 +320,16 @@ func (s *SprayScanner) buildArgs(target, outputPath string, wordlists []string) 
 		args = append(args, "--common")
 	}
 
+	// 任务出口：只放行 socks5（代理型节点的隧道出口都是 socks5）
+	if scanegress.IsSOCKS5(proxy) {
+		args = append(args, "--proxy", proxy)
+	}
+
 	return args
 }
 
-// buildBatchArgs 构建批量扫描参数
-func (s *SprayScanner) buildBatchArgs(targetPath, outputPath string, wordlists []string) []string {
+// buildBatchArgs 构建批量扫描参数（proxy 语义同 buildArgs）。
+func (s *SprayScanner) buildBatchArgs(targetPath, outputPath string, wordlists []string, proxy string) []string {
 	args := []string{
 		"-l", targetPath,
 		"-t", fmt.Sprintf("%d", s.Concurrency),
@@ -364,6 +372,11 @@ func (s *SprayScanner) buildBatchArgs(targetPath, outputPath string, wordlists [
 	// 通用文件扫描
 	if s.EnableCommon {
 		args = append(args, "--common")
+	}
+
+	// 任务出口：只放行 socks5（代理型节点的隧道出口都是 socks5）
+	if scanegress.IsSOCKS5(proxy) {
+		args = append(args, "--proxy", proxy)
 	}
 
 	return args

@@ -140,6 +140,9 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 		Config      models.TaskConfig `json:"config"`
 		Tags        []string          `json:"tags"`
 		NodeID      string            `json:"node_id"`
+		// EgressID 任务出口（代理池行 id，可选）：端口扫描 / 目录扫描 / 爬虫经该 SOCKS5
+		// 出口出网。只是个引用；出口 URL 不进任务配置与任何响应。
+		EgressID int64 `json:"egress_id"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -157,6 +160,7 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 		Config:      req.Config,
 		Tags:        req.Tags,
 		NodeID:      req.NodeID,
+		EgressID:    req.EgressID,
 	}
 
 	if req.WorkspaceID != "" {

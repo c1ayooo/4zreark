@@ -47,7 +47,18 @@ type ProxyNode struct {
 	LastProbeResult json.RawMessage
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	// Source 是行的来源：manual 手工录入｜tunnel 代理型节点的隧道出口（c 代理型
+	// 节点；只绑 127.0.0.1，地址与凭据由隧道维护，不可经 Update 改动）。
+	Source string
+	// TunnelID 是 source=tunnel 时指向的 node_tunnels.id；0 = 没有。
+	TunnelID int64
 }
+
+// 代理池行的来源取值（与表 CHECK 一致）。
+const (
+	ProxyNodeSourceManual = "manual"
+	ProxyNodeSourceTunnel = "tunnel"
+)
 
 // ProxyNodeRepo 代理节点池仓储对外接口。
 type ProxyNodeRepo interface {
@@ -93,21 +104,23 @@ func ensureCipher(cipher []byte, label string) error {
 const proxyNodeColumns = `n.id, n.workspace_id, n.name, n.type, n.host, n.port,
        n.username_cipher, n.password_cipher, n.region, n.remark, n.enabled,
        n.last_probe_at, coalesce(n.last_probe_result, '{}'::jsonb),
-       n.created_at, n.updated_at`
+       n.created_at, n.updated_at,
+       coalesce(n.source, 'manual'), coalesce(n.tunnel_id, 0)`
 
 // proxyNodeReturning 仅供 INSERT/UPDATE 的 RETURNING（无别名语境，用表本名）。
 // 列序与 proxyNodeColumns 严格一致。
 const proxyNodeReturning = `id, workspace_id, name, type, host, port,
        username_cipher, password_cipher, region, remark, enabled,
        last_probe_at, coalesce(last_probe_result, '{}'::jsonb),
-       created_at, updated_at`
+       created_at, updated_at,
+       coalesce(source, 'manual'), coalesce(tunnel_id, 0)`
 
 func scanProxyNode(row pgx.Row) (*ProxyNode, error) {
 	var n ProxyNode
 	if err := row.Scan(&n.ID, &n.WorkspaceID, &n.Name, &n.Type, &n.Host, &n.Port,
 		&n.UsernameCipher, &n.PasswordCipher, &n.Region, &n.Remark, &n.Enabled,
 		&n.LastProbeAt, &n.LastProbeResult,
-		&n.CreatedAt, &n.UpdatedAt); err != nil {
+		&n.CreatedAt, &n.UpdatedAt, &n.Source, &n.TunnelID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -132,13 +145,30 @@ func (r *proxyNodeRepo) Create(ctx context.Context, n *ProxyNode) (*ProxyNode, e
 	if err := ensureCipher(n.PasswordCipher, "代理密码"); err != nil {
 		return nil, err
 	}
+	// 来源默认手工录入；隧道出口必须指向一条隧道记录（唯一的写入方是代理型节点的接入流程）。
+	source := n.Source
+	if source == "" {
+		source = ProxyNodeSourceManual
+	}
+	if source != ProxyNodeSourceManual && source != ProxyNodeSourceTunnel {
+		return nil, fmt.Errorf("代理节点来源 %q 无效：只能是 manual 或 tunnel", source)
+	}
+	if source == ProxyNodeSourceTunnel && n.TunnelID <= 0 {
+		return nil, errors.New("隧道出口必须指向一条隧道记录（tunnel_id）")
+	}
+	var tunnelID *int64
+	if n.TunnelID > 0 {
+		tunnelID = &n.TunnelID
+	}
 	row := r.r.pool.QueryRow(ctx, `
 INSERT INTO proxy_nodes (workspace_id, name, type, host, port,
-                         username_cipher, password_cipher, region, remark, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                         username_cipher, password_cipher, region, remark, enabled,
+                         source, tunnel_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 RETURNING `+proxyNodeReturning,
 		n.WorkspaceID, n.Name, n.Type, n.Host, n.Port,
-		n.UsernameCipher, n.PasswordCipher, n.Region, n.Remark, n.Enabled)
+		n.UsernameCipher, n.PasswordCipher, n.Region, n.Remark, n.Enabled,
+		source, tunnelID)
 	out, err := scanProxyNode(row)
 	if err != nil {
 		return nil, mapProxyNodeDup(err)

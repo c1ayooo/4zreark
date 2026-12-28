@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -190,10 +191,84 @@ var (
 	proxyIPCache map[string]struct{}
 )
 
+// 可信本机出口登记处（代理型节点的 rem 出口型隧道）。
+//
+// 代理型节点的出口是平台自己拉起并监督的本机 rem 客户端：在 127.0.0.1:<端口> 上
+// 开一个带随机凭据的 SOCKS5，流量从目标机出去。环回地址被所有模式禁止直连，
+// 这类出口要能工作，必须有一个「它是平台自己的进程」的凭据——就是这里。
+//
+// 登记只由隧道监督进程在引擎拉起后写入、停掉时撤销；host 必须是环回地址的字面
+// IP，别的地址一律拒绝。于是守卫的口径变成：手工录入的环回代理照常被拒（没有
+// 登记），只有已登记的那一个 ip:port 放行；端口不同的其余环回服务仍按受限地址
+// 处理。出口解析（internal/outbound）与连接级校验（proxyAwareControlFor）两道
+// 守卫都只认这份登记。
+var (
+	trustedLocalMu sync.Mutex
+	trustedLocal   = map[string]struct{}{}
+)
+
+func localProxyKey(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// TrustLocalProxy 登记一个平台自己监督的本机代理出口。host 必须是环回地址的字面
+// IP（127.0.0.1 / ::1），端口 1–65535；否则返回错误、不登记。
+func TrustLocalProxy(host string, port int) error {
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("可信本机出口 %q 不是环回地址的字面 IP，拒绝登记", host)
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("可信本机出口端口 %d 无效", port)
+	}
+	trustedLocalMu.Lock()
+	defer trustedLocalMu.Unlock()
+	trustedLocal[localProxyKey(ip.String(), port)] = struct{}{}
+	return nil
+}
+
+// UntrustLocalProxy 撤销登记（引擎停掉、隧道断开或节点删除时调用）。
+func UntrustLocalProxy(host string, port int) {
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	if ip == nil {
+		return
+	}
+	trustedLocalMu.Lock()
+	defer trustedLocalMu.Unlock()
+	delete(trustedLocal, localProxyKey(ip.String(), port))
+}
+
+// IsTrustedLocalProxy 报告 ip:port 是否在可信本机出口登记处。
+func IsTrustedLocalProxy(host string, port int) bool {
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	if ip == nil {
+		return false
+	}
+	trustedLocalMu.Lock()
+	defer trustedLocalMu.Unlock()
+	_, ok := trustedLocal[localProxyKey(ip.String(), port)]
+	return ok
+}
+
+func isTrustedLocalEndpoint(address string) bool {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return false
+	}
+	return IsTrustedLocalProxy(host, n)
+}
+
 func isProxyEndpoint(address string) bool {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return false
+	}
+	if isTrustedLocalEndpoint(address) {
+		return true
 	}
 	proxyIPOnce.Do(func() {
 		proxyIPCache = map[string]struct{}{}

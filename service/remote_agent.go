@@ -30,6 +30,10 @@ type agentCommand struct {
 	ToolsHash     string         `json:"tools_hash,omitempty"`
 	ToolsURL      string         `json:"tools_url,omitempty"`
 	EngineUsage   map[string]int `json:"engine_usage,omitempty"`
+	// Egress 是任务出口 URL（c 代理型节点：任务带 egress_id 时由 master 解析后随 scan
+	// 指令下发；worker 不连库，这是唯一通道）。含 SOCKS 凭据：只进内存里的任务 ctx，
+	// 绝不落盘、不进日志。
+	Egress string `json:"egress,omitempty"`
 }
 
 type agentMessage struct {
@@ -288,9 +292,13 @@ func (a *RemoteAgent) startScan(parent context.Context, ws *websocket.Conn, msg 
 	}
 	a.mu.Unlock()
 
+	// 派发指令带来的任务出口只留在内存里，任务结束（下面的 defer）即清。
+	a.executor.SetTaskEgress(msg.TaskID, msg.Egress)
+
 	go func() {
 		defer func() {
 			cancel()
+			a.executor.ClearTaskEgress(msg.TaskID)
 			a.mu.Lock()
 			delete(a.cancels, msg.RequestID)
 			if msg.TaskID != "" {

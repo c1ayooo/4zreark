@@ -719,6 +719,11 @@ func registerInfraRoutes(protected *gin.RouterGroup, nodeHub *api.NodeHub) {
 	{
 		nodeGroup.GET("", nodeHandler.ListNodes)
 		nodeGroup.GET("/stats", nodeHandler.GetNodeStats)
+		// 代理型出口节点（c 代理型节点）：出口列表登录即可读；立即探测与删除会改动
+		// 平台出口行为，只给管理员（与 /api/nodes/deploy 同档位）。
+		nodeGroup.GET("/egress", nodeHandler.ListEgressTunnels)
+		nodeGroup.POST("/egress/:id/probe", middleware.AdminMiddleware(), nodeHandler.ProbeEgressTunnel)
+		nodeGroup.DELETE("/egress/:id", middleware.AdminMiddleware(), nodeHandler.DeleteEgressTunnel)
 		nodeGroup.POST("/enroll", middleware.AdminMiddleware(), nodeHandler.EnrollNode)
 		nodeGroup.POST("/deploy", middleware.AdminMiddleware(), nodeHandler.DeployNode)
 		nodeGroup.POST("/register", middleware.RequirePermission("node:write"), nodeHandler.RegisterNode)

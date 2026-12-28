@@ -156,7 +156,8 @@ func TestInstallFlowWithFakeRelease(t *testing.T) {
 
 	// 一个会打印全部所需 flag 的假二进制（shell 脚本）
 	bin := filepath.Join(dir, "fakebin")
-	script := "#!/bin/sh\ncase \"$1\" in -h) echo 'usage: -i -p -o -t -d';; -v) echo 'v9.9.9';; esac\n"
+	// 帮助文本要列出 gogo 的全部 RequiredFlags（含任务出口的 --proxy，c 代理型节点）
+	script := "#!/bin/sh\ncase \"$1\" in -h) echo 'usage: -i -p -o -t -d --proxy=';; -v) echo 'v9.9.9';; esac\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/c1ayooo/4zreark/internal/scanegress"
 	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/scanner/core"
 	"log"
@@ -161,6 +162,23 @@ func (g *GoGoScanner) IsAvailable() bool {
 	return g.resolveTool() != ""
 }
 
+// gogoArgs 组装 gogo 的命令行。proxy 非空时带 --proxy=（任务出口，c 代理型节点）：
+// gogo 只收 socks5 代理，经代理只能 connect 探测（不能 SYN）。flag 写成 --proxy=值
+// 的形态与 gogo 帮助文本一致（toolruntime 的换版 flag 门禁按 --proxy 匹配）。
+func gogoArgs(target, ports string, threads, timeout int, proxy string) []string {
+	args := []string{
+		"-i", target,
+		"-p", ports,
+		"-o", "jl", // jsonlines 输出
+		"-t", strconv.Itoa(threads),
+		"-d", strconv.Itoa(timeout), // 超时时间
+	}
+	if scanegress.IsSOCKS5(proxy) {
+		args = append(args, "--proxy="+proxy)
+	}
+	return args
+}
+
 // ScanPorts 扫描端口
 // target: 目标 IP 或域名
 // ports: 端口配置，如 "80,443,8080" 或 "1-1000" 或 "top1000"
@@ -176,17 +194,17 @@ func (g *GoGoScanner) ScanPorts(ctx context.Context, target string, ports string
 		Ports:     make([]core.PortResult, 0),
 	}
 
-	log.Printf("[GoGoScanner] Scanning %s with ports: %s", target, ports)
+	// 任务出口：ctx 里的代理 URL 含凭据，只交给子进程；日志里只写去凭据的 host:port。
+	proxy := scanegress.Proxy(ctx)
+	if scanegress.IsSOCKS5(proxy) {
+		log.Printf("[GoGoScanner] Scanning %s with ports: %s（经出口 %s，connect 探测）", target, ports, scanegress.HostPort(proxy))
+	} else {
+		log.Printf("[GoGoScanner] Scanning %s with ports: %s", target, ports)
+	}
 
 	// 构建命令参数
 	threads, timeout := g.snapshot()
-	args := []string{
-		"-i", target,
-		"-p", ports,
-		"-o", "jl", // jsonlines 输出
-		"-t", strconv.Itoa(threads),
-		"-d", strconv.Itoa(timeout), // 超时时间
-	}
+	args := gogoArgs(target, ports, threads, timeout, proxy)
 
 	// 创建命令
 	cmd := exec.CommandContext(ctx, toolPath, args...)

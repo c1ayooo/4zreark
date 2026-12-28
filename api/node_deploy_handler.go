@@ -45,6 +45,9 @@ const deployWorkerTimeout = 15 * time.Minute
 
 // DeployNode 通过 SSH 把 worker 二进制和一份只含节点密钥的配置推到目标机并启动。
 // 支持密码/私钥认证、Linux/Windows 目标机、可选 SOCKS5/HTTP 代理。
+// 请求带 kind=proxy 时是代理型接入（c 代理型节点：目标机只跑 rem，平台侧起 SOCKS5
+// 出口并写进代理池），分流到 node_egress_tunnel.go；响应形状在原有字段上追加 kind
+// 与 tunnel 的出口字段。
 //
 // Linux 目标机的上传、起进程、健康检查走 4zrouter/pier/deploy（按摘要增量上传、
 // nohup 托管、pid 存活作为健康检查）；目标机只开放 keyboard-interactive 认证时
@@ -77,9 +80,28 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		RelayPort            int      `json:"relay_port"`
 		TunnelPort           int      `json:"tunnel_port"`
 		PlatformPort         int      `json:"platform_port"`
+		// Kind 是节点类型（c 代理型节点）：worker 执行型（默认，原有流程）｜proxy 代理型
+		// （目标机只跑 rem，平台侧起 SOCKS5 出口；见 node_egress_tunnel.go）。
+		Kind      string `json:"kind"`
+		SocksPort int    `json:"socks_port"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "参数错误: "+err.Error())
+		return
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.Kind)) {
+	case "", deployKindWorker:
+	case deployKindProxy:
+		h.deployProxyNode(c, proxyDeployInput{
+			Host: req.Host, Port: req.Port, Username: req.Username,
+			Password: req.Password, PrivateKey: req.PrivateKey, KeyPassphrase: req.KeyPassphrase,
+			OverwriteFingerprint: req.OverwriteFingerprint, Name: req.Name,
+			RelayPort: req.RelayPort, SocksPort: req.SocksPort, Tags: req.Tags,
+		})
+		return
+	default:
+		utils.BadRequest(c, "节点类型只支持 worker 或 proxy")
 		return
 	}
 

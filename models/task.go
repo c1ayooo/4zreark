@@ -83,6 +83,9 @@ type Task struct {
 	CollectionMode string    `json:"collection_mode,omitempty" bson:"collection_mode,omitempty"`
 	StartedAt      time.Time `json:"started_at,omitempty" bson:"started_at,omitempty"`
 	CompletedAt    time.Time `json:"completed_at,omitempty" bson:"completed_at,omitempty"`
+	// EgressID 是任务指定的出口（proxy_nodes.id）；0 = 未指定，跟随三域策略。
+	// 只是个引用——出口 URL 含凭据，只经派发指令（内存态）下发，绝不进本结构。
+	EgressID int64 `json:"egress_id,omitempty" bson:"egress_id,omitempty"`
 
 	// Results Summary
 	ResultStats TaskResultStats `json:"result_stats" bson:"result_stats"`
