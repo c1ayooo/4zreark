@@ -2,8 +2,8 @@ package api
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
+	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -18,18 +18,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/c1ayooo/4zatom/ops"
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/creds"
+	"github.com/c1ayooo/4zreark/internal/datadir"
 	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/service"
 	"github.com/c1ayooo/4zreark/utils"
+
+	"github.com/c1ayooo/4zrouter/pier/deploy"
+	"github.com/c1ayooo/4zrouter/pier/tunnel"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 )
+
+// pierServiceName 是 pier/deploy 托管的服务名（启动脚本、pid 与日志文件都
+// 用它，限小写字母/数字/连字符）。Linux 一键部署的 worker 以 nohup 托管，
+// 与旧版启动方式一致（不用 systemd，避免行为差异）。
+const pierServiceName = "zreark-worker"
 
 // DeployNode 通过 SSH 把 worker 二进制和一份只含节点密钥的配置推到目标机并启动。
 // 支持密码/私钥认证、Linux/Windows 目标机、可选 SOCKS5/HTTP 代理。
@@ -97,7 +107,10 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		if dir == "" {
 			dir = "/opt/4zreark-worker"
 		}
-		err = validateLinuxDir(dir)
+		if err = validateLinuxDir(dir); err == nil {
+			// pier/deploy 要求规范化的绝对路径，提前收敛（去尾斜杠等）。
+			dir = path.Clean(dir)
+		}
 	}
 	if err != nil {
 		utils.BadRequest(c, err.Error())
@@ -165,7 +178,15 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 			utils.BadRequest(c, "relay 端口和隧道端口不能相同")
 			return
 		}
-		remKey = "rem-" + randomHex(16)
+		// 通道密钥用 pier 的随机串：22 字符、URL 与 shell 都安全。rem 对
+		// 32 字符及以上的密钥走另一条派生路径且 v0.3.1 构建直接报错，旧版
+		// 「rem-」前缀加 32 位十六进制的 36 字符密钥不再适用。
+		key, kerr := tunnel.RandomPassword(16)
+		if kerr != nil {
+			utils.Error(c, utils.ErrCodeInternalError, "生成隧道密钥失败: "+kerr.Error())
+			return
+		}
+		remKey = key
 	}
 
 	// 节点网关走独立 TLS 端口，不复用 Web 端口。
@@ -198,10 +219,13 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 	}
 	gatewayCAPath := strings.ReplaceAll(filepath.Join(dir, "config", "node-gateway.crt"), "\\", "/")
 
-	// 选择要上传的二进制：Linux 直接用当前进程；Windows 需要预先构建的 worker.exe。
+	// 选择要部署的 worker：Linux 由 pier/deploy 从本地文件流式上传并按
+	// 摘要增量分发（就是当前进程自身的可执行文件）；Windows 保持原有 SFTP
+	// 全量上传路径，需要预先构建的 worker.exe（pier 只支持 Linux 目标机）。
 	var (
-		binary   []byte
-		fileName = "worker"
+		workerLocalPath string
+		binary          []byte
+		fileName        = "worker"
 	)
 	if targetOS == "windows" {
 		fileName = "worker.exe"
@@ -211,6 +235,10 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 			return
 		}
 		binary, err = os.ReadFile(binPath)
+		if err != nil {
+			utils.Error(c, utils.ErrCodeInternalError, "读取 worker 二进制失败: "+err.Error())
+			return
+		}
 	} else {
 		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 			utils.BadRequest(c, "Linux 一键部署要求 Master 运行在 linux/amd64 上")
@@ -221,11 +249,7 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 			utils.Error(c, utils.ErrCodeInternalError, "读取当前二进制路径失败: "+eerr.Error())
 			return
 		}
-		binary, err = os.ReadFile(exe)
-	}
-	if err != nil {
-		utils.Error(c, utils.ErrCodeInternalError, "读取 worker 二进制失败: "+err.Error())
-		return
+		workerLocalPath = exe
 	}
 
 	// 先创建节点和密钥；部署失败会把节点记录删掉，避免留下无效节点。
@@ -287,67 +311,94 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 	}
 	defer client.Close()
 
-	relayStarted := false
+	var remEngine tunnel.Engine
 	cleanupTunnel := func() {}
 	if reverseTunnel {
-		remPath, gerr := ensureTargetRem(client)
-		if gerr != nil {
+		// 目标机 rem 二进制落位（引擎只拉起不分发，分发是宿主的责任）。
+		if _, gerr := ensureTargetRem(client); gerr != nil {
 			cleanup()
 			utils.Error(c, utils.ErrCodeInternalError, "准备 rem 失败: "+gerr.Error())
 			return
 		}
-		link, rerr := startTargetRelay(client, host, remPath, relayPort, remKey)
-		if rerr != nil {
-			cleanup()
-			utils.Error(c, utils.ErrCodeInternalError, rerr.Error())
-			return
+		info := &remTunnelInfo{
+			NodeID:       node.NodeID,
+			Mode:         string(tunnel.RemCallback),
+			PlatformPort: platformPort,
+			TunnelPort:   tunnelPort,
+			RelayPort:    relayPort,
+			RelayHost:    host,
+			Key:          remKey,
 		}
-		relayStarted = true
-		if terr := startLocalRemTunnel(node.NodeID, platformPort, tunnelPort, relayPort, host, remKey, link); terr != nil {
-			if relayStarted {
-				stopTargetRelay(client, relayPort)
-			}
+		// pier rem 引擎：目标机服务端拉起/复用、LINK 现场提取、本机客户端
+		// 监督与恢复，都由引擎完成；部署请求的 SSH 连接经 TargetRunner 注入。
+		eng, terr := startNodeRemTunnel(sshTargetRunner(client), info)
+		if terr != nil {
 			cleanup()
 			utils.Error(c, utils.ErrCodeInternalError, "启动 rem 反连失败: "+terr.Error())
 			return
 		}
+		remEngine = eng
+		registerTunnelEngine(node.NodeID, eng)
+		// 端到端校验：目标机本机访问 https://127.0.0.1:<tunnelPort>/health，
+		// 确认隧道真的通到节点网关（比引擎的端口探测更强）。
 		if verr := verifyTargetTunnel(client, tunnelPort); verr != nil {
+			stopTargetRelayViaEngine(c, remEngine)
 			stopLocalRemTunnel(node.NodeID)
-			if relayStarted {
-				stopTargetRelay(client, relayPort)
-			}
 			cleanup()
 			utils.Error(c, utils.ErrCodeInternalError, verr.Error())
 			return
 		}
 		cleanupTunnel = func() {
+			stopTargetRelayViaEngine(c, remEngine)
 			stopLocalRemTunnel(node.NodeID)
-			if relayStarted {
-				stopTargetRelay(client, relayPort)
-			}
 		}
 	}
 
-	if err := uploadNodeFiles(client, dir, fileName, binary, []byte(cfgYAML), targetOS, gatewayTLS.CAPEM); err != nil {
-		cleanupTunnel()
-		cleanup()
-		utils.Error(c, utils.ErrCodeInternalError, "上传节点文件失败: "+err.Error())
-		return
-	}
-
-	var startCmd string
+	var output string
 	if targetOS == "windows" {
-		startCmd = windowsStartCommand(dir)
+		// Windows 路径保持原样（pier/deploy 只支持 Linux 目标机）：SFTP
+		// 全量上传 ＋ PowerShell 启动，主机指纹经共享台账校验。
+		if err := uploadNodeFiles(client, dir, fileName, binary, []byte(cfgYAML), targetOS, gatewayTLS.CAPEM); err != nil {
+			cleanupTunnel()
+			cleanup()
+			utils.Error(c, utils.ErrCodeInternalError, "上传节点文件失败: "+err.Error())
+			return
+		}
+		startOut, startErr := runSSHCommand(client, windowsStartCommand(dir), nil, 60*time.Second)
+		if startErr != nil {
+			cleanupTunnel()
+			cleanup()
+			utils.Error(c, utils.ErrCodeInternalError,
+				fmt.Sprintf("启动 worker 失败: %v\n%s", startErr, trimOutput(startOut, 4000)))
+			return
+		}
+		output = trimOutput(startOut, 8000)
 	} else {
-		startCmd = linuxStartCommand(dir)
-	}
-	output, startErr := runSSHCommand(client, startCmd, nil, 60*time.Second)
-	if startErr != nil {
-		cleanupTunnel()
-		cleanup()
-		utils.Error(c, utils.ErrCodeInternalError,
-			fmt.Sprintf("启动 worker 失败: %v\n%s", startErr, trimOutput(output, 4000)))
-		return
+		// Linux：上传、起进程、健康检查都交给 pier/deploy（增量上传、
+		// nohup 托管、pid 存活作为健康检查）。
+		st, derr := deployWorkerWithPier(c.Request.Context(), pierWorkerDeploy{
+			host:        host,
+			port:        port,
+			username:    req.Username,
+			password:    req.Password,
+			privateKey:  req.PrivateKey,
+			passphrase:  req.KeyPassphrase,
+			retrust:     req.OverwriteFingerprint,
+			dir:         dir,
+			workerLocal: workerLocalPath,
+			configYAML:  cfgYAML,
+			caPEM:       gatewayTLS.CAPEM,
+		})
+		if derr != nil {
+			cleanupTunnel()
+			cleanup()
+			utils.Error(c, utils.ErrCodeInternalError, "部署 worker 失败: "+mapPierDeployError(derr))
+			return
+		}
+		output = describePierDeployStatus(st)
+		// 字典与托管工具非启动必需，失败只记日志（worker 之后经节点网关
+		// 自行同步；子域/目录爆破回退内置字典）——沿用旧版的非阻断语义。
+		uploadExtrasBestEffort(client, dir, targetOS)
 	}
 
 	data := gin.H{
@@ -592,12 +643,164 @@ func writeSFTPFile(sc *sftp.Client, path string, data []byte, mode os.FileMode, 
 	return nil
 }
 
-func linuxStartCommand(dir string) string {
-	q := shellQuote(dir)
-	return "cd " + q + " && chmod 755 worker" +
-		" && rm -f worker.pid" +
-		" && (nohup ./worker >> worker.log 2>&1 & echo $! > worker.pid)" +
-		" && sleep 2 && if kill -0 $(cat worker.pid) 2>/dev/null; then echo WORKER_STARTED; else echo WORKER_FAILED; tail -n 40 worker.log; fi"
+// pierWorkerDeploy 是 Linux 一键部署交给 pier/deploy 的入参。SSH 凭据只在
+// 本请求内存在，不落库、不写日志。
+type pierWorkerDeploy struct {
+	host       string
+	port       int
+	username   string
+	password   string
+	privateKey string
+	passphrase string
+	retrust    bool
+	dir        string
+	workerLocal string
+	configYAML string
+	caPEM      []byte
+}
+
+// newWorkerService 组装 pier 的服务描述——部署形态的唯一构造点，测试直接
+// 对它跑 Validate。配置与 CA 先物化到 staging 目录（pier 的 Files 收本地
+// 文件路径），调用方负责清理 staging。
+func newWorkerService(p pierWorkerDeploy, staging string) (deploy.Service, error) {
+	cfgPath := filepath.Join(staging, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(p.configYAML), 0o600); err != nil {
+		return deploy.Service{}, fmt.Errorf("写节点配置暂存文件失败: %w", err)
+	}
+	files := []deploy.File{
+		{Remote: "worker", Local: p.workerLocal, Mode: 0o755},
+		{Remote: "config/config.yaml", Local: cfgPath, Mode: 0o600},
+	}
+	if len(p.caPEM) > 0 {
+		caPath := filepath.Join(staging, "node-gateway.crt")
+		if err := os.WriteFile(caPath, p.caPEM, 0o644); err != nil {
+			return deploy.Service{}, fmt.Errorf("写节点网关证书暂存文件失败: %w", err)
+		}
+		files = append(files, deploy.File{Remote: "config/node-gateway.crt", Local: caPath, Mode: 0o644})
+	}
+	return deploy.Service{
+		Name: pierServiceName,
+		Dir:  p.dir,
+		Files: files,
+		Argv:   []string{"./worker"},
+		Restart: deploy.RestartAlways,
+		Manage:  deploy.ManageNohup,
+		Health: &deploy.Health{
+			// pid 文件由 pier 的 nohup 托管写入（.<服务名>.pid），等价于旧版
+			// 「sleep 2 && kill -0 $(cat worker.pid)」的存活确认。
+			Exec: "kill -0 \"$(cat " + shellQuote(path.Join(p.dir, "."+pierServiceName+".pid")) + "\") 2>/dev/null",
+			Wait: 20 * time.Second,
+		},
+	}, nil
+}
+
+// deployWorkerWithPier 用 pier/deploy 把 worker 部署到 Linux 目标机：文件按
+// SHA-256 增量上传、nohup 托管（启动脚本＋pid 文件，与旧版启动方式一致）、
+// pid 存活作为健康检查。主机指纹走共享台账（creds.OpenHostLedger）。
+func deployWorkerWithPier(ctx context.Context, p pierWorkerDeploy) (deploy.Status, error) {
+	staging, err := os.MkdirTemp(datadir.TmpDir(), "node-deploy-")
+	if err != nil {
+		return deploy.Status{}, fmt.Errorf("创建部署暂存目录失败: %w", err)
+	}
+	defer os.RemoveAll(staging)
+	svc, err := newWorkerService(p, staging)
+	if err != nil {
+		return deploy.Status{}, err
+	}
+	keys, kerr := creds.OpenHostLedger()
+	if kerr != nil {
+		return deploy.Status{}, fmt.Errorf("打开主机指纹台账失败: %w", kerr)
+	}
+	d := &deploy.Deployer{
+		Keys: keys,
+		Logf: func(format string, args ...any) { log.Printf("[pier] "+format, args...) },
+	}
+	h := deploy.Host{
+		Addr:       net.JoinHostPort(p.host, strconv.Itoa(p.port)),
+		User:       p.username,
+		Password:   p.password,
+		Key:        p.privateKey,
+		Passphrase: p.passphrase,
+		Retrust:    p.retrust,
+		Actor:      "4zreark",
+	}
+	return d.Deploy(ctx, h, svc)
+}
+
+// mapPierDeployError 把 pier 的错误翻成带下一步指引的中文提示。
+func mapPierDeployError(err error) string {
+	msg := err.Error()
+	if errors.Is(err, ops.ErrHostKeyChanged) {
+		return msg + "。确认主机重装后，用 overwrite_fingerprint 重新部署可替换指纹"
+	}
+	if errors.Is(err, ops.ErrCredential) {
+		// ops 的口令认证只有 ssh.Password，没有 keyboard-interactive 回退；
+		// 只开放 keyboard-interactive 的 sshd（部分 Debian/Ubuntu 配置）会
+		// 走到这里，明确告知绕行方式而不是静默失败。
+		return msg + "。目标机可能只开放 keyboard-interactive 认证：请改用私钥认证，或在目标机 sshd 开启 PasswordAuthentication 后重试"
+	}
+	return msg
+}
+
+// describePierDeployStatus 把 pier 的部署状态汇总成给操作者看的文本，
+// 替代旧版远端启动命令的输出（响应字段形状不变）。
+func describePierDeployStatus(st deploy.Status) string {
+	var b strings.Builder
+	if st.Running {
+		fmt.Fprintf(&b, "WORKER_STARTED（%s/%s，%s 托管，pid %d）\n", st.OS, st.Arch, st.Mode, st.PID)
+	} else {
+		fmt.Fprintf(&b, "WORKER_FAILED（%s/%s，%s 托管，进程未在运行）\n", st.OS, st.Arch, st.Mode)
+	}
+	if st.Restarted {
+		b.WriteString("文件有更新，服务已重启\n")
+	} else {
+		b.WriteString("文件无变化，沿用已运行的实例\n")
+	}
+	if st.Health != nil {
+		if st.Health.OK {
+			b.WriteString("健康检查通过\n")
+		} else {
+			b.WriteString("健康检查未通过：" + st.Health.Detail + "\n")
+		}
+	}
+	uploaded := 0
+	for _, f := range st.Files {
+		if f.Uploaded {
+			uploaded++
+		}
+	}
+	fmt.Fprintf(&b, "文件清单 %d 个，本次上传 %d 个\n", len(st.Files), uploaded)
+	return strings.TrimSpace(b.String())
+}
+
+// stopTargetRelayViaEngine 经引擎的 TargetRunner 停掉目标机侧的 rem 服务端，
+// 只在部署失败回滚时调用（成功部署要留着服务端给隧道用）。
+func stopTargetRelayViaEngine(c *gin.Context, eng tunnel.Engine) {
+	if eng == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	if err := eng.StopTarget(ctx); err != nil {
+		log.Printf("[rem] 停止目标机 rem 服务端失败（目标机上可能残留一个空闲服务端进程，重部署可复用）: %v", err)
+	}
+}
+
+// uploadExtrasBestEffort 把字典与托管工具推到目标机（仅 Linux，走部署请求
+// 的 SSH 连接）。失败不阻断部署——字典回退内置词表，工具按清单自同步。
+func uploadExtrasBestEffort(client *ssh.Client, dir, targetOS string) {
+	sc, err := sftp.NewClient(client)
+	if err != nil {
+		log.Printf("[Deploy] 建立 SFTP 失败，字典与工具将由 worker 自行同步: %v", err)
+		return
+	}
+	defer sc.Close()
+	if err := uploadLocalDicts(sc, dir); err != nil {
+		log.Printf("[Deploy] 上传字典失败（扫描仍可运行）: %v", err)
+	}
+	if err := uploadManagedTools(sc, dir, targetOS); err != nil {
+		log.Printf("[Deploy] 上传扫描工具失败（worker 将按清单自行同步）: %v", err)
+	}
 }
 
 func windowsStartCommand(dir string) string {
@@ -721,12 +924,4 @@ func trimOutput(s string, max int) string {
 		return s
 	}
 	return s[len(s)-max:]
-}
-
-func randomHex(n int) string {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 16)
-	}
-	return hex.EncodeToString(buf)
 }

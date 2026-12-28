@@ -1,22 +1,23 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/c1ayooo/4zreark/internal/datadir"
 	"log"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/c1ayooo/4zreark/config"
+	"github.com/c1ayooo/4zreark/internal/datadir"
 	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/service"
+
+	"github.com/c1ayooo/4zrouter/pier/tunnel"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -24,19 +25,40 @@ import (
 
 // rem 反向隧道（gost 退役后的唯一部署隧道）：
 //
-//	目标机:  rem -s tcp://0.0.0.0:<relayPort> -k <key>          （SSH nohup 拉起）
+//	目标机:  rem -s tcp://0.0.0.0:<relayPort> -i <host> -k <key> --no-sub   （SSH nohup 拉起）
 //	master:  rem -c <LINK> -r port://127.0.0.1:<tunnelPort>/127.0.0.1:<platformPort>
 //
-// LINK 是目标机 rem 服务端打印的带 wrapper 加密参数的完整链接，从其日志提取；
-// worker 连 https://127.0.0.1:<tunnelPort>，流量经隧道回 master 拨节点网关。
-// 反向转发的可用性依赖 fork 补丁（/home/c1ay/rem，commit fix: 反向端口转发），
-// 官方 v0.3.0 数据面不通；toolruntime 分发的 rem 二进制必须是含补丁的构建。
+// 本文件只做宿主编排：rem 二进制定位、目标机 rem 上传（SFTP）、隧道端到端
+// 校验与记录持久化。服务端拉起、LINK 现场提取（带 wrapper 的那一行）、本机
+// 客户端的进程监督与恢复，全部走 4zrouter/pier/tunnel 的 rem 引擎
+// （NewRem/Start/Stop/StopTarget）；gost 引擎（tunnel.NewGost，Engine 接口的
+// 另一实现）保留作中继场景的扩展位，本文件只依赖 Engine 接口。
+//
+// LINK 是目标机 rem 服务端打印的带 wrapper 加密参数的完整链接，每次服务端
+// 重启都会重新生成，必须现场提取而不是持久化复用（引擎在每轮监督时经
+// TargetRunner 重新提取）。worker 连 https://127.0.0.1:<tunnelPort>，流量经
+// 隧道回 master 拨节点网关。
+//
+// 已知限制（与 pier/tunnel 文档一致）：
+//   - 反向转发的可用性依赖含补丁的 rem 构建，官方 v0.3.0 数据面不通；
+//     toolruntime 分发的 rem 二进制必须是含补丁的构建。
+//   - 平台冷启动恢复只重连本机客户端（用记录里的 LINK）：pier 引擎的监督
+//     循环每轮都要经 TargetRunner 到目标机拉起服务端并现场提取 LINK，而
+//     启动恢复时 SSH 凭据早已随请求结束丢弃，无法满足这个前提——所以恢复
+//     入口保留最小重拉路径，恢复失败提示重新部署。
+//   - 反向拓扑（平台当 -s 一侧）实测不通，平台永远当客户端一侧。
+//
+// 密钥纪律：通道密钥与 LINK 只存在于记录文件（0600）与进程参数；引擎日志
+// 先经 pier 的 redact 再落文件，本文件写入前再按本地密钥脱敏一遍。日志、
+// API 响应与错误信息一律不出现明文。
 
-// remTunnelInfo 记录平台侧隧道客户端进程，节点删除/吊销时据此停止隧道。
-// 文件权限 0600，Link 里含通道密钥与 wrapper 参数。
+// remTunnelInfo 记录平台侧隧道客户端的规格与进程，节点删除/吊销时据此停止
+// 隧道。文件权限 0600，Key 与 Link 是敏感字段。Mode 为空按回连（callback）
+// 算；预留 egress（代理型出口）给后续节点形态使用。
 type remTunnelInfo struct {
 	PID          int       `json:"pid"`
 	NodeID       string    `json:"node_id"`
+	Mode         string    `json:"mode,omitempty"`
 	PlatformPort int       `json:"platform_port"`
 	TunnelPort   int       `json:"tunnel_port"`
 	RelayPort    int       `json:"relay_port"`
@@ -47,9 +69,21 @@ type remTunnelInfo struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+// tunnelDir 是隧道记录目录：默认 data/tunnels（随数据目录持久化，跨重启
+// 恢复），可用 node.tunnel_dir 覆盖。旧版放在 data/tmp/tunnels——tmp 目录
+// 有 48 小时清理，会把记录扫掉，所以新记录一律写持久目录，旧文件在恢复时
+// 迁移过来。
 func tunnelDir() string {
 	if cfg := config.Loaded(); cfg != nil && strings.TrimSpace(cfg.Node.TunnelDir) != "" {
 		return cfg.Node.TunnelDir
+	}
+	return filepath.Join(datadir.BinRoot(), "..", "tunnels")
+}
+
+// legacyTunnelDir 是旧版的记录目录（data/tmp/tunnels），只读用于迁移。
+func legacyTunnelDir() string {
+	if cfg := config.Loaded(); cfg != nil && strings.TrimSpace(cfg.Node.TunnelDir) != "" {
+		return "" // 显式配置了目录的部署没有旧目录
 	}
 	return filepath.Join(datadir.TmpDir(), "tunnels")
 }
@@ -74,7 +108,7 @@ func findRemBinary() (string, error) {
 		}
 		return "", fmt.Errorf("node.rem_binary 指向的文件不存在: %s", p)
 	}
-	// toolruntime 托管优先（data/tools 下的受管版本，带校验与回滚）
+	// toolruntime 托管优先（data/bin/tools 下的受管版本，带校验与回滚）
 	if p := toolruntime.Default().ResolveToolPath("rem"); p != "" {
 		return p, nil
 	}
@@ -87,7 +121,8 @@ func findRemBinary() (string, error) {
 	return "", fmt.Errorf("找不到 rem 二进制：请先经工具运行时安装（POST /api/tools/rem/update），或配置 node.rem_binary")
 }
 
-// ensureTargetRem 确认目标机有 rem；没有就上传平台侧 rem（约 3MB，远小于 gost）。
+// ensureTargetRem 确认目标机有 rem；没有就上传平台侧 rem（约 3MB）。
+// pier 引擎只拉起不分发，目标机二进制的落位是宿主（平台）的责任。
 func ensureTargetRem(client *ssh.Client) (string, error) {
 	candidates := []string{"/usr/local/bin/rem", "/usr/bin/rem", "/opt/rem/rem", "/root/rem"}
 	if sc, err := sftp.NewClient(client); err == nil {
@@ -122,139 +157,184 @@ func ensureTargetRem(client *ssh.Client) (string, error) {
 	return "/usr/local/bin/rem", nil
 }
 
-var remLinkRe = regexp.MustCompile(`tcp://[^\s,]+wrapper=[^\s,]+`)
-
-// startTargetRelay 在目标机启动（或复用）rem 服务端，并从其日志提取
-// 带 wrapper 的完整 LINK。LINK 是 master 侧 -c 的唯一入参，服务端每次
-// 重启都会重新生成，所以必须现场提取而不是持久化复用。
-func startTargetRelay(client *ssh.Client, relayHost, remPath string, relayPort int, key string) (link string, err error) {
-	pidFile := fmt.Sprintf("/var/run/rem-relay-%d.pid", relayPort)
-	logFile := fmt.Sprintf("/var/log/rem-relay-%d.log", relayPort)
-
-	startCmd := "mkdir -p /var/log /var/run" +
-		"; if [ -f " + shellQuote(pidFile) + " ] && kill -0 \"$(cat " + shellQuote(pidFile) + ")\" 2>/dev/null; then exit 0; fi" +
-		"; nohup " + shellQuote(remPath) + " -s " + shellQuote("tcp://0.0.0.0:"+strconv.Itoa(relayPort)) +
-		" -k " + shellQuote(key) + " > " + shellQuote(logFile) + " 2>&1 < /dev/null & echo $! > " + shellQuote(pidFile)
-	if _, serr := runSSHCommand(client, startCmd, nil, 20*time.Second); serr != nil {
-		return "", fmt.Errorf("启动目标机 rem 失败: %w", serr)
-	}
-
-	addr := net.JoinHostPort(relayHost, strconv.Itoa(relayPort))
-	for i := 0; i < 10; i++ {
-		time.Sleep(time.Second)
-		// 服务端日志里抓 LINK（wrapper 参数就绪即代表监听可用）
-		out, _ := runSSHCommand(client, "cat "+shellQuote(logFile)+" 2>/dev/null", nil, 10*time.Second)
-		if m := remLinkRe.FindString(out); m != "" {
-			if conn, derr := net.DialTimeout("tcp", addr, 2*time.Second); derr == nil {
-				_ = conn.Close()
-				return m, nil
+// sshTargetRunner 把部署请求的 SSH 连接适配成 pier 引擎的 TargetRunner：
+// 引擎在目标机上的每条命令（拉起服务端、cat 日志、探测端口）都经它执行。
+// 命令串里含通道密钥，绝不能进错误信息——runSSHCommand 的错误只带传输层
+// 原因，不带命令本身，直接透传即可。
+func sshTargetRunner(client *ssh.Client) tunnel.TargetRunner {
+	return tunnel.TargetRunnerFunc(func(ctx context.Context, cmd string) (string, error) {
+		timeout := 30 * time.Second
+		if dl, ok := ctx.Deadline(); ok {
+			if d := time.Until(dl); d > 0 {
+				timeout = d
 			}
 		}
-		if conn, derr := net.DialTimeout("tcp", addr, 2*time.Second); derr == nil {
-			_ = conn.Close()
-			// 端口已开但 LINK 未出现：再给一轮日志落盘时间
-			continue
+		out, err := runSSHCommand(client, cmd, nil, timeout)
+		if err != nil {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			return out, err
 		}
-	}
-	tailOut, _ := runSSHCommand(client, "tail -n 30 "+shellQuote(logFile), nil, 10*time.Second)
-	return "", fmt.Errorf("目标机 rem relay 未就绪（检查云安全组/端口占用 %s）:\n%s", addr, trimOutput(tailOut, 3000))
+		return out, nil
+	})
 }
 
-func stopTargetRelay(client *ssh.Client, relayPort int) {
-	pidFile := fmt.Sprintf("/var/run/rem-relay-%d.pid", relayPort)
-	_, _ = runSSHCommand(client, "if [ -f "+shellQuote(pidFile)+" ]; then kill \"$(cat "+shellQuote(pidFile)+")\" 2>/dev/null; rm -f "+shellQuote(pidFile)+"; fi", nil, 15*time.Second)
-}
-
-// verifyTargetTunnel 从目标机本机访问 https://127.0.0.1:<tunnelPort>/health，确认反向隧道真的通到节点网关。
-func verifyTargetTunnel(client *ssh.Client, tunnelPort int) error {
-	probe := fmt.Sprintf("https://127.0.0.1:%d/health", tunnelPort)
-	cmd := "if command -v curl >/dev/null 2>&1; then curl -sk -m 5 " + shellQuote(probe) +
-		"; elif command -v wget >/dev/null 2>&1; then wget --no-check-certificate -qO- -T 5 " + shellQuote(probe) +
-		"; else ss -ltn | grep -q " + shellQuote(":"+strconv.Itoa(tunnelPort)+" ") + " && echo '{\"status\":\"ok\"}'; fi"
-
-	var last string
-	for i := 0; i < 5; i++ {
-		out, _ := runSSHCommand(client, cmd, nil, 20*time.Second)
-		last = out
-		if strings.Contains(out, `"status":"ok"`) {
-			return nil
+// remEngineLogf 返回写隧道日志文件的 logf。pier 在引擎侧已按密钥/LINK/
+// SOCKS 凭据脱敏，这里再按本文件的敏感值兜底一遍（硬规则：凭据不进日志）。
+// 日志文件 0600，只落文件不进平台标准输出。
+func remEngineLogf(path string, secrets ...string) func(string, ...any) {
+	return func(format string, args ...any) {
+		line := fmt.Sprintf(time.Now().Format("[2006-01-02 15:04:05] ")+format, args...)
+		for _, s := range secrets {
+			if s != "" {
+				line = strings.ReplaceAll(line, s, "[已脱敏]")
+			}
 		}
-		time.Sleep(time.Second)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		_, _ = fmt.Fprintln(f, line)
 	}
-	return fmt.Errorf("隧道未打通，目标机访问 https://127.0.0.1:%d/health 失败:\n%s", tunnelPort, trimOutput(last, 2000))
 }
 
-// startLocalRemTunnel 在平台侧启动 rem 客户端：
-// 目标机监听 127.0.0.1:tunnelPort，通过 relay 反连到平台 127.0.0.1:platformPort。
-func startLocalRemTunnel(nodeID string, platformPort, tunnelPort, relayPort int, relayHost, key, link string) error {
+// tunnelEngines 是本进程存活期间的隧道引擎注册表：节点删除/吊销时据此停
+// 引擎（引擎 Stop 会停掉本机客户端进程）。进程重启后注册表为空，停止依赖
+// 记录文件里的 PID 兜底。值是 Engine 接口：rem 之外留 gost 中继引擎的位。
+var tunnelEngines = struct {
+	mu      sync.Mutex
+	engines map[string]tunnel.Engine
+}{engines: map[string]tunnel.Engine{}}
+
+func registerTunnelEngine(nodeID string, eng tunnel.Engine) {
+	tunnelEngines.mu.Lock()
+	defer tunnelEngines.mu.Unlock()
+	if old, ok := tunnelEngines.engines[nodeID]; ok && old != nil {
+		old.Stop()
+	}
+	tunnelEngines.engines[nodeID] = eng
+}
+
+func popTunnelEngine(nodeID string) tunnel.Engine {
+	tunnelEngines.mu.Lock()
+	defer tunnelEngines.mu.Unlock()
+	eng := tunnelEngines.engines[nodeID]
+	delete(tunnelEngines.engines, nodeID)
+	return eng
+}
+
+// startNodeRemTunnel 用 pier 的 rem 引擎把隧道跑起来：目标机服务端由引擎
+// 经 runner 拉起（进程存活则复用），LINK 现场提取，本机客户端被监督（退出
+// 按退避重启），目标机端口被周期探测。就绪判定是引擎同时拿到 LINK 且客户
+// 端进程在跑，超时后带脱敏日志尾部报错。
+func startNodeRemTunnel(runner tunnel.TargetRunner, info *remTunnelInfo) (tunnel.Engine, error) {
 	remPath, err := findRemBinary()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	logPath := filepath.Join(tunnelDir(), info.NodeID+".log")
+	spec := tunnel.RemSpec{
+		Bin:          remPath,
+		Mode:         tunnel.RemCallback,
+		TargetRunner: runner,
+		TargetHost:   info.RelayHost,
+		TargetPort:   info.RelayPort,
+		Key:          info.Key,
+		CallbackPort: info.TunnelPort,
+		PlatformPort: info.PlatformPort,
+		Subscribe:    false, // rem 默认在全网地址开 :29999 subscribe 端口，一律关掉
+	}
+	logf := remEngineLogf(logPath, info.Key)
+	eng, err := tunnel.NewRem(spec, logf)
+	if err != nil {
+		return nil, fmt.Errorf("构造 rem 引擎失败: %w", err)
+	}
+	// 引擎的监督生命周期独立于本次 HTTP 请求（请求结束后 SSH 连接关闭，
+	// 引擎退回「沿用已知 LINK 重连」路径），所以用后台 context。
+	if err := eng.Start(context.Background()); err != nil {
+		return nil, fmt.Errorf("启动 rem 引擎失败: %w", err)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := eng.Record()
+		if rec.Link != "" && eng.Status().Running {
+			info.PID = rec.PID
+			info.Link = rec.Link
+			info.LogPath = logPath
+			info.CreatedAt = time.Now()
+			if err := persistTunnelRecord(info); err != nil {
+				eng.Stop()
+				return nil, err
+			}
+			return eng, nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	eng.Stop()
+	return nil, fmt.Errorf("rem 隧道未就绪（目标机 %s:%d）:\n%s",
+		info.RelayHost, info.RelayPort, trimOutput(readFileTail(logPath, 3000), 3000))
+}
+
+// persistTunnelRecord 把隧道记录写进持久目录，文件权限 0600（Key 与 Link
+// 都在里面）。
+func persistTunnelRecord(info *remTunnelInfo) error {
 	if err := os.MkdirAll(tunnelDir(), 0o700); err != nil {
 		return fmt.Errorf("创建隧道目录失败: %w", err)
 	}
-	logPath := filepath.Join(tunnelDir(), nodeID+".log")
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	recPath, err := tunnelFilePath(info.NodeID)
 	if err != nil {
-		return fmt.Errorf("打开隧道日志失败: %w", err)
+		return err
 	}
-
-	cmd := exec.Command(remPath,
-		"-c", link,
-		"-r", fmt.Sprintf("port://127.0.0.1:%d/127.0.0.1:%d", tunnelPort, platformPort),
-	)
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	detachCmd(cmd)
-	if err := cmd.Start(); err != nil {
-		_ = logFile.Close()
-		return fmt.Errorf("启动本地 rem 失败: %w", err)
-	}
-	pid := cmd.Process.Pid
-	// 子进程在独立会话里运行；用 Wait 回收，避免停止后留下 zombie。
-	go func() { _ = cmd.Wait() }()
-	_ = logFile.Close()
-
-	info := remTunnelInfo{
-		PID: pid, NodeID: nodeID, PlatformPort: platformPort, TunnelPort: tunnelPort,
-		RelayPort: relayPort, RelayHost: relayHost, Key: key, Link: link,
-		LogPath: logPath, CreatedAt: time.Now(),
-	}
-	data, _ := json.Marshal(info)
-	recPath, perr := tunnelFilePath(nodeID)
-	if perr != nil {
-		_ = terminateProcess(pid)
-		return perr
+	data, err := json.Marshal(info)
+	if err != nil {
+		return err
 	}
 	if err := os.WriteFile(recPath, data, 0o600); err != nil {
-		_ = terminateProcess(pid)
 		return fmt.Errorf("写入隧道记录失败: %w", err)
-	}
-
-	time.Sleep(2 * time.Second)
-	if !processAlive(pid) {
-		logTail := readFileTail(logPath, 3000)
-		_ = os.Remove(recPath)
-		return fmt.Errorf("本地 rem 已退出:\n%s", logTail)
 	}
 	return nil
 }
 
-// stopLocalRemTunnel 在节点删除/吊销时停止平台侧隧道客户端。
+// loadTunnelRecord 读节点当前的隧道记录：先持久目录，再旧 tmp 目录（迁移
+// 期）。返回记录与所在目录。
+func loadTunnelRecord(nodeID string) (*remTunnelInfo, string, error) {
+	for _, dir := range []string{tunnelDir(), legacyTunnelDir()} {
+		if dir == "" {
+			continue
+		}
+		path := filepath.Join(dir, nodeID+".json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var info remTunnelInfo
+		if err := json.Unmarshal(data, &info); err != nil {
+			return nil, dir, err
+		}
+		if info.NodeID == "" {
+			info.NodeID = nodeID
+		}
+		return &info, dir, nil
+	}
+	return nil, "", os.ErrNotExist
+}
+
+// stopLocalRemTunnel 在节点删除/吊销时停止平台侧隧道客户端：先停注册表里
+// 的引擎（监督中的客户端），再用记录里的 PID 兜底（冷恢复拉起的裸进程），
+// 最后清掉记录与日志。目标机侧的服务端不动——它上面可能还挂着别的客户端，
+// 与旧版行为一致。
 func stopLocalRemTunnel(nodeID string) {
 	// 审计 M4：非法 ID 直接返回，不触碰任何文件
-	path, perr := tunnelFilePath(nodeID)
-	if perr != nil {
+	if _, err := tunnelFilePath(nodeID); err != nil {
 		return
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
+	if eng := popTunnelEngine(nodeID); eng != nil {
+		eng.Stop()
 	}
-	var info remTunnelInfo
-	_ = json.Unmarshal(data, &info)
-	if info.PID > 0 && processAlive(info.PID) {
+	info, _, err := loadTunnelRecord(nodeID)
+	if err == nil && info.PID > 0 && processAlive(info.PID) {
 		_ = terminateProcess(info.PID)
 		for i := 0; i < 30; i++ {
 			if !processAlive(info.PID) {
@@ -263,10 +343,74 @@ func stopLocalRemTunnel(nodeID string) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	_ = os.Remove(path)
-	if info.LogPath != "" {
+	if path, err := tunnelFilePath(nodeID); err == nil {
+		_ = os.Remove(path)
+	}
+	if legacy := legacyTunnelDir(); legacy != "" {
+		_ = os.Remove(filepath.Join(legacy, nodeID+".json"))
+	}
+	if info != nil && info.LogPath != "" {
 		_ = os.Remove(info.LogPath)
 	}
+}
+
+// respawnLocalRemClient 冷启动恢复用：按记录里的 LINK 直接重拉本机客户端。
+// 这条路径不碰目标机（SSH 凭据只在部署请求内存在），LINK 只在目标机服务端
+// 没重启过时有效；失败即提示重新部署。旧版语义原样保留。
+func respawnLocalRemClient(info *remTunnelInfo) error {
+	remPath, err := findRemBinary()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(tunnelDir(), 0o700); err != nil {
+		return fmt.Errorf("创建隧道目录失败: %w", err)
+	}
+	logPath := info.LogPath
+	// 旧版记录的 LogPath 指向 data/tmp/tunnels（48 小时清理会扫掉目录），
+	// 不在当前隧道目录里的旧路径一律换到新目录，避免向已消失的目录写文件。
+	if logPath == "" || filepath.Dir(logPath) != tunnelDir() {
+		logPath = filepath.Join(tunnelDir(), info.NodeID+".log")
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("打开隧道日志失败: %w", err)
+	}
+	cmd := exec.Command(remPath,
+		"-c", info.Link,
+		"-r", fmt.Sprintf("port://127.0.0.1:%d/127.0.0.1:%d", info.TunnelPort, info.PlatformPort),
+	)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	detachCmd(cmd)
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return fmt.Errorf("启动本地 rem 失败: %w", err)
+	}
+	info.PID = cmd.Process.Pid
+	info.LogPath = logPath
+	// 子进程在独立会话里运行；用 Wait 回收，避免停止后留下 zombie。
+	service.GoSafe("rem-tunnel-wait", func() { _ = cmd.Wait() })
+	_ = logFile.Close()
+
+	if err := persistTunnelRecord(info); err != nil {
+		_ = terminateProcess(info.PID)
+		return err
+	}
+
+	time.Sleep(2 * time.Second)
+	if !processAlive(info.PID) {
+		_ = os.Remove(mustTunnelRecordPath(info.NodeID))
+		return fmt.Errorf("本地 rem 已退出:\n%s", readFileTail(logPath, 3000))
+	}
+	return nil
+}
+
+func mustTunnelRecordPath(nodeID string) string {
+	path, err := tunnelFilePath(nodeID)
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 func readFileTail(path string, max int) string {
@@ -283,55 +427,76 @@ func readFileTail(path string, max int) string {
 
 // RestoreRemTunnels 在平台启动时恢复已有的 rem 反连隧道：
 //   - 进程还活着且 cmdline 匹配：跳过；
-//   - 进程已死：用记录里的 LINK 重新拉起（目标机服务端没重启过才有效）；
+//   - 进程已死：用记录里的 LINK 重新拉起（目标机服务端没重启过才有效，
+//     失败即提示重新部署）；
 //   - 节点已删除/吊销：停掉进程并清掉记录。
 //
-// 记录目录默认 /tmp/4zreark-tunnels，可用 node.tunnel_dir 指到持久目录以跨主机重启恢复。
+// 旧版放在 data/tmp/tunnels 的记录会被读到并迁到 data/tunnels；显式配置了
+// node.tunnel_dir 的部署没有旧目录。
 func RestoreRemTunnels() {
-	dir := tunnelDir()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
+	dirs := []string{tunnelDir()}
+	if legacy := legacyTunnelDir(); legacy != "" && legacy != tunnelDir() {
+		dirs = append(dirs, legacy)
 	}
 	nodes := service.NewNodeService()
 	restored := 0
 
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		data, err := os.ReadFile(path)
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
-		var info remTunnelInfo
-		if err := json.Unmarshal(data, &info); err != nil {
-			continue
-		}
-		nodeID := info.NodeID
-		if nodeID == "" {
-			nodeID = strings.TrimSuffix(e.Name(), ".json")
-		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			path := filepath.Join(dir, e.Name())
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			var info remTunnelInfo
+			if err := json.Unmarshal(data, &info); err != nil {
+				continue
+			}
+			nodeID := info.NodeID
+			if nodeID == "" {
+				nodeID = strings.TrimSuffix(e.Name(), ".json")
+			}
+			if seen[nodeID] {
+				// 持久目录优先：旧目录里的同名记录是新记录的过期副本，直接清掉。
+				if dir == legacyTunnelDir() {
+					_ = os.Remove(path)
+				}
+				continue
+			}
+			seen[nodeID] = true
 
-		node, err := nodes.GetNodeByID(nodeID)
-		if err != nil || node.TokenHash == "" || node.RevokedAt != nil {
-			stopLocalRemTunnel(nodeID)
-			continue
-		}
+			node, err := nodes.GetNodeByID(nodeID)
+			if err != nil || node.TokenHash == "" || node.RevokedAt != nil {
+				stopLocalRemTunnel(nodeID)
+				continue
+			}
 
-		marker := fmt.Sprintf("port://127.0.0.1:%d", info.TunnelPort)
-		if info.PID > 0 && processAlive(info.PID) && processMatches(info.PID, marker) {
-			continue
-		}
+			marker := fmt.Sprintf("port://127.0.0.1:%d", info.TunnelPort)
+			if info.PID > 0 && processAlive(info.PID) && processMatches(info.PID, marker) {
+				continue
+			}
 
-		if err := startLocalRemTunnel(nodeID, info.PlatformPort, info.TunnelPort, info.RelayPort, info.RelayHost, info.Key, info.Link); err != nil {
-			log.Printf("[rem] 恢复节点 %s 的隧道失败（目标机 rem 服务端可能已重启，需重新部署）: %v", nodeID, err)
-			continue
+			if err := respawnLocalRemClient(&info); err != nil {
+				log.Printf("[rem] 恢复节点 %s 的隧道失败（目标机 rem 服务端可能已重启，需重新部署）: %v", nodeID, err)
+				continue
+			}
+			restored++
+			log.Printf("[rem] 已恢复节点 %s 的隧道（127.0.0.1:%d -> %s:%d）",
+				nodeID, info.TunnelPort, info.RelayHost, info.RelayPort)
+			// 从旧 tmp 目录恢复成功的，把记录迁到持久目录并清掉旧文件。
+			if dir == legacyTunnelDir() {
+				_ = persistTunnelRecord(&info)
+				_ = os.Remove(path)
+			}
 		}
-		restored++
-		log.Printf("[rem] 已恢复节点 %s 的隧道（127.0.0.1:%d -> %s:%d）",
-			nodeID, info.TunnelPort, info.RelayHost, info.RelayPort)
 	}
 	if restored > 0 {
 		log.Printf("[rem] 启动恢复完成，共恢复 %d 条隧道", restored)
