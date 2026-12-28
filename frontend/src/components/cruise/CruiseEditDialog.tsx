@@ -9,17 +9,23 @@ import {
 import { enterpriseApi, type EnterpriseProvider } from '@/api/enterprise'
 import { projectApi } from '@/api/projects'
 import { Button, Input, Modal, Select, Switch } from 'antd'
+import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
 import { RefreshCw } from 'lucide-react'
 
-// 巡航编辑弹窗（UI-DESIGN §6.7 操作映射：编辑走既有 PUT /api/cruises/:id）。
-// 自 /cruise 页的创建/编辑弹窗平移而来——本页统一计划表只承接「编辑」，
-// 新建巡航仍在资产组侧发起（§6.7 空状态指引）；数字资产 / 企业深度两类
-// 巡航的凭据随任务配置存储，表单语义与原页一致。
+// 巡航新建 / 编辑弹窗（UI-DESIGN §6.7 操作映射 ＋ §6.12 详情页「巡航弹窗」）。
+// 自 /cruise 页的创建/编辑弹窗平移而来，原先放在 pages/planning/components/ 只有编辑态；
+// 2026-12-28 抽到公共位置 components/cruise/，/planning 与资产组详情页共用一份，并补上 create 态：
+//   edit    —— PUT /api/cruises/:id；宿主先 GET /cruises/:id 取全量再开窗（门面行 / 聚合摘要都只有部分字段）；
+//   create  —— POST /api/cruises（此前 cruiseApi.createCruise 全仓无调用点），归属资产组可由 lockProjectId 锁定。
+// 新建出来的巡航后端默认停用（CruiseStatusDisabled），启用动作留给巡航列表的开关——
+// 任务类型可能含漏洞扫描，属硬规则 4 的危险能力：默认关闭、显式开启。
+// 数字资产 / 企业深度两类巡航的凭据随任务配置存储，表单语义与原页一致。
 
 // 常用的 Cron 表达式预设
 const CRON_PRESETS = [
   { label: '每天 00:00', value: '0 0 * * *' },
+  { label: '每天 02:00', value: '0 2 * * *' },
   { label: '每天 08:00', value: '0 8 * * *' },
   { label: '每天 12:00', value: '0 12 * * *' },
   { label: '每天 20:00', value: '0 20 * * *' },
@@ -48,19 +54,38 @@ const TARGET_TYPES = [
   { value: 'cidr', label: 'CIDR网段' },
 ]
 
-interface CruiseEditDialogProps {
-  cruise: CruiseTask
+// 会走漏洞验证的任务类型：含这些类型的巡航在提交 / 启用前要二次确认（硬规则 4）
+const VULN_TASK_TYPES = new Set(['vuln_scan', 'full', 'custom'])
+
+export interface CruiseEditDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** create ＝ 新建（POST）；缺省按 cruise 是否传入推断：有 cruise 为 edit，否则 create */
+  mode?: 'create' | 'edit'
+  /** 编辑态必填：被编辑的巡航全量（宿主先 GET /cruises/:id） */
+  cruise?: CruiseTask
+  /** 新建态锁定归属资产组（资产组详情页入口）：下拉禁用，默认目标来源＝资产组整体资产派生 */
+  lockProjectId?: number
+  /** 保存成功：新建回新巡航，编辑回被编辑的巡航 */
+  onSaved?: (cruise: CruiseTask) => void
 }
 
-export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseEditDialogProps) {
+export default function CruiseEditDialog({
+  open,
+  onOpenChange,
+  mode,
+  cruise,
+  lockProjectId,
+  onSaved,
+}: CruiseEditDialogProps) {
+  const isCreate = mode ? mode === 'create' : !cruise
   const { toast } = useToast()
+  const confirm = useConfirm()
   const [preview, setPreview] = useState<CruiseTargetPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [targetsText, setTargetsText] = useState('')
 
-  // 表单状态：打开时从行数据回填（closeDialog/openEdit 的合流）
+  // 表单状态：打开时回填（编辑＝行数据回填；新建＝默认值）
   const [formData, setFormData] = useState<Partial<CruiseCreateRequest>>({})
   const resetForm = (c: CruiseTask) => {
     setFormData({
@@ -92,10 +117,32 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
     setTargetsText(c.targets.join('\n'))
     setPreview(null)
   }
+  // 新建默认值：每天 02:00、按资产组整体资产派生子域名——资产组侧发起的巡航几乎都是这个形态；
+  // 其余（名称）留给用户填。不预置任务类型里带漏洞的档位（硬规则 4）。
+  const resetFormForCreate = () => {
+    setFormData({
+      name: '',
+      description: '',
+      project_id: lockProjectId,
+      kind: 'scan',
+      target_source: lockProjectId ? 'project' : 'static',
+      cron_expr: '0 2 * * *',
+      targets: [],
+      target_type: 'domain',
+      task_type: lockProjectId ? 'subdomain' : '',
+      config: {},
+      notify_on_complete: false,
+      notify_on_vuln: false,
+    })
+    setTargetsText('')
+    setPreview(null)
+  }
   useEffect(() => {
-    if (open) resetForm(cruise)
+    if (!open) return
+    if (isCreate) resetFormForCreate()
+    else if (cruise) resetForm(cruise)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, cruise.id])
+  }, [open, cruise?.id, isCreate, lockProjectId])
 
   const isProjectSource = formData.target_source === 'project'
   const isDigital = formData.kind === 'digital_assets'
@@ -122,13 +169,29 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
   const projectList = projectsData?.data ?? []
 
   const updateMutation = useMutation({
-    mutationFn: (data: Partial<CruiseCreateRequest>) => cruiseApi.updateCruise(cruise.id, data),
+    mutationFn: (data: Partial<CruiseCreateRequest>) => cruiseApi.updateCruise(cruise!.id, data),
     onSuccess: () => {
       toast({ title: '更新成功' })
       onOpenChange(false)
+      onSaved?.(cruise!)
     },
     onError: (error: Error) => {
       toast({ title: '更新失败', description: error.message, variant: 'destructive' })
+    },
+  })
+
+  const createMutation = useMutation({
+    mutationFn: (data: CruiseCreateRequest) => cruiseApi.createCruise(data),
+    onSuccess: (created) => {
+      toast({
+        title: '巡航已新建，当前为停用状态',
+        description: '在巡航列表打开开关后开始按周期执行。',
+      })
+      onOpenChange(false)
+      onSaved?.(created)
+    },
+    onError: (error: Error) => {
+      toast({ title: '新建失败', description: error.message, variant: 'destructive' })
     },
   })
 
@@ -155,7 +218,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
     }
   }
 
-  const handleSubmit = () => {
+  const submit = async () => {
     const targets = targetsText
       .split('\n')
       .map((t) => t.trim())
@@ -177,36 +240,50 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
       toast({ title: '请输入扫描目标', variant: 'destructive' })
       return
     }
+    // 扫描巡航的任务类型必填（后端同样校验）；存量数据可能为空，编辑时一并拦住
+    if (!isNonScan && !formData.task_type) {
+      toast({ title: '请选择任务类型', variant: 'destructive' })
+      return
+    }
     if (isNonScan && !formData.digital?.provider) {
       toast({ title: '请选择数字资产数据源', variant: 'destructive' })
       return
     }
+    // 新建带漏洞验证的巡航先确认（硬规则 4）：巡航建出来是停用的，启用时巡航弹窗还会再确认一次
+    if (isCreate && cruiseIncludesVulnScan(formData.task_type)) {
+      const ok = await confirm({
+        title: '新建含漏洞扫描的巡航？',
+        description: '任务类型包含漏洞验证，启用后会按周期对资产组资产发起漏洞扫描。',
+        confirmText: '新建',
+      })
+      if (!ok) return
+    }
 
-    updateMutation.mutate({
+    const payload = {
       ...formData,
       targets: isProjectSource || isNonScan ? [] : targets,
-    })
+    }
+    if (isCreate) createMutation.mutate(payload as CruiseCreateRequest)
+    else updateMutation.mutate(payload)
   }
+
+  const busy = updateMutation.isPending || createMutation.isPending
 
   return (
     <Modal
       open={open}
       onCancel={() => onOpenChange(false)}
-      title={`编辑巡航任务 · ${cruise.name}`}
+      title={isCreate ? '新建巡航' : `编辑巡航任务 · ${cruise?.name ?? ''}`}
       width={672}
       footer={
         <div className="flex justify-end gap-2">
           <Button onClick={() => onOpenChange(false)}>取消</Button>
-          <Button type="primary" onClick={handleSubmit} loading={updateMutation.isPending}>
-            保存
+          <Button type="primary" onClick={submit} loading={busy}>
+            {isCreate ? '新建' : '保存'}
           </Button>
         </div>
       }
     >
-      <p className="mb-4 text-sm text-muted-foreground">
-        修改定时自动扫描任务的名称、周期、目标与通知设置；变更在下一轮调度生效。
-      </p>
-
       <div className="space-y-4">
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2">
@@ -238,7 +315,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
         {!isNonScan && (
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <label className="text-sm font-medium">任务类型</label>
+              <label className="text-sm font-medium">任务类型 *</label>
               <Select
                 className="w-full"
                 placeholder="选择任务类型"
@@ -256,6 +333,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
             <Select
               className="w-full"
               placeholder="选择资产组"
+              disabled={!!lockProjectId}
               value={formData.project_id ? String(formData.project_id) : undefined}
               options={projectList.map((project) => ({
                 value: String(project.id),
@@ -354,7 +432,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {isDeep
-                    ? '每次执行遍历资产组企业线索，逐个错峰启动 BFS 子公司树展开（分支/投资/集团成员 + 数字资产顺带）；任务进度在企业测绘页查看。'
+                    ? '每次执行遍历资产组企业线索，逐个错峰启动 BFS 子公司树展开（分支/投资/集团成员 + 数字资产顺带）；任务进度在采集目标页「企业」页签查看。'
                     : '每次执行遍历资产组企业线索，从数据源拉取 APP / 小程序 / 公众号 / 新媒体；diff 后只把新增上榜送进数字资产候选池，确认后才落名单。'}
                 </div>
               </div>
@@ -552,4 +630,9 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
       </div>
     </Modal>
   )
+}
+
+/** 任务类型是否会走漏洞验证（供宿主在提交 / 启用前做二次确认，硬规则 4）。 */
+export function cruiseIncludesVulnScan(taskType: string | undefined): boolean {
+  return !!taskType && VULN_TASK_TYPES.has(taskType)
 }

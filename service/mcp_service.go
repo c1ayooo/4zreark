@@ -81,26 +81,30 @@ type mcpToolHandler struct {
 
 // MCPService 的组合根：服务层对象在构造时创建，工具实现只调用服务层。
 type MCPService struct {
-	assets     *AssetService
-	governance *GovernanceService
-	tasks      *TaskService
-	results    *ResultService
-	scans      *ScanService
-	vulns      *VulnService
-	pocs       *POCService
-	enterprise *EnterpriseService
+	assets      *AssetService
+	governance  *GovernanceService
+	tasks       *TaskService
+	results     *ResultService
+	scans       *ScanService
+	vulns       *VulnService
+	pocs        *POCService
+	enterprise  *EnterpriseService
+	cruise      *CruiseService
+	seedCollect *SeedCollectionService
 }
 
 func NewMCPService() *MCPService {
 	return &MCPService{
-		assets:     NewAssetService(),
-		governance: NewGovernanceService(),
-		tasks:      NewTaskService(),
-		results:    NewResultService(),
-		scans:      NewScanService(),
-		vulns:      NewVulnService(),
-		pocs:       NewPOCService(),
-		enterprise: NewEnterpriseService(),
+		assets:      NewAssetService(),
+		governance:  NewGovernanceService(),
+		tasks:       NewTaskService(),
+		results:     NewResultService(),
+		scans:       NewScanService(),
+		vulns:       NewVulnService(),
+		pocs:        NewPOCService(),
+		enterprise:  NewEnterpriseService(),
+		cruise:      NewCruiseService(),
+		seedCollect: GetSeedCollectionService(),
 	}
 }
 
@@ -110,6 +114,8 @@ func (s *MCPService) toolRegistry() []mcpToolHandler {
 	out = append(out, s.assetTools()...)
 	out = append(out, s.projectTools()...)
 	out = append(out, s.governanceTools()...)
+	// 采集目标与巡航工具组（信息收集模块重设计）：合并表 / 触发采集 / 种子启停 / 巡航查询与设置。
+	out = append(out, s.collectionTools()...)
 	out = append(out, s.taskTools()...)
 	out = append(out, s.scanTools()...)
 	out = append(out, s.vulnTools()...)

@@ -44,11 +44,13 @@
 ### 概览与资产
 
 - 仪表盘：概览卡、资产增长趋势、采集管道健康、资产组资产分布、接口面 TOP、JS 密钥审计命中、事件流、端口/技术栈分布、测绘引擎用量，全部可点下钻。
-- 资产组管理、种子管理（domain / cidr / company / repo / app / dict / cert）。
+- 资产组管理；采集目标页 `/collection`：种子（domain / cidr / company / repo / app / dict / cert）／企业候选／发现候选合并表 ＋ 企业 / 数字资产 / 本地文档 / 备案查询页签（原 `/seeds`、`/enterprise`、`/digital-assets`、`/local-documents` 旧地址重定向至此）。
 - 资产总览、资产探索（DSL 查询、风险评分）、指纹评分、资产星图。
 - 原始记录保留采集原貌，站点按 `host` 归并，端口落 `site_endpoints`；路由表跟随站点真实状态（404/410/5xx 反向删除）。
 
 ### 数字足迹
+
+入口在采集目标页 `/collection`（2026-12-28 起，原独立页面已并入为页签）。
 
 - 数字资产候选池：入池对账、批量确认、撤销回退，小蓝本 + ENScan_GO 双数据源。
 - 企业身份：小蓝本 BFS 穿透子公司树（root/branch/invest），页面操作全局串行锁。
@@ -67,7 +69,7 @@
 - 爬虫带 JS 接口提取（katana `-jc`/`-jsl`，SPA headless XHR 渲染），接口落 `site_routes`。
   `-jsl` 会把 JS 解析结果驻留内存，已做四道防护：子进程 `GOMEMLIMIT=1GiB`、单响应上限
   `-mrs 1MB`、每域页数 `-mdp 500` 构造期兜底、超大 JS 目标可 `DisableJSL` 降级。
-- 自动巡航：被动发现 / 端口 / 指纹 / 爬虫 / 企业深度 / 数字资产多类型错峰调度。
+- 自动巡航（入口：「调度」工作区 `/planning`「巡航」页签，资产组详情页头部另有巡航弹窗）：被动发现 / 端口 / 指纹 / 爬虫 / 企业深度 / 数字资产多类型错峰调度。
 - 执行记录、任务日志；暂停/继续/停止/重试/重新扫描，结果边发现边写入。
 
 ### 情报库
@@ -95,7 +97,9 @@
 - 用户与角色、审计日志、API Key、MCP 接入与治理（工具开关、限流）。
 - MCP 工具面覆盖信息收集与代码审计（sentinel_*）：外部 agent（Claude Code / Cursor 等）
   自带智能调用平台审计——读提交 diff、回写判定、请求沙箱复现，全部走密钥权限；
-  `llm:invoke` 按密钥控制是否可消耗平台自身 LLM。接入见 [docs/mcp-agent-guide.md](docs/mcp-agent-guide.md)。
+  采集目标与巡航工具组（`list_collection_targets` / `collect_seeds` / `set_seed_enabled` /
+  `list_cruises` / `upsert_cruise`，契约 [docs/contracts/collection-mcp.md](docs/contracts/collection-mcp.md)）
+  与页面同一治理面；`llm:invoke` 按密钥控制是否可消耗平台自身 LLM。接入见 [docs/mcp-agent-guide.md](docs/mcp-agent-guide.md)。
 - 系统设置：出网代理（全局 + 模块级）、保留策略、TLS/HTTPS、公开注册开关。
 
 ---

@@ -24,7 +24,6 @@ import EditConfigModal from './components/EditConfigModal'
 import { getStatusLabel } from './taskMeta'
 import VulnDetailModal from './components/VulnDetailModal'
 import {
-  CrawlerResultsTable,
   DirScanResultsTable,
   GenericResultsTable,
   PortResultsTable,
@@ -45,7 +44,9 @@ import {
   RefreshCw, Pencil, Loader2, Check, CircleDashed
 } from 'lucide-react'
 
-// Tab 配置 - ID 对应后端 ResultType；assets 是任务级资产视图（非结果类型）
+// Tab 配置 - ID 对应后端 ResultType；assets 是任务级资产视图（非结果类型）。
+// 爬虫页签已并入 URL（同一份 crawler 记录去重视图）、Web服务并入「端口与服务」（id 仍是 port），
+// 旧 id 经 TAB_REMAP 映射，深链不会落到不存在的页签。
 type TaskTabId = ResultType | 'assets'
 const tabConfig: { id: TaskTabId; label: string }[] = [
   { id: 'assets', label: '本次任务资产' },
@@ -54,16 +55,20 @@ const tabConfig: { id: TaskTabId; label: string }[] = [
   { id: 'app', label: 'APP' },
   { id: 'miniapp', label: '小程序' },
   { id: 'url', label: 'URL' },
-  { id: 'crawler', label: '爬虫' },
   { id: 'sensitive', label: '敏感信息' },
   { id: 'fileleak', label: '文件泄露' },
   { id: 'vhost', label: 'Vhost 绑定' },
   { id: 'dirscan', label: '目录扫描' },
   { id: 'vuln', label: '漏洞' },
-  { id: 'port', label: '端口' },
-  { id: 'service', label: 'Web服务' },
+  { id: 'port', label: '端口与服务' },
   { id: 'topology', label: '资产星图' },
 ]
+
+// 旧页签 id → 现页签 id：stats 键与历史深链里仍会出现 crawler / service
+const TAB_REMAP: Partial<Record<TaskTabId, TaskTabId>> = {
+  crawler: 'url',
+  service: 'port',
+}
 
 export default function TaskDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -76,6 +81,10 @@ export default function TaskDetailPage() {
   const [search, setSearch] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [selectedRows, setSelectedRows] = useState<string[]>([])
+  // 「端口与服务」页签下段（Web 服务）独立分页与多选：与上段端口聚合表互不干扰
+  const [servicePage, setServicePage] = useState(1)
+  const [servicePageSize, setServicePageSize] = useState(20)
+  const [serviceSelectedRows, setServiceSelectedRows] = useState<string[]>([])
   const [selectedVuln, setSelectedVuln] = useState<Record<string, unknown> | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
@@ -139,6 +148,15 @@ export default function TaskDetailPage() {
     // 切筛选/翻页时保留上一份数据渲染，列表不塌陷（消除点击闪烁）
     placeholderData: keepPreviousData,
     queryFn: () => resultApi.getPortResults(id!, { page, pageSize, search }),
+    enabled: !!id && currentTab === 'port',
+    refetchInterval: taskRunning ? 5000 : false,
+  })
+
+  // 「端口与服务」下段：Web 服务指纹（type='service'），独立分页，搜索框与本页签共用
+  const { data: serviceResultsData, isLoading: serviceResultsLoading } = useQuery({
+    queryKey: ['task-results', id, 'service', servicePage, servicePageSize, search],
+    placeholderData: keepPreviousData,
+    queryFn: () => resultApi.getTaskResults(id!, { type: 'service', page: servicePage, pageSize: servicePageSize, search }),
     enabled: !!id && currentTab === 'port',
     refetchInterval: taskRunning ? 5000 : false,
   })
@@ -261,22 +279,22 @@ export default function TaskDetailPage() {
 
   // 生成带统计数字的tabs
   // 页签只保留「这个任务会产生的结果类型」：
-  // 全摆 12 个页签时，爬虫任务的「子域名 / 子域名接管」永远是空的，看着像数据丢了。
+  // 全摆十几个页签时，爬虫任务的「子域名 / 子域名接管」永远是空的，看着像数据丢了。
   // 规则：本任务资产 / 资产星图常驻；其余命中实际结果数或任务 config.scan_types 才显示。
+  // url 只读 crawler 记录（ListURLsByTask），源收敛为 ['crawler']；
+  // port 页签含端口聚合（port_scan）与 Web 服务指纹（fingerprint）两段。
   const tabScanSources: Record<string, string[]> = {
     subdomain: ['subdomain'],
     takeover: ['takeover'],
     app: ['app'],
     miniapp: ['miniapp'],
-    url: ['crawler', 'dir_scan', 'sensitive'],
-    crawler: ['crawler'],
+    url: ['crawler'],
     sensitive: ['sensitive'],
     fileleak: ['file_leak'],
     vhost: ['vhost'],
     dirscan: ['dir_scan'],
     vuln: ['vuln_scan'],
-    port: ['port_scan', 'fingerprint', 'crawler', 'dir_scan', 'vuln_scan', 'sensitive'],
-    service: ['fingerprint', 'port_scan'],
+    port: ['port_scan', 'fingerprint'],
   }
   const taskScanTypes: string[] = Array.isArray(task?.config?.scan_types) ? task.config.scan_types : []
 
@@ -396,6 +414,26 @@ export default function TaskDetailPage() {
     onViewVuln: setSelectedVuln,
   }
 
+  // 「端口与服务」下段（Web 服务）专用 ctx：独立分页与选中行
+  const serviceResultsCtx: ResultsTableCtx = {
+    results: serviceResultsData?.data?.list || [],
+    total: serviceResultsData?.data?.total || 0,
+    page: servicePage,
+    pageSize: servicePageSize,
+    loading: serviceResultsLoading,
+    selectedRows: serviceSelectedRows,
+    onSelectedRowsChange: setServiceSelectedRows,
+    onPageChange: (p, s) => {
+      setServicePage(p)
+      setServicePageSize(s)
+    },
+    onViewVuln: setSelectedVuln,
+  }
+
+  // 工具栏「批量删除」作用的选择行：端口与服务页签取下段（Web 服务）的选中行，
+  // 其余页签取共享选中行（端口段的行键是 IP 不是结果 ID，不参与多选）
+  const activeSelectedRows = currentTab === 'port' ? serviceSelectedRows : selectedRows
+
   // 渲染不同类型的表格
   const renderTable = () => {
     switch (currentTab) {
@@ -408,17 +446,32 @@ export default function TaskDetailPage() {
       case 'sensitive':
         return <SensitiveResultsTable ctx={resultsCtx} />
       case 'port':
-        return <PortResultsTable ctx={resultsCtx} />
-      case 'service':
-        return <ServiceResultsTable ctx={resultsCtx} />
+        // 端口与服务：上段按 IP 聚合的端口表（带「Web 服务」标记列），
+        // 下段 Web 服务指纹表整体平移，两段各自分页，功能与拆分前一致
+        return (
+          <div className="flex flex-col">
+            <div className="flex items-center gap-2 px-6 pt-4 pb-1">
+              <span className="text-sm font-medium">端口</span>
+              {(resultStats['port'] || 0) > 0 && (
+                <span className="text-xs bg-muted px-1.5 py-0.5 rounded tabular-nums">{resultStats['port']}</span>
+              )}
+            </div>
+            <PortResultsTable ctx={resultsCtx} />
+            <div className="flex items-center gap-2 border-t px-6 pt-4 pb-1">
+              <span className="text-sm font-medium">Web 服务</span>
+              {(resultStats['service'] || 0) > 0 && (
+                <span className="text-xs bg-muted px-1.5 py-0.5 rounded tabular-nums">{resultStats['service']}</span>
+              )}
+            </div>
+            <ServiceResultsTable ctx={serviceResultsCtx} />
+          </div>
+        )
       case 'fileleak':
         return <FileLeakResultsTable ctx={resultsCtx} />
       case 'vhost':
         return <VhostResultsTable ctx={resultsCtx} />
       case 'dirscan':
         return <DirScanResultsTable ctx={resultsCtx} />
-      case 'crawler':
-        return <CrawlerResultsTable ctx={resultsCtx} />
       case 'vuln':
         return <VulnResultsTable ctx={resultsCtx} />
       default:
@@ -608,6 +661,7 @@ export default function TaskDetailPage() {
             setActiveTab(key as TaskTabId)
             setPage(1)
             setSelectedRows([])
+            setServiceSelectedRows([])
           }}
           items={tabs.map((tab) => ({
             key: tab.id,
@@ -722,15 +776,16 @@ export default function TaskDetailPage() {
                   danger: true,
                   onClick: async () => {
                     const ok = await confirm({
-                      title: `删除选中的 ${selectedRows.length} 条结果？`,
+                      title: `删除选中的 ${activeSelectedRows.length} 条结果？`,
                       description: '删除后不可恢复。',
                       destructive: true,
                     })
                     if (!ok) return
                     try {
-                      await resultApi.batchDelete(selectedRows)
+                      await resultApi.batchDelete(activeSelectedRows)
                       toast({ title: '删除成功' })
-                      setSelectedRows([])
+                      if (currentTab === 'port') setServiceSelectedRows([])
+                      else setSelectedRows([])
                       queryClient.invalidateQueries({ queryKey: ['task-results', id] })
                     } catch (e) {
                       toast({ title: getErrorMessage(e, '删除失败'), variant: 'destructive' })
@@ -740,8 +795,8 @@ export default function TaskDetailPage() {
               ],
             }}
           >
-            <Button size="small" disabled={selectedRows.length === 0}>
-              操作{selectedRows.length > 0 ? ` (${selectedRows.length})` : ''}
+            <Button size="small" disabled={activeSelectedRows.length === 0}>
+              操作{activeSelectedRows.length > 0 ? ` (${activeSelectedRows.length})` : ''}
               <ChevronDown className="h-4 w-4 ml-2" />
             </Button>
           </Dropdown>
@@ -780,7 +835,7 @@ export default function TaskDetailPage() {
             taskId={id!}
             taskStatus={task?.status}
             stats={resultStats as Record<string, number>}
-            onOpenTab={(tab) => setActiveTab(tab as TaskTabId)}
+            onOpenTab={(tab) => setActiveTab(TAB_REMAP[tab as TaskTabId] ?? (tab as TaskTabId))}
             projectId={(task as any)?.project_id}
           />
         ) : (

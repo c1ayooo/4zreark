@@ -35,8 +35,19 @@
 **产品形态基准**（✅ 2026-12-27 用户定案：P0–P5 全做）：产品形态对齐 **ARL-Next v1.6.1**，
 [docs/contracts/arl-baseline.md](docs/contracts/arl-baseline.md) 是唯一事实源（只借产品设计形态、不搬 GPL 代码；
 季度按上游 CHANGELOG 重基线，只对齐新能力）。界面术语映射：项目 → **资产组**、任务模板 → **策略**、
-巡航 / 监测计划 / 采集计划 → **计划与调度**，新增集团层 `project_groups`；
+巡航 / 监测计划 / 采集计划 → **巡航**（✅ 2026-12-28 修订，原「计划与调度」；页面 `/planning` 路径与
+页内页签不变），新增集团层 `project_groups`；
 术语只改界面文案与文档，不改表名、路由路径、代码标识符（契约 §4）。
+
+**采集目标页与信息收集导航**（✅ 2026-12-28 用户拍板，信息收集模块重设计 A 环节）：信息收集模块的
+工作区为 **资产 / 采集 / 调度 / 武器库**。「采集」工作区 `/collection`（UI-DESIGN §6.24，契约
+[docs/contracts/collection-targets.md](docs/contracts/collection-targets.md)）把种子（原 `/seeds`）、
+企业候选、发现候选（原资产组详情「发现候选」面板）合成一张采集目标表，并把原 `/enterprise` 的
+企业身份 / 数字资产 / 本地文档 / 备案查询接成同页页签（`?tab=` 取 targets / enterprise / digital / docs / icp，
+五个平铺页签）；旧地址 `/seeds` `/enterprise` `/digital-assets` `/local-documents` 全部重定向并保留
+原 query。两条总原则：① 页面只留操作与数据，删掉说明文字与次要标签——删完看不懂就改布局；
+② 每次修改兼顾用户体验、开发体验与 Agent（MCP）体验，且不破坏现有功能（既有 API 只新增不改形状，
+旧 MCP 工具不删，页面上现有的每个操作都仍可达）。
 
 ## 2. 硬规则
 
@@ -85,15 +96,16 @@
 | 模块 | 内容 | 主要代码 |
 | --- | --- | --- |
 | 种子与项目 | 7 类种子（domain / cidr / company / repo / app / dict / cert），项目即授权边界 | `service/project_ops_service.go`、`service/seed_*` |
+| 采集目标页 | `/collection`（信息收集「采集」工作区，✅ 2026-12-28）：种子／企业候选／发现候选合并表（只读聚合 `GET /api/collection/targets`，三表 UNION 不落新表，按调用方可读源过滤——种子 `governance:read`、企业候选 `digital:read`、发现候选 `asset:read`，user/viewer 只见发现候选）＋ 企业 / 数字资产 / 本地文档 / 备案查询四页签；旧地址 `/seeds` `/enterprise` `/digital-assets` `/local-documents` 全部重定向并保留 query；种子启停 `PUT /api/seeds/:id`（停用后计划保留但不再展开批次），采集 / 删除 / 候选处理等写动作走各源既有接口，本页不发起对目标的新探测 | `repo/collection_targets_repo.go`、`api/collection_handler.go`、`service/governance_collection_service.go`、`pages/collection/`、`hooks/useSeedWrite.ts` |
 | 发现流水线 | 子域 → 接管 → 端口 → 指纹 → 爬虫 → JS / 接口 / 目录 / 敏感；分阶段采集 S1–S5 | `service/pipeline/`、`scanner/`、`internal/recon/`、`service/collection_*` |
 | 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 快照（c1ayooo/fingers 镜像，双通道：`go:embed` 出厂兜底 ＋ kernel fingers 仓运行期同步热更新 `source='fingers'`，2026-12-25 起）＋ 内置种子与手工规则、**指纹候选被动学习**（`sites.icon_mmh3` 聚类未覆盖图标簇 → `fingerprint_candidates` 待审 → 人工确认转正 `source='learned'`，未确认不参与匹配；每 6 小时自动一轮，指纹库页「候选待审」）、**指纹反哺发布**（learned 规则手动回灌模板仓 `fingers/http/<分类>.yaml`，与 PoC 发布共用 poc_publish 队列/开关/工作克隆；发布令牌独立于 GitHub 凭据两域，secretbox 加密落库、界面只显掩码，三级回退 库内→ZRE_PUBLISH_TOKEN→仓库访问令牌环境变量链（`kernel.GithubToken()`，不经统一解析器）；指纹库页手动触发，全部写审计）、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 快照 + 手工 + learned（人工确认） | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/kernel/fingerssync.go`、`internal/fpscore`、`internal/recon/fingerprint` |
-| 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档 | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
+| 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档（界面 2026-12-28 起由采集目标页 `enterprise / digital / docs / icp` 四页签承载，见「采集目标页」行） | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
 | 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak`；GitHub 凭据两域（仓库访问令牌 / 检索池）统一解析 `service/github_token.go`（顺序见 §7.3-12） |
-| 调度与执行 | 任务模板、自动巡航、River 队列、master / worker 节点、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
+| 调度与执行 | 任务模板、自动巡航（界面入口＝「调度」工作区 `/planning`「巡航」页签，2026-12-28 由「计划与调度」改称；资产组详情页头部另有巡航弹窗，编辑器共用 `components/cruise/`）、River 队列、master / worker 节点、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
 | 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
 | 代码审计哨兵 | 仓库提交监控 → AI 判定 → 发现与产物 → 靶场验证 | `service/sentinel_*`、`cmd/pocsmith` |
 | 漏洞与验证 | 扫描漏洞管理、复核台账、验证状态、指纹触发的自动验证 | `service/vuln_*`、`internal/vulnverify`、`internal/verifyrunner` |
-| 平台 | 用户与 RBAC、API Key、MCP、审计、报告导出、系统设置、通知 | `middleware/`、`service/mcp_*`、`report/`、`service/notify/` |
+| 平台 | 用户与 RBAC、API Key、MCP（117 工具、11 个工具组，含采集目标与巡航组 `mcp_tools_collection.go`，2026-12-28）、审计、报告导出、系统设置、通知 | `middleware/`、`service/mcp_*`、`report/`、`service/notify/` |
 
 ### 3.2 漏洞情报（01–08）
 
@@ -118,9 +130,10 @@
 | 扫描漏洞 ↔ 情报实体 | 扫描发现的漏洞留在 `vulnerabilities`，经 `intel_id` 与 `cve_id[]` 关联情报实体，两张表不合并 | `repo/vuln_repo.go` |
 | 总览 | 统一首页 `/`：跨域"需要处理"条 ＋ 漏洞（原型 P01）/ 资产（原仪表盘 ＋ 资产总览合并）/ 代码审计（原哨兵总览）三视角；`/dashboard`、`/asset-overview`、`/sentinel` 重定向到对应视角 | `repo/dashboard_repo.go`、`pages/home/HomePage.tsx` |
 | 通知与订阅 | `/watch`（通知中心 / 关注清单 / 订阅规则 / 推送渠道 / 命中记录，五段页签）；全局通知（通知渠道 / 通知对象 / 发送历史）在系统设置「全局通知」页签 | `service/notify/`、`service/watch_service.go`、`service/sub_service.go`、`pages/watch/` |
+| 采集目标与巡航入口 | `/collection`（信息收集「采集」工作区，✅ 2026-12-28）：「采集目标」页签是种子 / 企业候选 / 发现候选的合并表（只读聚合 `GET /api/collection/targets`，按调用方可读的源过滤——种子 `governance:read`、企业候选 `digital:read`、发现候选 `asset:read`，user/viewer 仍能看到原详情页可见的发现候选）；企业 / 数字资产 / 本地文档 / 备案查询四个页签承接原 `/enterprise`。写动作走各源既有接口（种子收集 / 删除 / 启停 `PUT /api/seeds/:id`、候选转种子 / 忽略 / 接受 / 拒绝），本页不发起对目标的新探测。巡航入口在「调度」工作区 `/planning`（导航名与页面标题 2026-12-28 由「计划与调度」改称「巡航」，路径不变） | `repo/collection_targets_repo.go`、`api/collection_handler.go`、`pages/collection/`、`hooks/useSeedWrite.ts` |
 | 采集来的 PoC 进情报 | 哨兵发布的已验证 nuclei 产物、`pocs` 库、GitHub 雷达结果，都挂到情报实体的载体索引上 | `service/sentinel_finding.go`、`service/poc_service.go` |
+| 资产组详情页（✅ 2026-12-28 重排） | `/projects/:id` 一条主线 头部 → 采集进度条 → 页内页签（资产 / 子域名 / 端点 / 端口 / 漏洞 / 采集目标 / 变更，`?tab=`）。头部五个数字、四个采集阶段（企业征信 → 备案 → 测绘引擎 → 子域，各自独立判定状态，箭头只是展示顺序）与巡航摘要来自聚合接口 `GET /api/projects/:id/collection-overview`：**任一数据源读失败整个响应失败，不回半截数据、不显示成 0**；任一阶段进行中前端每 5 秒轮询、全部终态即停。巡航（`cruise_tasks`，与资产组一对多）入口在头部按钮与巡航弹窗，新建 / 改周期 / 启停 / 运行日志都在弹窗里；监控计划（`monitoring_plans`）与巡航是两套表，计划的增删改只在「采集目标」页签 | 页面壳 `pages/projects/ProjectDetailPage.tsx`、页签组件 `pages/projects/detail/`、巡航公共组件 `components/cruise/`；聚合 `api/collection_overview_handler.go`、`service/collection_overview_service.go`、`repo/collection_overview_repo.go`；契约 `docs/contracts/project-detail.md`；视觉 UI-DESIGN §6.12 |
 | 对话与 AI 工具循环 | 侧栏第 2 项「对话」（紧跟总览；`/chat`，登录即可、按 `user_id` 隔离），是三大模块接入 AI 的唯一入口：eino adk 工具循环（单轮 8 次迭代上限，SSE 请求内运行、不新增队列）；工具面与外部 Agent（MCP）统一走 `Dispatch`（逐工具总闸 → scope 校验 → 执行 → 审计，助手读写都记审计）；助手主体是不落库的虚拟 key（角色→scope：viewer/user 只读），项目维度工具须显式传 `project_id`；入口工具目录静态 30 个按模块分组；技能三来源（手动指定 / 按内容信号 / 模型按意图 `load_skill`）；写工具与 AI 研判默认关（独立开关 ＋ 确认卡，确认时复核 scope／开关／边界）；模型能力探测 `supports_tools`，不支持时退纯文本；统一实体口径只看 `vp_id` 非空，PoC 一律按文本返回、不执行，不提供任何修改成熟度或验真状态的工具；按用途覆盖模型配置与统一用量记账（`llm_usage` 全调用点，对话按用户每日 token 额度）。接口契约与路由 `/api/chat/*` 登记在 `docs/contracts/intel-module.md` §C.13 | `service/chat_session_service.go`、`service/chat_adk.go`、`service/chat_persona.go`、`service/chat_settings.go`、`service/mcp_dispatch.go`、`service/mcp_tools_intel.go`、`service/llm_usage_record.go`、`service/llm_settings_service.go`、`repo/chat_tool_call_repo.go`、`api/chat_handler.go` |
-
 ## 4. 架构
 
 ### 4.1 技术栈（✅ 沿用基座）
@@ -295,9 +308,44 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
   全局通知管理页签在 `components/notify/`（挂系统设置）。
+- 采集目标页（✅ 2026-12-28）：`pages/collection/`（`CollectionPage.tsx` 页面壳 ＋ `tabs.ts` 页签清单与角色档 ＋
+  `projectFilter.ts` 资产组筛选读写 ＋ `components/TargetsPanel.tsx` 合并表 ＋ `components/EnterprisePanel.tsx`
+  企业页签（含采集进度行）＋ 原 `pages/enterprise/components/` 的弹窗、股权树、备案查询与原
+  `pages/digital-assets/`、`pages/local-documents/` 两页整体平移；原 `pages/seeds/`、`pages/enterprise/` 页面
+  文件已删）；接口封装 `api/collection.ts`；最近访问资产组 `store/collection.ts`（zustand persist）；种子写操作
+  `hooks/useSeedWrite.ts`（`useSeedDelete` / `useSeedSetEnabled` / `useSeedCollect`，入参 id 数组——`SeedsPage.tsx`
+  记过的教训：同一件事两个写入口，校验、提示和权限判断必然分叉，所以合并表的写操作只此一份）。资产组详情
+  「采集目标」页签是另一份实现（收集 `pages/projects/detail/useCollectSeeds.ts`、删除为页内单条 mutation，
+  接口相同）——两条泳道并行各写一份，合并时原样保留，🔶 是否并为一份待终审定。后端只读聚合
+  `repo/collection_targets_repo.go`（`CollectionRepo.ListTargets`，行带种子的 `capability`
+  与企业候选的 `evidence`）＋ `api/collection_handler.go`、种子启停 `SeedRepo.SetSeedEnabled` ＋
+  `api/governance_handler.go`（`UpdateSeed`）。
 - GitHub 凭据：统一解析器 `service/github_token.go`（按用途 `repo_access` / `search` / `git_auth` 三档写死顺序；
   `RepoTokenDisplay` 供 `/api/github/repo-token` 展示）；仓库访问令牌与检索池管理接口 `api/github_token_handler.go`
   （`/api/github/*`）；检索池存储 `internal/githubtokens`；存量凭据迁移 `service/github_token_migrate.go`。
+- 资产组详情页（✅ 2026-12-28 重排）：页面壳 `pages/projects/ProjectDetailPage.tsx` 只管 URL（`?tab=` / `?sub=`）、
+  查询与弹窗，页签组件与页面私有件在 `pages/projects/detail/`（`DetailHeader` / `CollectionProgressBar` /
+  `AssetsTab` / `DomainsTab` / `EndpointsTab` / `PortsTab` / `VulnsTab` / `TargetsTab` / `EventsTab` / `CruiseDialog` /
+  `AssessmentDialog` / `useCollectSeeds.ts`）；巡航编辑器与运行日志是公共组件 `components/cruise/CruiseEditDialog.tsx`
+  与 `CruiseLogsDialog.tsx`（`/planning` 与资产组详情共用一份，新建走 `mode="create"`）。聚合接口
+  `GET /api/projects/:id/collection-overview`、端口聚合 `GET /api/projects/:id/ports`：处理器
+  `api/collection_overview_handler.go`、编排 `service/collection_overview_service.go`（仓储经
+  `CollectionOverviewStore` 接口注入，单测用假实现不连库）、SQL 只在 `repo/collection_overview_repo.go`；
+  路由契约 `docs/contracts/project-detail.md`。
+- MCP 采集目标与巡航工具组（2026-12-28，信息收集模块重设计 D 环节；契约
+  [docs/contracts/collection-mcp.md](docs/contracts/collection-mcp.md)）：工具定义
+  `service/mcp_tools_collection.go`（`list_collection_targets` / `collect_seeds` /
+  `set_seed_enabled` / `list_cruises` / `upsert_cruise`，挂 `toolRegistry`——治理域之后的第 4 组，
+  注册表共 11 组 117 工具，此分支前为 10 组 112）；
+  服务接缝 `service/governance_collection_service.go`（治理域采集目标合并表与种子启停）、
+  `service/cruise_query_service.go`（`CruiseService.ListCruisesByProject`）；底层
+  `repo/collection_targets_repo.go`（三表 UNION 合并视图）与 `SeedRepo.SetSeedEnabled`
+  沿用预登记实现。scope 决策：巡航并入治理域（`governance:read/write`，不新增 cruise
+  scope，目录文案已回写 `mcp_scopes.go`）；合并表用 AnyScopes（注册表第 4 个——此前
+  `list_projects` / `get_project` / `list_asset_groups` 三个工具的 AnyScopes 是
+  assets/projects 双权限回落），且按调用方可读源逐段过滤；
+  `vuln_scan`/`bruteforce`/`full` 巡航另需 `scans:run`（新建按请求值、更新/启用按更新后终值判定）。
+  `list_seeds` 标废弃指向 `list_collection_targets`，旧工具不删。
 
 ## 6. 约定（✅ 沿用基座）
 

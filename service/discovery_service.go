@@ -368,16 +368,17 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 			name = p.Name
 		}
 		content := fmt.Sprintf(
-			"资产组「%s」本轮新增 %d 条资产候选（其中高置信 %d 条），当前待确认 %d 个。前往资产组「发现候选」面板批量确认。",
+			"资产组「%s」本轮新增 %d 条资产候选（其中高置信 %d 条），当前待确认 %d 个。前往采集目标页批量确认。",
 			name, inserted, insertedHigh, pending)
 		if dnsDropped > 0 {
 			content += fmt.Sprintf("另有 %d 个域名因解析失败未入候选。", dnsDropped)
 		}
-		// 每项目每天最多触达一次（冷却 key 不含 asset 段，项目级事件）
+		// 每项目每天最多触达一次（冷却 key 不含 asset 段，项目级事件）。候选的确认入口在采集目标页
+		// （UI-DESIGN §6.24，2026-12-28 自资产组详情「发现候选」面板并入），链接带 project_id 深链。
 		NotifyAssetChangeCooled(projectID,
 			fmt.Sprintf("collection:%d:discovery_candidates", projectID), "",
 			notify.NotifyLevelInfo, "巡航发现新资产候选", content,
-			map[string]interface{}{"link": fmt.Sprintf("/projects/%d", projectID)})
+			map[string]interface{}{"link": fmt.Sprintf("/collection?tab=targets&project_id=%d", projectID)})
 	}
 	return summary, nil
 }

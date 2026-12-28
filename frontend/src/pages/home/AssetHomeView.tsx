@@ -467,7 +467,7 @@ function ProjectBreakdownPanel({ panels }: { panels?: DashboardPanels }) {
       key: 'seeds',
       align: 'right' as const,
       render: (_: unknown, row: { id: number; seeds: number }) =>
-        numLink(`/seeds?project_id=${row.id}`, row.seeds),
+        numLink(`/collection?tab=targets&project_id=${row.id}`, row.seeds),
     },
     {
       title: '站点 / 可达',

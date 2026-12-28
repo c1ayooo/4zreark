@@ -93,6 +93,9 @@ type SeedRepo interface {
 	GetSeed(ctx context.Context, id int64) (*Seed, error)
 	CreateSeed(ctx context.Context, s *Seed) error
 	DeleteSeed(ctx context.Context, id int64) error
+	// SetSeedEnabled 启停种子：停用后计划仍在，但 DuePlans / ChangeTriggeredPlans 的 where 已带
+	// s.enabled，不再为它展开批次；重新启用即恢复原定节奏。采集目标页「停用 / 启用」的落点。
+	SetSeedEnabled(ctx context.Context, id int64, enabled bool) error
 
 	UpdatePlan(ctx context.Context, id int64, enabled *bool, intervalHours *int, triggerMode *string, cooldownMinutes *int) error
 	ListPlans(ctx context.Context, projectID int64) ([]*Plan, error)
@@ -230,6 +233,19 @@ func (r *seedRepo) CreateSeed(ctx context.Context, s *Seed) error {
 
 func (r *seedRepo) DeleteSeed(ctx context.Context, id int64) error {
 	tag, err := r.r.pool.Exec(ctx, `delete from seeds where id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetSeedEnabled 启停种子。停用后计划仍存在，但 DuePlans / ChangeTriggeredPlans 的 where 已带
+// s.enabled，不会为停用种子展开批次；重新启用即恢复原定节奏。
+func (r *seedRepo) SetSeedEnabled(ctx context.Context, id int64, enabled bool) error {
+	tag, err := r.r.pool.Exec(ctx, `update seeds set enabled = $2 where id = $1`, id, enabled)
 	if err != nil {
 		return err
 	}

@@ -40,8 +40,8 @@ const SentinelReposPage = lazy(() => import('@/pages/sentinel/ReposPage'))
 const SentinelCommitsPage = lazy(() => import('@/pages/sentinel/audit/CommitsPage'))
 const SentinelCommitDetailPage = lazy(() => import('@/pages/sentinel/CommitDetailPage'))
 const QueuePage = lazy(() => import('@/pages/queue/QueuePage'))
-// P1 新页（UI-DESIGN §6.6–§6.8）：策略 / 计划与调度挂信息收集「任务」工作区，
-// MCP 中心挂系统「接入」工作区。
+// P1 新页（UI-DESIGN §6.6–§6.8）：策略 / 巡航（原「计划与调度」，2026-12-28 改称）挂信息收集
+// 「调度」工作区，MCP 中心挂系统「接入」工作区。
 const PolicyPage = lazy(() => import('@/pages/policies/PolicyPage'))
 const PlanningPage = lazy(() => import('@/pages/planning/PlanningPage'))
 const McpCenterPage = lazy(() => import('@/pages/mcp/McpCenterPage'))
@@ -50,7 +50,9 @@ const ProjectsPage = lazy(() => import('@/pages/projects/ProjectsPage'))
 const ProjectDetailPage = lazy(() => import('@/pages/projects/ProjectDetailPage'))
 const AssetsPage = lazy(() => import('@/pages/assets/AssetsPage'))
 const FingerprintScorePage = lazy(() => import('@/pages/assets/FingerprintScorePage'))
-const SeedsPage = lazy(() => import('@/pages/seeds/SeedsPage'))
+// 采集目标页（UI-DESIGN §6.24，2026-12-28）：种子 / 企业候选 / 发现候选合并表 ＋ 原 /enterprise 四页签，
+// 挂信息收集「采集」工作区；旧地址 /seeds /enterprise /digital-assets /local-documents 下方重定向
+const CollectionPage = lazy(() => import('@/pages/collection/CollectionPage'))
 const AssetDetailPage = lazy(() => import('@/pages/assets/AssetDetailPage'))
 // 首页「漏洞」视角由 HomePage 直接懒加载（pages/intel/OverviewPage），不再单独占路由
 const IntelListPage = lazy(() => import('@/pages/intel/IntelListPage'))
@@ -59,7 +61,6 @@ const WatchPage = lazy(() => import('@/pages/watch/WatchPage'))
 const EventsPage = lazy(() => import('@/pages/events/EventsPage'))
 const RelationsPage = lazy(() => import('@/pages/relations/RelationsPage'))
 const VerificationsPage = lazy(() => import('@/pages/verifications/VerificationsPage'))
-const EnterprisePage = lazy(() => import('@/pages/enterprise/EnterprisePage'))
 const FingerprintsPage = lazy(() => import('@/pages/fingerprints/FingerprintsPage'))
 const AuditPage = lazy(() => import('@/pages/audit/AuditPage'))
 const SourcesPage = lazy(() => import('@/pages/sources/SourcesPage'))
@@ -79,11 +80,40 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
-/** 保留原 query 的旧地址重定向：P1 起 /cruise 改道 /planning，原 ?tab=cruise|inspect|batches
-    三页签值由规划页同名承接（UI-DESIGN §4 / §6.7）；P2 页级归并的旧地址可复用。 */
+/** 保留原 query 的旧地址重定向：/cruise 改道 /planning，原 ?tab=cruise|inspect|batches
+    三页签值由规划页同名承接（UI-DESIGN §4 / §6.7）；页级归并的旧地址可复用——
+    2026-12-28 起 /seeds、/digital-assets、/local-documents 也走这里（§6.24），
+    /seeds?project_id=N 的深链筛选不丢。
+    to 自带 query 时（如 /collection?tab=targets）按键合并而不是字符串拼接：直接拼会得到
+    /collection?tab=targets?project_id=5 两个问号，tab 值带上后半截成了非法值、project_id 也丢；
+    同名键以 to 为准（目标页签是旧地址的指定去向，旧地址的 ?tab= 对新页没有意义）。 */
+function mergeRedirectSearch(to: string, search: string): string {
+  const [path, toSearch = ''] = to.split('?')
+  const params = new URLSearchParams(search)
+  for (const [k, v] of new URLSearchParams(toSearch)) params.set(k, v)
+  const merged = params.toString()
+  return merged ? `${path}?${merged}` : path
+}
+
 function QueryRedirect({ to }: { to: string }) {
   const location = useLocation()
-  return <Navigate to={`${to}${location.search}`} replace />
+  return <Navigate to={mergeRedirectSearch(to, location.search)} replace />
+}
+
+/** /enterprise → /collection 的旧地址重定向（UI-DESIGN §6.24）：原 ?tab= 四个值映射到采集目标页
+    的页签名（identity→enterprise，其余同名；非法或缺省→enterprise），其余 query（?project_id= 等）
+    原样保留。不能用 QueryRedirect 直接拼——那会得到 ?tab=enterprise&tab=digital 两个 tab，
+    页面取首个就永远落在企业页签。 */
+function LegacyEnterpriseRedirect() {
+  const location = useLocation()
+  const params = new URLSearchParams(location.search)
+  const legacyTab = params.get('tab')
+  params.delete('tab')
+  const tab =
+    legacyTab === 'digital' || legacyTab === 'docs' || legacyTab === 'icp' ? legacyTab : 'enterprise'
+  params.set('tab', tab)
+  const search = params.toString()
+  return <Navigate to={`/collection${search ? `?${search}` : ''}`} replace />
 }
 
 /** /sentinel/chat 旧地址分流（QueryRedirect 模式）：?tab=skills 是原「技能库」页内页签的
@@ -180,7 +210,10 @@ function App() {
               <Route path="/relations" element={<RoleRoute roles={ROLE_ALL}><RelationsPage /></RoleRoute>} />
               <Route path="/events" element={<RoleRoute roles={ROLE_ALL}><EventsPage /></RoleRoute>} />
               <Route path="/verifications" element={<RoleRoute roles={ROLE_ALL}><VerificationsPage /></RoleRoute>} />
-              <Route path="/seeds" element={<RoleRoute roles={ROLE_ALL}><SeedsPage /></RoleRoute>} />
+              {/* 采集目标页（UI-DESIGN §6.24）：ROLE_ALL 承接原 /seeds 的档位，企业等四页签在页内按角色过滤 */}
+              <Route path="/collection" element={<RoleRoute roles={ROLE_ALL}><CollectionPage /></RoleRoute>} />
+              {/* 种子页并入采集目标页：旧地址重定向，?project_id= 深链筛选保留 */}
+              <Route path="/seeds" element={<QueryRedirect to="/collection?tab=targets" />} />
               {/* 威胁情报（所有角色登录即可用，§10 已定决策 4） */}
               <Route path="/intel" element={<RoleRoute roles={ROLE_ALL}><IntelListPage /></RoleRoute>} />
               <Route path="/intel/:vpId" element={<RoleRoute roles={ROLE_ALL}><IntelDetailPage /></RoleRoute>} />
@@ -199,26 +232,28 @@ function App() {
               {/* 通知中心并入 /watch「通知中心」页签：旧 /notify 深链重定向 */}
               <Route path="/notify" element={<Navigate to="/watch?tab=center" replace />} />
 
-              {/* —— 角色档 OPS（admin/operator）：信息收集·任务/发现/配置页签与企业身份等，代码审计·仓库/AI 对话 —— */}
+              {/* —— 角色档 OPS（admin/operator）：信息收集·调度/发现/配置页签，代码审计·仓库/AI 对话 ——
+                  企业 / 数字资产 / 本地文档 / 备案查询自 2026-12-28 起是 ROLE_ALL 的 /collection 内按角色过滤的页签 —— */}
               <Route path="/tasks" element={<RoleRoute roles={ROLE_OPS}><TasksPage /></RoleRoute>} />
               <Route path="/tasks/new" element={<RoleRoute roles={ROLE_OPS}><TaskCreatePage /></RoleRoute>} />
               <Route path="/tasks/:id" element={<RoleRoute roles={ROLE_OPS}><TaskDetailPage /></RoleRoute>} />
               <Route path="/tasklogs" element={<RoleRoute roles={ROLE_OPS}><TaskLogsPage /></RoleRoute>} />
-              {/* 策略 / 计划与调度（UI-DESIGN §6.6 / §6.7）：挂信息收集「任务」工作区 */}
+              {/* 策略 / 巡航（UI-DESIGN §6.6 / §6.7）：挂信息收集「调度」工作区 */}
               <Route path="/policies" element={<RoleRoute roles={ROLE_OPS}><PolicyPage /></RoleRoute>} />
               <Route path="/planning" element={<RoleRoute roles={ROLE_OPS}><PlanningPage /></RoleRoute>} />
-              {/* 自动巡航并入计划与调度：旧深链重定向，?tab= 原样保留 */}
+              {/* 自动巡航并入巡航页（原「计划与调度」）：旧深链重定向，?tab= 原样保留 */}
               <Route path="/cruise" element={<QueryRedirect to="/planning" />} />
-              {/* 原任务批次列表随 /cruise 改道计划与调度「计划批次」页签；接管探测并入工具箱「接管」页签：旧深链重定向 */}
+              {/* 原任务批次列表随 /cruise 改道巡航页「计划批次」页签；接管探测并入工具箱「接管」页签：旧深链重定向 */}
               <Route path="/runs" element={<Navigate to="/planning?tab=batches" replace />} />
               <Route path="/takeover" element={<Navigate to="/tools?tab=takeover" replace />} />
               <Route path="/vulnerabilities" element={<RoleRoute roles={ROLE_OPS}><VulnerabilitiesPage /></RoleRoute>} />
               <Route path="/vulnerabilities/:id" element={<RoleRoute roles={ROLE_OPS}><VulnerabilityDetailPage /></RoleRoute>} />
               <Route path="/github-leaks" element={<RoleRoute roles={ROLE_OPS}><GitHubLeakMonitorPage /></RoleRoute>} />
-              {/* 数字资产 / 本地文档并入企业测绘页签（UI-DESIGN §6.16）：旧地址重定向，组件文件由页签复用 */}
-              <Route path="/digital-assets" element={<Navigate to="/enterprise?tab=digital" replace />} />
-              <Route path="/enterprise" element={<RoleRoute roles={ROLE_OPS}><EnterprisePage /></RoleRoute>} />
-              <Route path="/local-documents" element={<Navigate to="/enterprise?tab=docs" replace />} />
+              {/* 企业测绘整页并入采集目标页（UI-DESIGN §6.24 / §6.16）：旧地址重定向并保留原 query，
+                  /enterprise 的 ?tab= 值由 LegacyEnterpriseRedirect 映射到新页签名 */}
+              <Route path="/digital-assets" element={<QueryRedirect to="/collection?tab=digital" />} />
+              <Route path="/enterprise" element={<LegacyEnterpriseRedirect />} />
+              <Route path="/local-documents" element={<QueryRedirect to="/collection?tab=docs" />} />
               <Route path="/fingerprints" element={<RoleRoute roles={ROLE_OPS}><FingerprintsPage /></RoleRoute>} />
               <Route path="/dictionaries" element={<RoleRoute roles={ROLE_OPS}><DictionariesPage /></RoleRoute>} />
               <Route path="/sources" element={<RoleRoute roles={ROLE_OPS}><SourcesPage /></RoleRoute>} />

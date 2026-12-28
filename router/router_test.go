@@ -38,3 +38,27 @@ func TestMCPAndAPIKeyRoutesRegistered(t *testing.T) {
 		}
 	}
 }
+
+// TestCollectionTargetsRoutesRegistered 断言采集目标页依赖的两条新路由已注册：
+// 合并表只读聚合与种子启停（UI-DESIGN §6.24，契约 docs/contracts/collection-targets.md）。
+// 快照测试靠环境变量门控，常规 CI 覆盖不到；这里常开，防后续重构静默移除。
+func TestCollectionTargetsRoutesRegistered(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// 部分 handler 构造时读取全局配置；测试不连库，只加载 YAML。
+	config.LoadConfig("../config/config.yaml")
+	r := SetupRouter()
+
+	routes := make(map[string]bool, len(r.Routes()))
+	for _, route := range r.Routes() {
+		routes[route.Method+" "+route.Path] = true
+	}
+
+	for _, want := range []string{
+		"GET /api/collection/targets",
+		"PUT /api/seeds/:id",
+	} {
+		if !routes[want] {
+			t.Errorf("缺少路由 %s", want)
+		}
+	}
+}
