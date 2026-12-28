@@ -283,9 +283,9 @@ func (s *ICPService) runQuery(id string) {
 // startFollowupScan 给新增的 domain 种子创建后续扫描任务。
 //
 // 探活只做可达性复核，不会产出站点/指纹；站点与技术栈必须由扫描流水线写。
-// 此前 cycle → run → probe 之后就断了，种子再多也到不了"技术栈"这一步。
-// 这里复用一键侦察的 follow-up 任务生成器（custom 全流水线 + 服务识别 +
-// 暴露面 + 存量线索），与 onboard 走同一条路径，不另起一套任务编排。
+// 这里复用一键侦察的 follow-up 任务生成器：一条 TaskTypeCollection 信息收集
+// 任务（按 collection 环境自动选单链/分阶段，阶段自动跟进），与 onboard 走
+// 同一条路径，不另起一套任务编排。
 func (s *ICPService) startFollowupScan(projectID int64, keyword string) {
 	n, errs := createOnboardFollowupTasks(context.Background(), projectID, keyword)
 	if n > 0 {

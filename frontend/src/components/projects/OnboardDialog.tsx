@@ -8,7 +8,7 @@ import { enterpriseApi } from '@/api/enterprise'
 import { useToast } from '@/components/ui/use-toast'
 
 // 一键侦察：公司名称或域名 → 多平台并行采集（归一去重）→ 采集完成后
-// 后端自动创建全流水线 + 服务识别/暴露面探测/存量线索扫描任务。
+// 后端自动创建一条信息收集任务（collection 类型，内部自动单链/分阶段并跟进）。
 export default function OnboardDialog({ open, onClose }: {
   open: boolean
   onClose: () => void
@@ -81,7 +81,8 @@ export default function OnboardDialog({ open, onClose }: {
     >
       <p className="text-muted-foreground mb-4 text-sm">
         输入公司名称或域名，多平台并行采集、自动归一去重：企业深度采集（子公司域名备案确认后自动转种子）
-        → 采集完成后自动创建全流水线与独立扫描任务。填域名时先落种子扫描，并反查主办单位继续采集其集团。
+        → 采集完成后自动创建一条信息收集任务，内部按环境自动选择单链/分阶段执行，阶段自动跟进、温和限速。
+        填域名时先落种子扫描，并反查主办单位继续采集其集团。
       </p>
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">

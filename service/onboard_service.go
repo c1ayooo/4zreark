@@ -351,7 +351,13 @@ func withProvider(in EnterpriseCollectInput, provider string) EnterpriseCollectI
 	return in
 }
 
-// createOnboardFollowupTasks 按项目 domain 种子批量创建后续扫描任务。
+// createOnboardFollowupTasks 按项目 domain 种子创建一条信息收集任务。
+// 不再散建 全流水线/服务识别/暴露面探测/存量线索 四个碎片任务——那会让它们各自
+// 独立入队、同时压到目标上（2026-12-28 美团实测 8 个任务并发探测，容易被风控），
+// 且彼此没有先后依赖。TaskTypeCollection 在 CreateTask 里按 collection 环境自动
+// 选「单链流式」或「分阶段编排」：阶段由 CollectionPlanService 自动跟进
+// （s1 子域 → s2 探活 → s3 爬虫 → s4 端口+指纹 → s5 富化，上一阶段完成才开下一个），
+// 目标与限速统一由任务配置约束。
 // 种子为空（公司没有可解析的备案域名等）返回 (0, nil)，不报错。
 func createOnboardFollowupTasks(ctx context.Context, projectID int64, keyword string) (int, []error) {
 	r := repo.Default()
@@ -389,43 +395,23 @@ func createOnboardFollowupTasks(ctx context.Context, projectID int64, keyword st
 		return 0, nil
 	}
 
-	svc := NewTaskService()
-	base := "一键侦察·" + keyword
-	specs := []struct {
-		name string
-		typ  models.TaskType
-		conf models.TaskConfig
-	}{
-		{
-			name: base + "·全流水线", typ: models.TaskTypeCustom,
-			conf: models.TaskConfig{
-				ScanTypes:     []string{"subdomain", "port_scan", "fingerprint", "crawler", "dir_scan", "vuln_scan"},
-				PortScanMode:  "top2000",
-				TargetDelayMs: 200,
-				RatePerSec:    20,
-			},
+	// 温和口径（用户关注被目标风控）：目标间 200ms 延迟、每秒 20 个请求封顶；
+	// 分阶段模式下阶段间天然串行，进一步压低瞬时并发。
+	task := &models.Task{
+		ProjectID:   projectID,
+		Name:        "一键侦察·" + keyword,
+		Description: "一键侦察自动创建：单条信息收集任务，按 collection 环境自动选择单链/分阶段并自动跟进（" + keyword + "）",
+		Type:        models.TaskTypeCollection,
+		Targets:     targets,
+		TargetType:  "domain",
+		Config: models.TaskConfig{
+			CollectionMode: "auto",
+			TargetDelayMs:  200,
+			RatePerSec:     20,
 		},
-		{name: base + "·服务识别", typ: models.TaskTypeServiceID},
-		{name: base + "·暴露面探测", typ: models.TaskTypeExposure},
-		{name: base + "·存量线索", typ: models.TaskTypeClueHunt},
 	}
-
-	created, errs := 0, []error{}
-	for _, spec := range specs {
-		task := &models.Task{
-			ProjectID:   projectID,
-			Name:        spec.name,
-			Description: "一键侦察自动创建：多平台企业采集（" + keyword + "）完成后按资产组种子生成",
-			Type:        spec.typ,
-			Targets:     targets,
-			TargetType:  "domain",
-			Config:      spec.conf,
-		}
-		if err := svc.CreateTask(task); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", spec.name, err))
-			continue
-		}
-		created++
+	if err := NewTaskService().CreateTask(task); err != nil {
+		return 0, []error{fmt.Errorf("一键侦察·%s: %w", keyword, err)}
 	}
-	return created, errs
+	return 1, nil
 }
