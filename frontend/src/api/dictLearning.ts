@@ -41,3 +41,68 @@ export const dictLearningApi = {
   stats: () =>
     api.get<unknown, ApiResponse<Record<string, number>>>('/dict-learning/stats'),
 }
+
+// ---------------------------------------------------------------------------
+// 路径发布候选（学得路径 → 语义分类 + 置信度 → 人工审批 → 推模板仓 dicts/dirscan/）
+// ---------------------------------------------------------------------------
+
+export type DictPathCandidateStatus = 'pending' | 'approved' | 'rejected' | 'published'
+
+export interface DictPathSampleHost {
+  host?: string
+  project_id?: number
+  [key: string]: unknown
+}
+
+export interface DictPathCandidate {
+  id: number
+  value: string
+  /** admin / api / actuator / config / backup / upload / dev / misc */
+  category: string
+  /** dict_learning 任务命中数 */
+  hits: number
+  /** site_routes 独立站点数 */
+  host_count: number
+  /** 置信度 0-100 */
+  score: number
+  status: DictPathCandidateStatus
+  sample_hosts: DictPathSampleHost[]
+  decided_at?: string | null
+  publish_log_id: number
+  updated_at: string
+}
+
+export interface DictPathCandidatePage {
+  items: DictPathCandidate[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface DictPublishLogEntry {
+  id: number
+  category: string
+  path: string
+  entry_count: number
+  status: 'published' | 'skipped' | 'failed'
+  commit?: string
+  error?: string
+  created_at: string
+}
+
+export const dictPublishApi = {
+  listCandidates: (params: { status?: string; category?: string; page?: number; page_size?: number }) =>
+    api.get<unknown, ApiResponse<DictPathCandidatePage>>('/dict-learning/publish/candidates', { params }),
+  generate: () =>
+    api.post<unknown, ApiResponse<{ promoted: number; upserted: number }>>('/dict-learning/publish/generate'),
+  approve: (ids: number[]) =>
+    api.post<unknown, ApiResponse<{ updated: number }>>('/dict-learning/publish/candidates/approve', { ids }),
+  reject: (ids: number[]) =>
+    api.post<unknown, ApiResponse<{ updated: number }>>('/dict-learning/publish/candidates/reject', { ids }),
+  enqueue: (category = '') =>
+    api.post<unknown, ApiResponse<null>>('/dict-learning/publish/enqueue', { category }),
+  logs: (limit = 100) =>
+    api.get<unknown, ApiResponse<{ items: DictPublishLogEntry[] }>>('/dict-learning/publish/log', { params: { limit } }),
+  counts: () =>
+    api.get<unknown, ApiResponse<{ counts: Record<string, number> }>>('/dict-learning/publish/stats'),
+}

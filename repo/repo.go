@@ -71,6 +71,8 @@ var requiredTables = []string{
 	// 域名历史解析（migration_dns_history.sql；由迁移与运行期 Ensure 双通道建；
 	// 与 docs/sql/apply_all.sh REQUIRED_TABLES 两处同笔）
 	"dns_history",
+	// 路径发布候选域（migration_dict_path_candidates.sql）
+	"dict_path_candidates", "dict_publish_log",
 }
 
 var defaultRepo *Repo

@@ -692,6 +692,8 @@ func NewPocPublishQueue(ctx context.Context, pool *pgxpool.Pool, pub *IntelPubli
 		// 指纹反哺发布（learned → fingers/）与 PoC 载体发布同队列串行：
 		// 共用一份工作克隆，pocPublishGitMu 之外再加一层队列级串行。
 		river.AddWorker(workers2, &fingerprintPublishWorker{pub: pub})
+		// 学得词表发布（learned 路径 → dicts/dirscan/）：同队列第三种作业。
+		river.AddWorker(workers2, &dictPublishWorker{pub: pub})
 		cfg.Workers = workers2
 		cfg.Queues = map[string]river.QueueConfig{
 			PocPublishQueueName: {MaxWorkers: workers},

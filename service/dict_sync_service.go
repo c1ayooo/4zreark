@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/config"
+	"github.com/c1ayooo/4zreark/internal/kernel"
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
 )
@@ -123,7 +124,61 @@ func (s *DictSyncService) Sync(ctx context.Context) (*DictSyncSummary, error) {
 		}
 	}
 	log.Printf("[DictSync] 完成: %d 个文件, 重写 %d 个词表, 新增 %d 条", summary.Files, summary.Rewrote, summary.Inserted)
+
+	// 模板仓学得词表回灌（dicts/dirscan/*.txt）：路径发布链的最后一环——
+	// 人工审批推到 4zrecon-template，经模板同步整树换入 data/recon/tree/ 后，
+	// 在这里以 builtin 字典身份进 dictionaries/dict_entries，任务物化链
+	// （DirDictID → DirWordlist）与字典页零改动生效。
+	s.syncTemplateDicts(ctx, store, summary)
 	return summary, nil
+}
+
+// syncTemplateDicts 同步模板仓树里的学得词表（tree/dicts/dirscan/*.txt →
+// dictionaries）。目录不存在（模板仓没有 dicts/ 或同步未跑）时静默跳过；
+// 内容以 sha 指纹判变化，没变化只跳过条目重写。
+func (s *DictSyncService) syncTemplateDicts(ctx context.Context, store repo.DictRepo, summary *DictSyncSummary) {
+	dir := filepath.Join(kernel.DefaultTemplateRoot(), "tree", "dicts", "dirscan")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return // 首次发布前没有该目录，静默即可
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		full := filepath.Join(dir, e.Name())
+		content, err := os.ReadFile(full)
+		if err != nil {
+			log.Printf("[DictSync] 读取模板词表 %s 失败: %v", e.Name(), err)
+			continue
+		}
+		values := parseDictValues(string(content))
+		if len(values) == 0 {
+			continue
+		}
+		sum := sha256.Sum256(content)
+		stem := strings.TrimSuffix(e.Name(), ".txt")
+		marker := fmt.Sprintf("template:dirscan/%s@%s", stem, hex.EncodeToString(sum[:])[:12])
+		d := &models.Dictionary{
+			Name:        "dirscan-learned-" + stem,
+			Type:        "directory",
+			Description: "模板仓学得词表（路径候选人工审批后回灌，4zrecon-template dicts/dirscan）",
+			LineCount:   len(values),
+		}
+		inserted, rew, err := store.UpsertBuiltin(ctx, d, marker, 50000, values)
+		if err != nil {
+			log.Printf("[DictSync] 同步模板词表 %s 失败: %v", e.Name(), err)
+			continue
+		}
+		summary.Inserted += int(inserted)
+		if rew {
+			summary.Rewrote++
+			log.Printf("[DictSync] 模板词表 %s: %d 条已入库", d.Name, len(values))
+		}
+	}
 }
 
 // enumerate 合并 embed 与磁盘 config/dicts/txt 的 .txt 文件名（去重排序）。

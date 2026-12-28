@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | [`c1ayooo/4zreark`](https://github.com/c1ayooo/4zreark)（现有发布仓） | **代码基座**：本仓由它整体移植而来 | 目录、表结构、路由、前端结构全部保留；只改 module 路径与环境变量前缀（🔶 见 §7.1） |
 | [`4zrecon`](https://github.com/c1ayooo/4zrecon) | 内核库：指纹匹配、POC 选择、漏洞情报同步、GitHub 检索、模板仓同步、内容守卫与隔离区 | **以 go.mod 依赖引入**，不复制源码 |
-| `4zrecon-template`（私有数据仓） | fingers / pocs / entries / aliases | 经 `4zrecon/source` 同步，校验通过后换入 |
+| `4zrecon-template`（私有数据仓） | fingers / pocs / entries / aliases / dicts（dirscan 学得词表，2026-12-28 起本仓写入与消费，内核校验不感知该目录） | 经 `4zrecon/source` 同步，校验通过后换入 |
 
 已确认的决定（2026-12-23）：全量整合 4zreark 功能；新仓 ＋ 整体移植；"命中我方资产"＝关注词库 ＋ 真实资产。
 导航（2026-12-25 三模块定案，三层模型）：侧栏常驻 5 项（总览 / 信息收集 / 代码审计 / 威胁情报 / 系统，
@@ -87,7 +87,7 @@
 | 发现流水线 | 子域 → 接管 → 端口 → 指纹 → 爬虫 → JS / 接口 / 目录 / 敏感；分阶段采集 S1–S5 | `service/pipeline/`、`scanner/`、`internal/recon/`、`service/collection_*` |
 | 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 快照（c1ayooo/fingers 镜像，双通道：`go:embed` 出厂兜底 ＋ kernel fingers 仓运行期同步热更新 `source='fingers'`，2026-12-25 起）＋ 内置种子与手工规则、**指纹候选被动学习**（`sites.icon_mmh3` 聚类未覆盖图标簇 → `fingerprint_candidates` 待审 → 人工确认转正 `source='learned'`，未确认不参与匹配；每 6 小时自动一轮，指纹库页「候选待审」）、**指纹反哺发布**（learned 规则手动回灌模板仓 `fingers/http/<分类>.yaml`，与 PoC 发布共用 poc_publish 队列/开关/工作克隆；发布令牌独立于监控令牌池，secretbox 加密落库、界面只显掩码，三级回退 库内→ZRE_PUBLISH_TOKEN→监控令牌；指纹库页手动触发，全部写审计）、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 快照 + 手工 + learned（人工确认） | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/kernel/fingerssync.go`、`internal/fpscore`、`internal/recon/fingerprint` |
 | 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档 | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
-| 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak` |
+| 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak`；GitHub 凭据两域（仓库访问令牌 / 检索池）统一解析 `service/github_token.go`（顺序见 §7.3-12） |
 | 调度与执行 | 任务模板、自动巡航、River 队列、master / worker 节点、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
 | 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
 | 代码审计哨兵 | 仓库提交监控 → AI 判定 → 发现与产物 → 靶场验证 | `service/sentinel_*`、`cmd/pocsmith` |
@@ -172,13 +172,13 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 | `sentinel_artifacts` | 哨兵产物生成 | 1 / 25m |
 | `collection_gate` | 采集结果的 AI 影子判定 | 4 / 30m |
 | `intel_ingest`、`intel_signal`、`intel_report`、`poc_audit`、`watch_match`、`notify_deliver` | 情报模块：归并、内核信号对齐（KEV / EPSS / 裸标题回填——归并一轮后排一次，按批 5000 行、时间片 2 分钟，追不平 `river.JobSnooze(0)` 续排；不内联在归并里：EPSS 首次到位是 43 万行的整表 UPDATE，一条语句必撞 statement_timeout）、按范围研判、防投毒审计、关注匹配（全量作业＝资产级全量重算 ＋ 逐用户词库级增量；单用户作业＝关注清单配置变更或手动重算触发的全量重算；增量积压时返回 `river.JobSnooze(0)` 续排）、订阅投递 | 2、1、2、2、2、4 / 10m |
-| `poc_publish` | 载体发布到模板仓（`poc_publish.enabled` 默认关） | 1 / 20m |
+| `poc_publish` | 三类对外发布到模板仓（同一队列串行：PoC 载体 `pocs/`、learned 指纹 `fingers/http/`、学得词表 `dicts/dirscan/`，`poc_publish.enabled` 默认关） | 1 / 20m |
 
 - 并发预算 `ComputeConcurrencyBudget`：超出连接池上限时按"Gate → 情报队列 → 通用队列 → 探测"的顺序压，不动 `scan`。
 - **情报模块队列**（✅）：`intel_ingest`（归并）、`intel_signal`（内核信号对齐，归并作业收尾触发 ＋ 定时器兜底）、
   `intel_report`（按触发范围研判）、`poc_audit`（L1/L2 审计）、`watch_match`（关注匹配）、`notify_deliver`（订阅投递）
   共用一个 River 客户端（`service/intel_queue.go`），
-  `poc_publish`（模板仓发布，单 worker 串行）单独一个（`service/template_publisher.go`）。触发：内核同步每轮结束
+  `poc_publish`（模板仓发布，单 worker 串行，三个 worker：PoC 载体 / learned 指纹 / 学得词表路径候选——候选经字典页「路径发布」页签人工审批，驳回同时拉黑 `dict_learning.denied`；发布内容经模板同步回灌 `dictionaries`，字典名 `dirscan-learned-<分类>`）单独一个（`service/template_publisher.go`、`service/dict_publish.go`）。触发：内核同步每轮结束
   （`kernel.SyncScheduler.SetAfterRound`）、vulnmonitor 每轮落库（`WithAfterPoll`）、模板仓同步回调、启动首轮；
   作业内部需要续排时用 `river.JobSnooze(0)`（参数去重对运行中的作业也生效，再入队同参数作业会被吸收）。
   并发预算项 `Intel` / `Publish`，压减顺序 Gate → 情报队列 → 通用队列 → 探测；两个客户端都挂在优雅停机链上。
@@ -286,6 +286,9 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
   全局通知管理页签在 `components/notify/`（挂系统设置）。
+- GitHub 凭据：统一解析器 `service/github_token.go`（按用途 `repo_access` / `search` / `git_auth` 三档写死顺序；
+  `RepoTokenDisplay` 供 `/api/github/repo-token` 展示）；仓库访问令牌与检索池管理接口 `api/github_token_handler.go`
+  （`/api/github/*`）；检索池存储 `internal/githubtokens`；存量凭据迁移 `service/github_token_migrate.go`。
 
 ## 6. 约定（✅ 沿用基座）
 

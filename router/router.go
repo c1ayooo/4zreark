@@ -776,6 +776,19 @@ func registerInfraRoutes(protected *gin.RouterGroup, nodeHub *api.NodeHub) {
 		protected.GET("/dict-learning/config", middleware.RequirePermission("dictionary:read"), dictLearningHandler.GetLearningConfig)
 		protected.PUT("/dict-learning/config", middleware.RequirePermission("dictionary:write"), dictLearningHandler.UpdateLearningConfig)
 		protected.POST("/dict-learning/:id/deny", middleware.RequirePermission("dictionary:write"), dictLearningHandler.SetDenied)
+
+		// 路径发布候选（学得路径 → 审批 → 模板仓 dicts/dirscan/）：
+		// 列表 / 发布日志 / 状态计数 / 生成 / 审批 / 入队发布。
+		// 注意挂 :id/deny 之后——gin 参数路由与静态段共存时静态优先，
+		// /dict-learning/publish/* 不会被 :id 捕获。
+		dictPubHandler := api.NewDictPublishHandler()
+		protected.GET("/dict-learning/publish/candidates", middleware.RequirePermission("dictionary:read"), dictPubHandler.ListCandidates)
+		protected.GET("/dict-learning/publish/log", middleware.RequirePermission("dictionary:read"), dictPubHandler.PublishLog)
+		protected.GET("/dict-learning/publish/stats", middleware.RequirePermission("dictionary:read"), dictPubHandler.CountsByStatus)
+		protected.POST("/dict-learning/publish/generate", middleware.RequirePermission("dictionary:write"), dictPubHandler.Generate)
+		protected.POST("/dict-learning/publish/candidates/approve", middleware.RequirePermission("dictionary:write"), dictPubHandler.Approve)
+		protected.POST("/dict-learning/publish/candidates/reject", middleware.RequirePermission("dictionary:write"), dictPubHandler.Reject)
+		protected.POST("/dict-learning/publish/enqueue", middleware.RequirePermission("dictionary:write"), dictPubHandler.Enqueue)
 	}
 
 	// Dashboard routes

@@ -37,8 +37,14 @@ type DictLearningRepo interface {
 	List(ctx context.Context, kind string, limit, offset int) ([]*DictLearningEntry, int64, error)
 	// SetDenied 人工剔除/恢复。剔除后不再计频不再晋升，也不进词表。
 	SetDenied(ctx context.Context, id int64, denied bool) error
+	// SetDeniedByValue 按值批量剔除/恢复（路径发布候选驳回的闭环入口：
+	// 驳回即从扫描热词里拉黑）。返回实际更新的条数。
+	SetDeniedByValue(ctx context.Context, kind string, values []string, denied bool) (int64, error)
 	// PromotedValues 已晋升且未被剔除的热词，按频次倒序。
 	PromotedValues(ctx context.Context, kind string, max int) ([]string, error)
+	// PromotedEntries 已晋升且未被剔除的完整条目（含 hits），按频次倒序。
+	// 路径发布候选生成用：评分需要 hits，PromotedValues 只有值。
+	PromotedEntries(ctx context.Context, kind string, max int) ([]*DictLearningEntry, error)
 	// CountByKind 按类型统计（未剔除）。
 	CountByKind(ctx context.Context, kind string) (int64, error)
 }
@@ -165,6 +171,22 @@ func (d *dictLearningRepo) SetDenied(ctx context.Context, id int64, denied bool)
 	return nil
 }
 
+func (d *dictLearningRepo) SetDeniedByValue(ctx context.Context, kind string, values []string, denied bool) (int64, error) {
+	if d.r == nil || len(values) == 0 {
+		return 0, nil
+	}
+	if err := d.ensureSchema(ctx); err != nil {
+		return 0, err
+	}
+	tag, err := d.r.pool.Exec(ctx,
+		`update dict_learning set denied = $3 where kind = $1 and value = any($2::text[])`,
+		kind, values, denied)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 func (d *dictLearningRepo) PromotedValues(ctx context.Context, kind string, max int) ([]string, error) {
 	if d.r == nil {
 		return nil, errUninitialized()
@@ -191,6 +213,38 @@ select value from dict_learning
 			return nil, err
 		}
 		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (d *dictLearningRepo) PromotedEntries(ctx context.Context, kind string, max int) ([]*DictLearningEntry, error) {
+	if d.r == nil {
+		return nil, errUninitialized()
+	}
+	if err := d.ensureSchema(ctx); err != nil {
+		return nil, err
+	}
+	if max <= 0 || max > 2000 {
+		max = 300
+	}
+	rows, err := d.r.pool.Query(ctx, `
+select id, kind, value, hits, denied, promoted_at, first_seen, last_seen, last_project_id
+  from dict_learning
+ where kind = $1 and not denied and promoted_at is not null
+ order by hits desc, last_seen desc
+ limit $2`, kind, max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*DictLearningEntry{}
+	for rows.Next() {
+		var e DictLearningEntry
+		if err := rows.Scan(&e.ID, &e.Kind, &e.Value, &e.Hits, &e.Denied, &e.PromotedAt,
+			&e.FirstSeen, &e.LastSeen, &e.LastProjID); err != nil {
+			return nil, err
+		}
+		out = append(out, &e)
 	}
 	return out, rows.Err()
 }
