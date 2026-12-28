@@ -94,6 +94,55 @@
 | 漏洞与验证 | 扫描漏洞管理、复核台账、验证状态、指纹触发的自动验证 | `service/vuln_*`、`internal/vulnverify`、`internal/verifyrunner` |
 | 平台 | 用户与 RBAC、API Key、MCP、审计、报告导出、系统设置、通知 | `middleware/`、`service/mcp_*`、`report/`、`service/notify/` |
 
+#### 3.1.1 指纹流水线：落库链路、口径与节拍（✅ 2026-12-28 定案；本段独立成段，便于合并）
+
+**指纹怎么落库（✅）**：`fingerprint_hits` / `sites.tech` / `sites.tech_status` 有两个写入方，幂等并存：
+
+- **扫描侧**：执行器 `handleResult` 把流水线识别出的技术栈与规则名原样带进资产域
+  （`RawRecord.Tech` / `Fingerprints`，`service/task_executor.go`，说明见 `ingestAssetRecords`），
+  `repo.ImportRecords` 按规则名写命中行、合并 `sites.tech`、置 `tech_status='done'`。
+  规则名 → rule_id 按 **`lower(name)`** 匹配（流水线报的名字大小写不固定；函数索引
+  `fingerprint_rules_lower_name_idx`，迁移 `docs/sql/migration_fingerprint_rules_lower_name_idx.sql`），
+  命中与未匹配在一条 CTE 里按键精确对账；库里没有的名字计入 `UnmatchedRules` 并进
+  `SkippedRuleNames`，这是「该补规则」的信号，不伪造 rule_id。
+- **探测侧**：探活复核（AutoVerify / 手动核验 → `VerifyService` → `FingerprintService.ApplyToSite`）
+  的 `Match` 走两条通道：条件树 / 旧版扁平规则用 `evalCondition`；**expression 规则**（库内绝大多数：
+  fingers 快照 / 种子 / 模板仓 / learned）经 `scanner/fingerprint.DSLEngine` 求值
+  （`FingerprintRepo.ListExpressionRules` → `DSLEngine.LoadExpressionRules`，带 gram 预筛；本机实测
+  内置 4539 条规则对 256KB 正文，逐条线性求值单次 21.5 秒，预筛后 0.6–1.1 秒）。命中经 `SaveHits` 写 `evidence.source='dsl_probe'`，
+  `PruneHits` 只清本轮评估过且由探测侧自己写的行（扫描侧结论不会被抹），`UpdateSiteProfile`
+  合并 `sites.tech` 并置 `tech_status='done'`。规则集进程级缓存 60 秒，写规则时 `Invalidate`。
+- 2026-12-28 之前的缺陷（两条链各断一环，叠加成命中表恒 0 行、`sites.tech` 恒空、`tech_status`
+  恒 pending）：执行器在并入前把 `Tech` 剥空并声称由探活复核补写，而探活复核的规则加载器只取
+  条件树规则、`Match` 也只评估条件树。**不要再把指纹从资产记录里剥出去**。
+
+**口径（✅）**：
+
+- `tech_status`：`pending` = 还没有识别出任何技术栈 / 规则；`done` = 有技术栈或规则命中。写入点
+  三处：扫描侧 `ImportRecords`（`Tech` 或 `Fingerprints` 非空）、探测侧 `UpdateSiteProfile`（本轮有
+  命中）、爬虫侧 `MarkAuthPortals`（Auth-Portal）。零命中的探测不抹技术栈、不翻状态。
+- `FingerprintRepo.ListRules` 只返回条件树 / 旧版扁平规则（旧治理列表与组件 CVE 的产品名来源依赖
+  这个口径）；expression 规则一律走 `ListExpressionRules`。
+- 扫描器输出的是**规则库里的名字**：DSL 规则名与 `Server` 头硬编码表的显示名（Nginx / OpenResty）
+  只差大小写时按小写去重，只留一条（`scanner/fingerprint/fingerprint_scanner.go`）。`Server: openresty`
+  由内置种子 `openresty`（`internal/recon/fingerprint/seeds/web-server.yaml`，`header = "openresty"`）
+  识别，启动时 `SyncSeedRules` 幂等落库（`source='seed'`）；上游收编后这条种子可删。
+- **存量回填**：`scan_results` 一直存着 `technologies` / `fingerprints`，修复前丢的只是资产域这一份。
+  回填走 `POST /api/governance/replay-results`（`ReplayService.Replay`，对 `WantsFingerprints` 的任务类型
+  会把它们带回 `ImportRecords`，重复回放幂等，单任务最多取 20000 条结果），不另写 SQL 绕过资产域
+  唯一写入口。
+
+**节拍与日志（✅）**：
+
+- 端口扫描段是流水线的节拍器（`hostSem=4` 台主机并发 × 单主机耗时），单主机耗时的下限是 gogo 的
+  `-d`（socket/HTTP 超时；gogo 对开放端口先等 banner，HTTP 服务必等满）。`-d` 按档位给
+  （`service/pipeline/port_module.go` `gogoTimeoutSec`）：quick / top1000 / top2000 / top5000 用 **5 秒**，
+  full / custom 沿用 10 秒。`-d` 不是节流，速率护栏仍是 `-t` 线程数与 `hostSem`。指纹阶段自身容量
+  （rate/4 个 worker）远大于端口段到达率，是 input-starved，调吞吐先看端口段。
+- 流水线模块的 `Logf` 经 `PipelineConfig.ModuleLogSink` 落 `task_logs`（执行器在构造流水线之前
+  `attachModuleLogSink`；流水线在 `Start()` 里构建模块链后才接线）。链上每个会写 `Logf` 的模块都要在
+  `StreamingPipeline.wireModuleLogSink` 里列出，新增模块时别漏。
+
 ### 3.2 漏洞情报（01–08）
 
 | # | 能力 | 基座已有（直接扩展） | 4zrecon 提供 | 本仓实现 |
