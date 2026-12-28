@@ -297,6 +297,7 @@ export default {
 | `/cruise` | 旧自动巡航页，重定向到 `/planning`（P1 同批上线，规格 §6.7） | 无 | 兼容旧深链 |
 | `/runs` `/takeover` `/plugins` | 旧执行记录 / 接管检测 / 插件管理，分别重定向到 `/planning?tab=batches`（P1 起随 `/cruise` 改道）、`/tools?tab=takeover`、`/tools` | 无 | 兼容旧深链 |
 | `/sentinel/audit/tasks` `/sentinel/audit/results` `/sentinel/audit/artifacts` | 旧分析任务 / 分析结果 / 分析产物，分别重定向到 `/sentinel/repos`、`/sentinel/commits`、`/sentinel/high-risk?tab=artifacts` | 无 | 兼容旧深链 |
+| `/projects/:id?tab=assets\|domains\|endpoints\|ports\|vulns\|targets\|events` | 资产组详情（✅ 2026-12-28 重排：头部 → 采集进度条 → 七页签，页签与子分段 `?sub=` 写进 URL；规格 §6.12「详情页」） | 无 | 资产组列表卡片、首页资产视角下钻、`/planning` 巡检行「查看」 |
 
 - 详情页 Tab 写进 URL，刷新与分享后停在原 Tab；列表筛选条件同样进 query string。
 - 页面全部懒加载（`lazy(() => import(...)))`），沿用 4zreark `App.tsx` 的写法。
@@ -787,8 +788,8 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
 | --- | --- | --- |
 | 巡航 | 启用 / 停用 | `POST /api/cruises/:id/enable` `disable`（`router/router.go:1046-1047`） |
 | 巡航 | 立即执行 | `POST /api/cruises/:id/run`（`router/router.go:1048`） |
-| 巡航 | 编辑 / 删除 | `PUT` / `DELETE /api/cruises/:id`（删除走 `useConfirm`；编辑弹窗为 `pages/planning/components/CruiseEditDialog`，自原 /cruise 页平移） |
-| 巡航 | 运行日志 | `GET /api/cruises/:id/logs`，弹层 `pages/planning/components/CruiseLogsDialog`（自原 /cruise 页平移） |
+| 巡航 | 编辑 / 删除 | `PUT` / `DELETE /api/cruises/:id`（删除走 `useConfirm`；编辑弹窗 `components/cruise/CruiseEditDialog`，✅ 2026-12-28 自 `pages/planning/components/` 抽到公共位置并补 create 态——`POST /cruises`，资产组详情页头部「巡航」弹窗与本页共用一份，见 §6.12 详情页） |
+| 巡航 | 运行日志 | `GET /api/cruises/:id/logs`，弹层 `components/cruise/CruiseLogsDialog`（✅ 2026-12-28 自 `pages/planning/components/` 同步抽出） |
 | 巡检 | 启用 / 停用 | 计划级 `PUT /api/plans/:id`（`projectApi.updatePlan`）——统一行状态取 `plan.enabled`，行与开关同一实体；项目级暂停/恢复（`projectApi.pause` / `resume`）在「发现与巡检」页签总览，口径不同并存（🔶 修订：原定项目级，实现时确认计划级更贴切后回写本表） |
 | 采集 | 查看 | `GET /api/collection/plans/:id`（`frontend/src/api/collection.ts:60`）；采集计划的创建与配置仍在项目侧，本表只做一览与跳转 |
 
@@ -975,19 +976,116 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
   `/assets?scope_tier=group&group_id=…`（列表卡与详情页同款，✅ 2026-12-27 列表卡也可点）；未归集不显示。
   集团只归集不授权（arl-baseline §8）。
 - **维度页签**：主体换用 §6.10 的 12 维页签，范围锁定本资产组。
-  ✅ 2026-12-27 实现偏离：详情页先落 §6.10 的六维子集（服务/证书/文件泄露/C段/指纹统计/WIH，
-  挂统计卡下的「资产维度」卡），站点/子域/IP 等粒度页签与「激活页签写进 URL」（§4）待资产搜索页
-  页签组件复用后跟进；`scope_ids` 记法废弃（本仓范围锁定资产组走 `project_id`，不引入 ARL 的
-  多选组参数）。
+  ✅ 2026-12-28 重排（见下「详情页」小节）：详情页改为「头部 → 采集进度条 → 页内页签」一条主线，
+  §6.10 的六维子集（服务 / 证书 / 文件泄露 / C段 / 指纹统计 / WIH）收进「资产」页签的子分段原样复用，
+  站点 / 子域名 / 端点 / 端口 / 漏洞 / 变更各成一页签，「激活页签写进 URL」（§4）已落地（`?tab=`）；
+  `scope_ids` 记法废弃（本仓范围锁定资产组走 `project_id`，不引入 ARL 的多选组参数）。
 - **GitHub 监控面板**（`components/projects/GitHubMonitorPanel.tsx`）：开关＝本资产组关键词是否参与全局监控，
   显示与生效共用 `effective_enabled` 口径（`coalesce(settings.enabled,true)`：未动过开关的资产组默认参与、
   显示「监控中」，关闭即暂停）；不提供项目级 token 输入——凭据统一在系统设置；开关下方展示检索 Token 池
   状态（管理员带 `/settings?tab=github-tokens` 深链，operator 仅状态）；关键词规则与命中列表不变。
-- 现有巡航 / 统计区块保留；`/verifications` 站点可达性随 P2 归并以页签并入（§3）。
-  ✅ 2026-12-28：种子索引改道采集目标页（`/seeds` → `/collection?tab=targets`，规格 §6.24），
-  详情页「发现候选」面板的查看 / 接受 / 拒绝 / 手动发现入口并入该页合并表（面板本体随详情页重排另案移除，
-  本阶段未动 `ProjectDetailPage`）；详情页本体的重排（头部一行关键数字 ＋ 采集进度 ＋ 七页签）
-  另案登记，本节不预先展开。
+  ✅ 2026-12-28 起挂在详情页「采集目标」页签的 `GitHub 监控` 子分段；面板只剩开关、检索池状态行、
+  关键词与命中列表，卡片副标题与「关闭后本资产组…」说明段落按「页面不放说明性文字」删除，逻辑不改。
+- 种子 / 巡航 / 统计不再各占卡片（✅ 2026-12-28 详情页重排）：数字并进头部一行，种子与计划进「采集目标」
+  页签，巡航进头部按钮与巡航弹窗（见下）；`/verifications` 站点可达性随 P2 归并以页签并入（§3）。
+- 种子索引改道采集目标页（✅ 2026-12-28，`/seeds` → `/collection?tab=targets`，规格 §6.24）：发现候选的
+  查看 / 接受 / 拒绝 / 手动发现入口并入该页合并表（类型＝发现候选），企业候选的转种子 / 忽略在同一张表
+  （类型＝企业候选）。详情页重排（见下）后原「发现候选」面板（`DiscoveryCandidatesPanel`）保留在「采集目标」
+  页签的 `候选` 子分段——与合并表两处入口并存，写入口同为各源既有接口；「企业采集」子分段的「待确认 N」
+  与「企业测绘 →」都指到采集目标页（见下）。
+
+#### 详情页 `/projects/:id`（✅ 2026-12-28 重排；页面壳 `pages/projects/ProjectDetailPage.tsx`，页签组件在 `pages/projects/detail/`）
+
+一条主线自上而下：**头部 → 采集进度条 → 页内页签**。评估卡片、只读「巡航概览」卡、五张统计卡、
+「采集详情」「资产组资料」「种子构成」「关联任务」卡全部拆除——数字并进头部一行，操作并进头部按钮与
+「更多」；页面不放说明性文字（原则：删完看不懂就改布局）。角色档沿用 `ROLE_ALL`。
+
+**头部**（`detail/DetailHeader.tsx`）：
+
+- 第一行：返回 → 资产组图标 → 名称（18 / 600）→ 采集状态标签（`采集中` / `已暂停`；暂停是状态不是装饰）→
+  集团徽标（上方「集团徽标」同款，点击跳集团档资产搜索）；暂停时状态标签后紧跟暂停原因（用户填的数据，
+  采集中不留位）。名称下一行等宽 `code · 地区 · 周期 N 天 · 更新 时间`；资产组说明是用户自己填的数据，
+  有则单行省略显示，没有不留位。
+- 第二行关键数字（一行五格，数字 22 / 600 等宽 `ink.1`，点数字切到对应页签）：
+  `资产`（站点数）｜`子域名`（站点去重 host 数，与资产搜索「子域」同口径）｜`端点`（`site_endpoints` 入口数，
+  与资产搜索「端点」同口径）｜`漏洞`（经任务关联本组的漏洞记录数）｜`待确认`（发现候选 pending ＋ 企业域名候选
+  candidate）。数据来自 `GET /api/projects/:id/collection-overview`；**加载中骨架、失败显示 `—`＋「重试」**
+  并给错误横幅，不显示成 0（§5.5）。
+- 操作区（右）：主按钮 `立即采集`（＝对全部可收集种子——域名 / 公司(ICP) / 证书组织——发起一轮收集，入既有
+  串行队列、不发包；`useConfirm` 确认；没有可收集种子时 toast 提示去「采集目标」加种子）｜`巡航 …`（文案见
+  下「巡航弹窗」）｜`更多 ▾`：信息收集报告｜资产星图｜查看漏洞｜新建任务｜资产面评估｜编辑资料｜暂停 / 恢复采集｜
+  上传图标｜移除图标（有图标才出现）｜主页（有主页才出现，`safeExternalURL` 新窗口）｜删除资产组
+  （危险样式，`ProjectDeleteModal` 输编码确认）。
+
+**采集进度条**（`detail/CollectionProgressBar.tsx`）：通栏一条（高 52px，`surface.1`、描边、圆角 12），
+四个阶段按固定顺序横排、阶段间 `→`；每个阶段＝状态点 ＋ 阶段名 ＋ 计数：
+
+| 阶段 | 数据源（互不阻塞，各自独立判定状态） | 「已发现」口径 |
+| --- | --- | --- |
+| 企业征信 | `enterprise_jobs`（按数据源的采集任务） | `enterprise_entities` 实体数 |
+| 备案 | `icp_queries` | `icp_filings` 备案域名数 |
+| 测绘引擎 | `discovery_runs` 发现轮 ＋ 种子收集队列（`seed_collection_jobs`） | `asset_candidates` 候选数 |
+| 子域 | 本组信息收集任务（`tasks`） | 站点去重 host 数 |
+
+- 阶段状态四态：`running`（进行中，`ok` 呼吸点，计数后缀「已发现 N 条，仍在增长」）｜`done`（`ok` 静态点）｜
+  `error`（`poison` 点，悬停给最近一次失败原因；最近一次失败优先于历史成功）｜`idle`（`ink.6` 空心点，计数 `—`）。
+- 「子域」阶段右侧列出进行中任务：`任务名 · 当前模块 · 进度%`（`progress_details.current_module`），
+  点进 `/tasks/:id`；条右端「全部任务 →」到 `/tasks?project_id=`。
+- 箭头只是固定展示顺序，不表示串行依赖：企业采集、发现轮与信息收集任务彼此并行（信息收集任务在企业采集
+  结束后才创建）。
+- 轮询：任一阶段 `running` 时每 5 秒重取 `collection-overview`，全部终态即停；失败显示错误与重试，不显示成 0。
+
+**页内页签**（`SegmentedControl` §5.2，写 `?tab=`，刷新与分享后还原；非法值回退 `assets`；切页签保留
+其余 URL 参数）：
+
+| 页签 | `?tab=` | 内容 | 数据源 |
+| --- | --- | --- | --- |
+| 资产 | `assets`（默认） | 子分段（写 `?sub=`）`站点｜服务｜证书｜文件泄露｜C段｜指纹统计｜WIH`：站点＝紧凑站点表（资产 / 风险 / 标题 / 连通 / 操作「详情」）；其余六项＝§6.10 六维组件原样复用，范围锁定本组 | `GET /assets?kind=site&project_id=`；`/assets/dimensions/*` |
+| 子域名 | `domains` | 域名表：域名 / 站点数 / 可达 / 最近发现 | `GET /assets?kind=domain&project_id=` |
+| 端点 | `endpoints` | 入口表：入口（scheme://host:port）/ 标题 / 状态码 / 连通 / 记录数 | `GET /assets?kind=site&site_group=0&project_id=` |
+| 端口 | `ports` | 按端口聚合：端口 / 协议 / 主机数 / 站点数 / 最近发现，可按端口号检索 | `GET /api/projects/:id/ports`（✅ 本阶段新增，契约见 `docs/contracts/project-detail.md`） |
+| 漏洞 | `vulns` | 漏洞表：严重度胶囊 / 名称 / 目标 / 状态 / 时间，行点进漏洞详情 | `GET /vulnerabilities?project_id=` |
+| 采集目标 | `targets` | 子分段（写 `?sub=`）`种子与计划｜候选｜企业采集｜GitHub 监控`，见下 | 既有接口 |
+| 变更 | `events` | 变更事件表：时间 / 类型 / 资产 / 说明 / 变化，行点开详情抽屉 | `GET /changes?project_id=`（取最近 200 条，页内排序与分页） |
+
+- 六个列表页签三态齐全：骨架、`ErrorPanel`＋重试、`EmptyState`；工具行右端「在资产搜索 / 漏洞管理中打开」
+  跳对应全功能页（带 `project_id`）；「在变更时间线中打开」到 `/events` 不带 `project_id`——`/events`
+  是全库时间线、目前不按资产组过滤，带参数会让人误以为已按本组过滤。
+
+**采集目标页签**（`detail/TargetsTab.tsx`）：
+
+- `种子与计划`：工具行 `添加种子`｜`批量添加`｜`收集选中（N）`｜`全部收集`（沿用原弹窗与确认；「收集」只对
+  域名 / 公司(ICP) / 证书组织种子生效，其余类型后端跳过）；种子表（类型 / 种子值 / 覆盖站点 / 状态 / 监控计划 /
+  创建时间 / 操作：重建计划、删除）；下方并排「监控计划」（启用开关 / 立即触发 / 删除）与「执行批次」
+  （执行、表头「刷新」重取批次；有排队 / 执行中的批次才 30s 轮询，全部终态即停）；有收集作业时显示「收集队列」。监控计划与巡航是两套表两套接口（`monitoring_plans` vs `cruise_tasks`），
+  计划的启停 / 触发 / 删除 / 重建只在这里，不进巡航弹窗。
+- `候选`：原 `DiscoveryCandidatesPanel`（接受 / 拒绝 / 批量 / 手动发现一轮；卡片副标题说明已删）。
+- `企业采集`：质量信号（漏采 / 上限中止 / 待确认）＋ 采集任务表（数据源 / 根企业 / 状态 / 计数 / 时间），
+  进行中 5s 轮询。两个出口都指采集目标页（✅ 2026-12-28 随 `/enterprise` 归并改址，带 `project_id`）：
+  行尾「待确认 N」在有待确认候选时是链接，到合并表的企业候选分段
+  （`/collection?tab=targets&project_id=…&type=enterprise&status=candidate`，原「去确认候选域名 →」入口随重排挪到这里）；
+  右上「企业测绘 →」到「企业」页签（`/collection?tab=enterprise&project_id=`）。
+- `GitHub 监控`：原 `GitHubMonitorPanel`（说明文字已删，见本节开头「GitHub 监控面板」条）。
+
+**巡航弹窗**（`detail/CruiseDialog.tsx`；编辑器 `components/cruise/CruiseEditDialog.tsx`——自
+`pages/planning/components/` 抽到公共位置，`/planning` 与本页共用一份，运行日志 `CruiseLogsDialog` 同步抽出）：
+
+- 头部按钮文案：本组没有巡航 → `巡航 未开启`；有 → `巡航 {节奏}`（节奏＝中文 cron 摘要：`每天 02:00` /
+  `每周一 08:00` / `每月 1 日 00:00` / `每小时` / `每 6 小时`，陌生表达式原样显示），取最近更新的启用中的
+  那一条，多于一条追加 `+N`；全部停用显示 `巡航 已停用`。
+- 弹窗列出本组全部巡航（巡航与资产组一对多）：名称 / 类型 / 节奏 / 状态 / 最近执行 ＋ 操作 启用·停用｜
+  立即执行｜运行日志｜编辑｜删除（删除 `useConfirm`）；右上 `新建巡航`。
+- 编辑走 `CruiseEditDialog` 的编辑态（先 `GET /cruises/:id` 取全量再开窗，关闭即清 `['cruises']` 缓存，
+  与 `/planning` 同一用法）；新建走同一弹窗的 **create 态**（`POST /cruises`，默认 资产组整体资产派生 ＋
+  子域名扫描，归属资产组锁定本组）。巡航写接口沿用 `cruise:write`；任务类型含漏洞模块（`vuln_scan` / `full` /
+  `custom`）时提交前 `useConfirm`（硬规则 4）。
+
+**资产面评估**（`detail/AssessmentDialog.tsx`）：评估卡片本体删除，收进「更多 → 资产面评估」弹窗——
+数字一行（主体 / 数字资产 / 域名候选 / 种子 / 站点 / 风险，可点的跳对应页）、风险清单（明文 HTTP / 非常规端口 /
+证书到期「下钻站点」开二级弹窗的站点表；注销主体「立即清理」，`useConfirm`）、近期趋势表、右上「刷新」
+（只重读最新快照：评估快照在每轮采集结束时落一张，没有重算接口）。还没有快照时后端 404，弹窗显示空态
+而不是错误；读取失败给错误与重试。「数字资产」跳采集目标页「数字资产」页签（`/collection?tab=digital&project_id=`，
+✅ 原评估卡片的同名入口随页面归并改址）；域名候选 / 种子 / 站点跳本页对应页签。
 
 ### 6.13 站点详情页 `/assets/:id`（🔶 P2；笔记时间线入口 ＋ 截图按钮与预览）
 
@@ -1476,9 +1574,12 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
 - 批量动作：只在单一类型分段下出现勾选列（已处理的候选行不可勾选），勾选后表格上方出现动作条（勾选覆盖当前页，
   筛选一变即清空）：种子＝收集选中｜批量停用｜批量启用｜批量删除；企业候选＝批量转种子｜批量忽略；发现候选＝
   批量接受｜批量拒绝。「全部资产组」视图下勾选可能跨组——按 `project_id` 分桶后逐组调用，页面不用先选资产组；
-  只有「手动发现一轮」要求单一资产组（筛选为「全部资产组」时禁用）。种子写操作与资产组详情「采集目标」页签
-  共用 `hooks/useSeedWrite.ts`（`useSeedDelete` / `useSeedSetEnabled` / `useSeedCollect`，入参都是 id 数组），
-  避免两个写入口分叉。
+  只有「手动发现一轮」要求单一资产组（筛选为「全部资产组」时禁用）。合并表的种子写操作收在
+  `hooks/useSeedWrite.ts`（`useSeedDelete` / `useSeedSetEnabled` / `useSeedCollect`，入参都是 id 数组——校验、
+  提示文案、缓存失效只有一份）。资产组详情「采集目标」页签（§6.12）是另一份实现：收集走页面私有的
+  `pages/projects/detail/useCollectSeeds.ts`（带「全部收集」确认，并失效 `collection-overview` 让进度条刷新），
+  删除是页内 mutation（单条）；两处调用的接口相同（`DELETE /api/seeds/:id`、`POST /projects/:id/seeds/collect`），
+  🔶 是否并为一份待终审定（两条泳道并行各写了一份，合并时原样保留）。
 - 行点击开 `RecordDetailDrawer`：种子的能力配置（JSON）、企业候选的归属企业 ＋ 证据、发现候选的置信度 / 来源 /
   决策时间；底部「进入资产组」。
 - 三态显式：加载（表格 loading）、错误给重试（`ErrorPanel`，替代表格）、空态给下一步（`EmptyState`：有筛选时

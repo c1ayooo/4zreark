@@ -130,6 +130,7 @@
 | 通知与订阅 | `/watch`（通知中心 / 关注清单 / 订阅规则 / 推送渠道 / 命中记录，五段页签）；全局通知（通知渠道 / 通知对象 / 发送历史）在系统设置「全局通知」页签 | `service/notify/`、`service/watch_service.go`、`service/sub_service.go`、`pages/watch/` |
 | 采集目标与巡航入口 | `/collection`（信息收集「采集」工作区，✅ 2026-12-28）：「采集目标」页签是种子 / 企业候选 / 发现候选的合并表（只读聚合 `GET /api/collection/targets`，按调用方可读的源过滤——种子 `governance:read`、企业候选 `digital:read`、发现候选 `asset:read`，user/viewer 仍能看到原详情页可见的发现候选）；企业 / 数字资产 / 本地文档 / 备案查询四个页签承接原 `/enterprise`。写动作走各源既有接口（种子收集 / 删除 / 启停 `PUT /api/seeds/:id`、候选转种子 / 忽略 / 接受 / 拒绝），本页不发起对目标的新探测。巡航入口在「调度」工作区 `/planning`（导航名与页面标题 2026-12-28 由「计划与调度」改称「巡航」，路径不变） | `repo/collection_targets_repo.go`、`api/collection_handler.go`、`pages/collection/`、`hooks/useSeedWrite.ts` |
 | 采集来的 PoC 进情报 | 哨兵发布的已验证 nuclei 产物、`pocs` 库、GitHub 雷达结果，都挂到情报实体的载体索引上 | `service/sentinel_finding.go`、`service/poc_service.go` |
+| 资产组详情页（✅ 2026-12-28 重排） | `/projects/:id` 一条主线 头部 → 采集进度条 → 页内页签（资产 / 子域名 / 端点 / 端口 / 漏洞 / 采集目标 / 变更，`?tab=`）。头部五个数字、四个采集阶段（企业征信 → 备案 → 测绘引擎 → 子域，各自独立判定状态，箭头只是展示顺序）与巡航摘要来自聚合接口 `GET /api/projects/:id/collection-overview`：**任一数据源读失败整个响应失败，不回半截数据、不显示成 0**；任一阶段进行中前端每 5 秒轮询、全部终态即停。巡航（`cruise_tasks`，与资产组一对多）入口在头部按钮与巡航弹窗，新建 / 改周期 / 启停 / 运行日志都在弹窗里；监控计划（`monitoring_plans`）与巡航是两套表，计划的增删改只在「采集目标」页签 | 页面壳 `pages/projects/ProjectDetailPage.tsx`、页签组件 `pages/projects/detail/`、巡航公共组件 `components/cruise/`；聚合 `api/collection_overview_handler.go`、`service/collection_overview_service.go`、`repo/collection_overview_repo.go`；契约 `docs/contracts/project-detail.md`；视觉 UI-DESIGN §6.12 |
 
 ## 4. 架构
 
@@ -303,14 +304,25 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   企业页签（含采集进度行）＋ 原 `pages/enterprise/components/` 的弹窗、股权树、备案查询与原
   `pages/digital-assets/`、`pages/local-documents/` 两页整体平移；原 `pages/seeds/`、`pages/enterprise/` 页面
   文件已删）；接口封装 `api/collection.ts`；最近访问资产组 `store/collection.ts`（zustand persist）；种子写操作
-  `hooks/useSeedWrite.ts`（`useSeedDelete` / `useSeedSetEnabled` / `useSeedCollect`，入参 id 数组，与资产组详情
-  「采集目标」页签共用一份实现——`SeedsPage.tsx` 记过的教训：同一件事两个写入口，校验、提示和权限判断必然
-  分叉）。后端只读聚合 `repo/collection_targets_repo.go`（`CollectionRepo.ListTargets`，行带种子的 `capability`
+  `hooks/useSeedWrite.ts`（`useSeedDelete` / `useSeedSetEnabled` / `useSeedCollect`，入参 id 数组——`SeedsPage.tsx`
+  记过的教训：同一件事两个写入口，校验、提示和权限判断必然分叉，所以合并表的写操作只此一份）。资产组详情
+  「采集目标」页签是另一份实现（收集 `pages/projects/detail/useCollectSeeds.ts`、删除为页内单条 mutation，
+  接口相同）——两条泳道并行各写一份，合并时原样保留，🔶 是否并为一份待终审定。后端只读聚合
+  `repo/collection_targets_repo.go`（`CollectionRepo.ListTargets`，行带种子的 `capability`
   与企业候选的 `evidence`）＋ `api/collection_handler.go`、种子启停 `SeedRepo.SetSeedEnabled` ＋
   `api/governance_handler.go`（`UpdateSeed`）。
 - GitHub 凭据：统一解析器 `service/github_token.go`（按用途 `repo_access` / `search` / `git_auth` 三档写死顺序；
   `RepoTokenDisplay` 供 `/api/github/repo-token` 展示）；仓库访问令牌与检索池管理接口 `api/github_token_handler.go`
   （`/api/github/*`）；检索池存储 `internal/githubtokens`；存量凭据迁移 `service/github_token_migrate.go`。
+- 资产组详情页（✅ 2026-12-28 重排）：页面壳 `pages/projects/ProjectDetailPage.tsx` 只管 URL（`?tab=` / `?sub=`）、
+  查询与弹窗，页签组件与页面私有件在 `pages/projects/detail/`（`DetailHeader` / `CollectionProgressBar` /
+  `AssetsTab` / `DomainsTab` / `EndpointsTab` / `PortsTab` / `VulnsTab` / `TargetsTab` / `EventsTab` / `CruiseDialog` /
+  `AssessmentDialog` / `useCollectSeeds.ts`）；巡航编辑器与运行日志是公共组件 `components/cruise/CruiseEditDialog.tsx`
+  与 `CruiseLogsDialog.tsx`（`/planning` 与资产组详情共用一份，新建走 `mode="create"`）。聚合接口
+  `GET /api/projects/:id/collection-overview`、端口聚合 `GET /api/projects/:id/ports`：处理器
+  `api/collection_overview_handler.go`、编排 `service/collection_overview_service.go`（仓储经
+  `CollectionOverviewStore` 接口注入，单测用假实现不连库）、SQL 只在 `repo/collection_overview_repo.go`；
+  路由契约 `docs/contracts/project-detail.md`。
 
 ## 6. 约定（✅ 沿用基座）
 

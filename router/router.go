@@ -183,6 +183,11 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.DELETE("/projects/:id/icon", middleware.RequirePermission("project:write"), projectOpsHandler.DeleteIcon)
 		protected.GET("/projects/:id/collection-state", middleware.RequirePermission("project:read"), projectOpsHandler.CollectionState)
 		protected.GET("/projects/:id/collect-overview", middleware.RequirePermission("project:read"), api.NewCollectOverviewHandler().GetCollectOverview)
+		// 资产组详情页聚合（契约 docs/contracts/project-detail.md）：头部数字 / 采集进度条 / 巡航摘要一次取齐，
+		// 「端口」页签按 (port, scheme) 聚合；两条都只回计数与状态，不带种子值与扫描目标。
+		collectionOverviewHandler := api.NewCollectionOverviewHandler()
+		protected.GET("/projects/:id/collection-overview", middleware.RequirePermission("project:read"), collectionOverviewHandler.GetCollectionOverview)
+		protected.GET("/projects/:id/ports", middleware.RequirePermission("project:read"), collectionOverviewHandler.ListPorts)
 		// 集团层（ARL-Next 基线 contract §2/§8）：集团只归集不授权，不设新权限码，
 		// 档位与 /projects 对齐（读 project:read、写 project:write、删 project:delete）。
 		projectGroupHandler := api.NewProjectGroupHandler()

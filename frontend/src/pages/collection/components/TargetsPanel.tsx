@@ -229,7 +229,7 @@ export default function TargetsPanel() {
     }
   }
 
-  // —— 种子的写操作与资产组详情「采集目标」页签共用一份实现（hooks/useSeedWrite.ts） ——
+  // —— 种子的写操作收在 hooks/useSeedWrite.ts（详情页「采集目标」页签另有页面私有实现） ——
   const seedDelete = useSeedDelete()
   const seedSetEnabled = useSeedSetEnabled()
   const seedCollect = useSeedCollect()

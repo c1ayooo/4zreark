@@ -1,5 +1,4 @@
-import { Link } from 'react-router-dom'
-import { Button, Progress, Switch, Tag } from 'antd'
+import { Button, Switch, Tag } from 'antd'
 import type { TableProps } from 'antd'
 import { Loader2, Play, RotateCcw, Trash2, Zap } from 'lucide-react'
 import {
@@ -11,13 +10,13 @@ import {
   type SeedKind,
 } from '@/api/projects'
 import type { SeedCollectionJob, SeedCollectionJobStatus } from '@/api/seedCollection'
-import type { Task } from '@/api/tasks'
 import { statusTagClass } from '@/components/ui/StatusTag'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { formatDate } from '@/lib/utils'
 
+// 资产组详情「采集目标」页签的列定义（种子 / 收集队列 / 监控计划 / 执行批次）。
 const badgeCls = statusTagClass
-export const fmtDate = (v?: string | null) => (v ? formatDate(v) : '—')
+const fmtDate = (v?: string | null) => (v ? formatDate(v) : '—')
 
 type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning' | 'info'
 
@@ -27,34 +26,6 @@ const runStatusMeta: Record<Run['status'], { label: string; variant: BadgeVarian
   partial: { label: '部分完成', variant: 'warning' },
   done: { label: '已完成', variant: 'success' },
   failed: { label: '失败', variant: 'destructive' },
-}
-
-const taskStatusMeta: Record<string, { label: string; variant: BadgeVariant }> = {
-  pending: { label: '待开始', variant: 'secondary' },
-  running: { label: '运行中', variant: 'info' },
-  paused: { label: '已暂停', variant: 'warning' },
-  completed: { label: '已完成', variant: 'success' },
-  failed: { label: '失败', variant: 'destructive' },
-  cancelled: { label: '已取消', variant: 'outline' },
-}
-
-const taskTypeLabel: Record<string, string> = {
-  asset_discovery: '资产发现',
-  port_scan: '端口扫描',
-  fingerprint: '指纹识别',
-  vuln_scan: '漏洞扫描',
-  subdomain: '子域名枚举',
-  takeover: '子域名接管',
-  dir_scan: '目录扫描',
-  crawler: 'Web 爬虫',
-  bruteforce: '弱口令',
-  monitor: '页面监控',
-  full: '全量扫描',
-  custom: '组合扫描',
-  service_identify: '服务识别',
-  service_detect: '服务识别',
-  exposure_scan: '暴露面探测',
-  clue_hunt: '存量线索',
 }
 
 const collectJobStatusMeta: Record<
@@ -69,78 +40,6 @@ const collectJobStatusMeta: Record<
 
 // 确认框句柄由页面传入，列工厂内部不再挂 hook
 type ConfirmFn = ReturnType<typeof useConfirm>
-
-export const taskColumns: TableProps<Task>['columns'] = [
-  {
-    title: '任务',
-    dataIndex: 'name',
-    key: 'name',
-    render: (_, task) => <div className="max-w-[220px] truncate font-medium">{task.name}</div>,
-  },
-  {
-    title: '类型',
-    dataIndex: 'type',
-    key: 'type',
-    render: (_, task) => (
-      <span className="text-muted-foreground whitespace-nowrap text-xs">
-        {taskTypeLabel[task.type] || task.type}
-      </span>
-    ),
-  },
-  {
-    title: '状态',
-    dataIndex: 'status',
-    key: 'status',
-    render: (_, task) => {
-      const meta = taskStatusMeta[task.status] ?? {
-        label: task.status,
-        variant: 'outline' as const,
-      }
-      return <Tag className={badgeCls(meta.variant)}>{meta.label}</Tag>
-    },
-  },
-  {
-    title: '进度',
-    dataIndex: 'progress',
-    key: 'progress',
-    render: (_, task) => (
-      <div className="flex min-w-[110px] items-center gap-2">
-        <Progress percent={task.progress} showInfo={false} strokeWidth={6} className="w-16" />
-        <span className="text-muted-foreground w-9 tabular-nums text-xs">{task.progress}%</span>
-      </div>
-    ),
-  },
-  {
-    title: '目标',
-    dataIndex: 'targets',
-    key: 'targets',
-    render: (_, task) => <span className="text-muted-foreground text-xs">{task.targets.length} 个</span>,
-  },
-  {
-    title: '创建时间',
-    dataIndex: 'createdAt',
-    key: 'createdAt',
-    render: (_, task) => (
-      <span className="text-muted-foreground whitespace-nowrap text-xs">
-        {fmtDate(task.createdAt)}
-      </span>
-    ),
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    align: 'right',
-    render: (_, task) => (
-      <div className="flex justify-end">
-        <Link to={`/tasks/${task.id}`}>
-          <Button type="text" size="small">
-            查看
-          </Button>
-        </Link>
-      </div>
-    ),
-  },
-]
 
 export const buildSeedColumns = ({ domainCountMap, planBySeedId, confirm, deleteSeedMutation, onRestart }: {
   domainCountMap: Map<number, number>

@@ -5,12 +5,14 @@ import { seedsApi } from '@/api/seeds'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
 
-// 种子写操作（UI-DESIGN §6.24）：采集目标页的合并表与资产组详情「采集目标」页签共用一份实现。
+// 种子写操作（UI-DESIGN §6.24）：采集目标页合并表用这一份实现（资产组详情「采集目标」页签的收集另有
+// 页面私有的 pages/projects/detail/useCollectSeeds.ts，两条泳道各写一份、合并时原样保留）。
 // 原 SeedsPage.tsx 记过的教训：同一件事两个写入口，校验、提示和权限判断必然逐渐分叉——
 // 所以 删除 / 启停 / 收集 三个 mutation 连同提示文案、缓存失效都收在这里，页面只负责调用与
 // 弹确认框（确认框文案各处一致，危险动作由调用方先过 useConfirm）。
 //
-// 批量入参是 id 数组而不是单个 id：合并表有勾选批量，详情页也有「收集选中」，两边口径一致。
+// 批量入参是 id 数组而不是单个 id：合并表有勾选批量（详情页「采集目标」页签的「收集选中」也按 id 数组
+// 调同一接口，只是各自实现）。
 // 收集要带 project_id——POST /projects/:id/seeds/collect 按资产组入队，「全部资产组」视图下
 // 勾选的种子可能跨组，这里按组拆成多次调用，页面不用关心。
 
