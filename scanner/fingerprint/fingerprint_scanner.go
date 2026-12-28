@@ -472,6 +472,10 @@ func (s *FingerprintScanner) loadFingerprintRules() {
 }
 
 // detectFingerprintsWithDSL performs fingerprint detection using DSL engine
+//
+// matched 的键是规则名的小写形式：DSL 规则名（fingers 快照与种子）和 header 硬编码表的
+// 显示名只差大小写时是同一个产品（nginx / Nginx、openresty / OpenResty），只能出一个名字。
+// 此前按原文去重，一个页面会同时报两个，sites.tech 里就是两项。
 func (s *FingerprintScanner) detectFingerprintsWithDSL(result *FingerprintResult, body, iconHash, iconMD5 string) {
 	matched := make(map[string]bool)
 
@@ -497,8 +501,9 @@ func (s *FingerprintScanner) detectFingerprintsWithDSL(result *FingerprintResult
 			if match.Source == "sensitive" {
 				continue
 			}
-			if !matched[match.Technology] {
-				matched[match.Technology] = true
+			key := strings.ToLower(match.Technology)
+			if !matched[key] {
+				matched[key] = true
 				result.Fingerprints = append(result.Fingerprints, Fingerprint{
 					Name:       match.Technology,
 					Category:   match.Category,
@@ -556,11 +561,13 @@ func (s *FingerprintScanner) detectFromHeaders(result *FingerprintResult, matche
 }
 
 // addFingerprint adds a fingerprint to result if not already matched
+// （matched 的键是小写规则名，见 detectFingerprintsWithDSL）
 func (s *FingerprintScanner) addFingerprint(result *FingerprintResult, matched map[string]bool, name, category string, confidence int, method string) {
-	if matched[name] {
+	key := strings.ToLower(name)
+	if matched[key] {
 		return
 	}
-	matched[name] = true
+	matched[key] = true
 	result.Fingerprints = append(result.Fingerprints, Fingerprint{
 		Name:       name,
 		Category:   category,

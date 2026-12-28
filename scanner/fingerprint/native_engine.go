@@ -287,6 +287,54 @@ func (e *DSLEngine) LoadBuiltinRules() int {
 	return loaded
 }
 
+// ExpressionRule 一条待编译的库内表达式规则（fingerprint_rules 的一行）。
+type ExpressionRule struct {
+	ID         string
+	Name       string
+	Category   string
+	Expression string
+}
+
+// LoadExpressionRules 往引擎装入一组库内表达式规则（按 name 覆盖同名条目），返回编译成功的条数。
+//
+// 给探测侧复用（service/fingerprint_service.go 的 expression 通道）：规则来自
+// fingerprint_rules.expression（含启动后热更新进来的 fingers / 模板仓 / learned 规则），
+// 而不是编译期嵌进二进制的快照。表达式编译失败的条跳过（不参与匹配，也不进 universe）。
+// 求值仍走 AnalyzeResponse——gram 预筛在这里：本机实测内置 4539 条规则对 256KB 正文，
+// 逐条线性求值单次 21.5s，预筛后 0.6–1.1s（16KB 正文 36ms）；探测复核每 30 秒一批站点，
+// 线性求值会把整条探活循环拖死，只能走预筛。
+func (e *DSLEngine) LoadExpressionRules(rules []ExpressionRule) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	loaded, skipped := 0, 0
+	for _, r := range rules {
+		name := strings.TrimSpace(r.Name)
+		if name == "" || strings.TrimSpace(r.Expression) == "" {
+			continue
+		}
+		expr, err := reconfp.ParseExpression(r.Expression)
+		if err != nil {
+			skipped++
+			continue
+		}
+		e.compiled[name] = &compiledRule{
+			name:      name,
+			category:  r.Category,
+			condition: "or",
+			dsl:       []string{r.Expression},
+			exprs:     []reconfp.Expr{expr},
+			builtin:   true,
+		}
+		loaded++
+	}
+	if skipped > 0 {
+		log.Printf("[fingerprint] 库内规则跳过 %d 条（表达式无法编译）", skipped)
+	}
+	e.rebuildGramIndex()
+	return loaded
+}
+
 // LoadRulesFromFile 从单个 YAML 文件加载旧格式规则。
 func (e *DSLEngine) LoadRulesFromFile(filePath string) error {
 	data, err := config.ReadDictFile(filePath)
@@ -354,6 +402,14 @@ func (e *DSLEngine) RulesCount() int {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return len(e.compiled)
+}
+
+// HasRule 判断某条规则是否真的装进了引擎（按 name；LoadExpressionRules 里编译失败的条不算）。
+func (e *DSLEngine) HasRule(name string) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	_, ok := e.compiled[name]
+	return ok
 }
 
 // AnalyzeResponse 分析 HTTP 响应并返回匹配的指纹。

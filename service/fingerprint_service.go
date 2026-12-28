@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/repo"
+	"github.com/c1ayooo/4zreark/scanner/fingerprint"
 )
 
 // ResponseSnapshot 是指纹匹配需要的响应快照（探测时顺手采集，不额外发请求）。
@@ -29,18 +30,38 @@ type ResponseSnapshot struct {
 
 // FingerprintService 负责「规则 → 站点」的匹配与落库。
 //
-// 规则来源是数据库的 fingerprint_rules，两种形态一起跑：
+// 规则来源是数据库的 fingerprint_rules，三种形态一起跑：
 //   - dsl_version=1：扁平数组，读的时候折算成等价的 AND 树
 //   - dsl_version=2：condition_tree，支持 and / or / not 嵌套
+//   - expression（reconkit DSL）：库内的绝大多数规则（fingers 快照 / 种子 / 模板仓 / learned），
+//     2026-12-28 起经 DSLEngine 求值（见 Match 的 expression 通道）
 //
 // 规则缓存 60 秒，写入规则时主动失效。
 // 规则缓存是**进程级共享**的：治理接口与探测执行器是两个 FingerprintService 实例，
 // 如果缓存挂在实例上，写规则时 Invalidate 的是自己那份，探测那边要等 TTL 过期才看得到。
-type FingerprintService struct{}
+type FingerprintService struct {
+	// ruleLoader 规则加载接缝：nil = 进程级缓存 + 数据库（生产路径）；测试注入内存规则集，
+	// 不连库。注入后不走缓存，每轮 Match 都重新调用（测试要自己控制加载次数）。
+	ruleLoader func(ctx context.Context) (*fpRuleSet, error)
+}
+
+// fpRuleSet 一轮匹配用的全部规则，两条通道：
+//   - tree：条件树 / 旧版扁平规则（FingerprintRepo.ListRules）；
+//   - expression：DSLEngine 里已编译的库内表达式规则，exprIDs 把引擎命中回报的规则名映射回
+//     rule_id（SaveHits 按 ID 写行），exprUniverse 是这条通道参与判定的规则 ID 全集。
+//
+// 两条通道整体缓存、一起失效：只换一半会让 universe 与实际评估的规则集错位，
+// PruneHits 的清理边界就不可信了。
+type fpRuleSet struct {
+	tree         []*repo.FpRule
+	engine       *fingerprint.DSLEngine
+	exprIDs      map[string]string
+	exprUniverse []string
+}
 
 var (
 	fpCacheMu       sync.RWMutex
-	fpCacheRules    []*repo.FpRule
+	fpCacheRules    *fpRuleSet
 	fpCacheLoadedAt time.Time
 	fpCacheTTL      = 60 * time.Second
 )
@@ -62,8 +83,68 @@ func (s *FingerprintService) fpRepo() (repo.FingerprintRepo, error) {
 	return repo.Default().Fingerprints(), nil
 }
 
-// LoadRules 返回启用的规则，带 60 秒缓存。
-func (s *FingerprintService) LoadRules(ctx context.Context) ([]*repo.FpRule, error) {
+// loadRulesFromDB 从数据库读两条通道的规则并编译 expression 规则。
+func (s *FingerprintService) loadRulesFromDB(ctx context.Context) (*fpRuleSet, error) {
+	fp, err := s.fpRepo()
+	if err != nil {
+		return nil, err
+	}
+	tree, err := fp.ListRules(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	exprRules, err := fp.ListExpressionRules(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return buildRuleSet(tree, exprRules), nil
+}
+
+// buildRuleSet 把两条通道的规则装成一个匹配集（纯函数，测试与生产共用）。
+//
+// expression 规则装进一个全新的 DSLEngine（gram 预筛见 scanner/fingerprint.LoadExpressionRules）。
+// 同名规则只认第一条：引擎按 name 存规则，后到的会覆盖先到的，而命中只回报规则名，
+// ID 映射必须跟着引擎里的那条走。表达式编译失败的规则引擎不会装入——它不参与匹配，
+// 也不进 universe（没评估过的规则没有资格被判定为「已消失」）。
+func buildRuleSet(tree, exprRules []*repo.FpRule) *fpRuleSet {
+	rs := &fpRuleSet{tree: tree}
+	seen := map[string]bool{}
+	var kept []*repo.FpRule
+	loaded := make([]fingerprint.ExpressionRule, 0, len(exprRules))
+	for _, r := range exprRules {
+		if r == nil || strings.TrimSpace(r.Name) == "" || seen[r.Name] {
+			continue
+		}
+		seen[r.Name] = true
+		kept = append(kept, r)
+		loaded = append(loaded, fingerprint.ExpressionRule{
+			ID: r.ID, Name: r.Name, Category: r.Category, Expression: r.Expression,
+		})
+	}
+	if len(loaded) == 0 {
+		return rs
+	}
+	engine := fingerprint.NewDSLEngine()
+	engine.LoadExpressionRules(loaded)
+	if engine.RulesCount() == 0 {
+		return rs
+	}
+	rs.engine = engine
+	rs.exprIDs = make(map[string]string, len(kept))
+	for _, r := range kept {
+		if !engine.HasRule(r.Name) {
+			continue
+		}
+		rs.exprIDs[r.Name] = r.ID
+		rs.exprUniverse = append(rs.exprUniverse, r.ID)
+	}
+	return rs
+}
+
+// cachedRuleSet 进程级缓存包装：TTL 内重复取不触发 load；Invalidate 清空后下一次重新加载。
+// 缓存挂在包级变量而不是实例上：治理接口与探测执行器是两个 FingerprintService 实例，
+// 写规则时 Invalidate 的是自己那份，探测那边要等 TTL 过期才看得到。
+func cachedRuleSet(ctx context.Context, load func(context.Context) (*fpRuleSet, error)) (*fpRuleSet, error) {
 	fpCacheMu.RLock()
 	if fpCacheRules != nil && time.Since(fpCacheLoadedAt) < fpCacheTTL {
 		out := fpCacheRules
@@ -72,31 +153,72 @@ func (s *FingerprintService) LoadRules(ctx context.Context) ([]*repo.FpRule, err
 	}
 	fpCacheMu.RUnlock()
 
-	fp, err := s.fpRepo()
-	if err != nil {
-		return nil, err
-	}
-	rules, err := fp.ListRules(ctx, true)
+	rs, err := load(ctx)
 	if err != nil {
 		return nil, err
 	}
 	fpCacheMu.Lock()
-	fpCacheRules, fpCacheLoadedAt = rules, time.Now()
+	fpCacheRules, fpCacheLoadedAt = rs, time.Now()
 	fpCacheMu.Unlock()
-	return rules, nil
+	return rs, nil
+}
+
+// ruleSet 取本轮匹配用的规则集：注入了接缝走接缝（测试自己决定要不要套缓存），
+// 否则走进程级缓存 + 数据库。
+func (s *FingerprintService) ruleSet(ctx context.Context) (*fpRuleSet, error) {
+	if s.ruleLoader != nil {
+		return s.ruleLoader(ctx)
+	}
+	return cachedRuleSet(ctx, s.loadRulesFromDB)
+}
+
+// LoadRules 返回启用的条件树规则，带 60 秒缓存。
+func (s *FingerprintService) LoadRules(ctx context.Context) ([]*repo.FpRule, error) {
+	rs, err := s.ruleSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return rs.tree, nil
 }
 
 // Match 对快照跑一遍规则，返回命中的规则 ID 与技术栈名。
 // Match 用规则库里的 DSL 规则判定一次响应快照。
 // 返回值：命中的规则 ID、命中的规则名（去重）、本轮参与判定的规则 ID 全集。
 // universe 是 PruneHits 的作用域：只有本轮真正评估过的规则才允许被判定为「已消失」。
+//
+// 两条通道各评一遍、按 ID 合并：
+//   - 条件树 / 旧版扁平规则：evalCondition；
+//   - expression 规则：DSLEngine.AnalyzeResponse（与扫描器同一引擎、同一 gram 预筛）。
+//     gram 预筛只是收窄候选、不改变结果，所以 universe 是全部装入引擎的规则。
+//     探测快照里没有的观测（证书、路径）在这条通道上是空的，依赖它们的规则不会命中——
+//     扫描侧已把结论按规则名写进命中表，这里不命中也不会清掉（PruneHits 的 source 边界）。
 func (s *FingerprintService) Match(ctx context.Context, snap ResponseSnapshot) (ids []string, tech []string, universe []string, err error) {
-	rules, err := s.LoadRules(ctx)
+	rs, err := s.ruleSet(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	seen := map[string]bool{}
-	for _, rule := range rules {
+	seenID := map[string]bool{}
+	seenName := map[string]bool{}
+	seenUniverse := map[string]bool{}
+	inUniverse := func(id string) {
+		if id == "" || seenUniverse[id] {
+			return
+		}
+		seenUniverse[id] = true
+		universe = append(universe, id)
+	}
+	addHit := func(id, name string) {
+		if id == "" || seenID[id] {
+			return
+		}
+		seenID[id] = true
+		ids = append(ids, id)
+		if name != "" && !seenName[name] {
+			seenName[name] = true
+			tech = append(tech, name)
+		}
+	}
+	for _, rule := range rs.tree {
 		tree := rule.Condition
 		if tree == nil || rule.DSLVersion < 2 {
 			tree = legacyTree(rule.Legacy)
@@ -104,16 +226,38 @@ func (s *FingerprintService) Match(ctx context.Context, snap ResponseSnapshot) (
 		if tree == nil {
 			continue
 		}
-		universe = append(universe, rule.ID)
+		inUniverse(rule.ID)
 		if evalCondition(tree, snap) {
-			ids = append(ids, rule.ID)
-			if rule.Name != "" && !seen[rule.Name] {
-				seen[rule.Name] = true
-				tech = append(tech, rule.Name)
-			}
+			addHit(rule.ID, rule.Name)
+		}
+	}
+	if rs.engine != nil && len(rs.exprUniverse) > 0 {
+		for _, id := range rs.exprUniverse {
+			inUniverse(id)
+		}
+		for _, m := range rs.engine.AnalyzeResponse(responseFromSnapshot(snap)) {
+			addHit(rs.exprIDs[m.Technology], m.Technology)
 		}
 	}
 	return ids, tech, universe, nil
+}
+
+// responseFromSnapshot 把探测快照映射成 DSLEngine 的输入。字段口径与扫描器的
+// observationFromHTTP 一致（头小写化、HeaderText 拼接、cookie 聚合、正文按字符集解码都在
+// 引擎里做）；icon_hash 取 mmh3 的有符号十进制（fofa 口径，与扫描器 getFaviconHash 同形）。
+// 证书归属与路径探测快照里没有，留空。
+func responseFromSnapshot(snap ResponseSnapshot) *fingerprint.HTTPResponse {
+	iconHash := ""
+	if snap.IconMMH3 != 0 {
+		iconHash = strconv.FormatInt(snap.IconMMH3, 10)
+	}
+	return &fingerprint.HTTPResponse{
+		StatusCode: snap.StatusCode,
+		Headers:    snap.Headers,
+		Body:       snap.Body,
+		Title:      snap.Title,
+		IconHash:   iconHash,
+	}
 }
 
 // ApplyToSite 匹配并把结果写回：命中表、站点技术栈、标题。

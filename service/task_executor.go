@@ -1315,6 +1315,9 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 	progressCallback := func(report *pipeline.ProgressReport) {
 		run.e.updateProgressWithDetails(task, report)
 	}
+	// 模块运行明细进任务日志缓冲（随下方 10 秒 ticker 与收尾 flushLogs 批量落库）。
+	// 要在构造流水线之前接：见 attachModuleLogSink。
+	run.attachModuleLogSink(config)
 	run.scanPipe = pipeline.NewStreamingPipelineWithProgress(ctx, task, config, len(task.Targets), progressCallback)
 	// 纯端口扫描流（无子域阶段）没有上游来设分母：目标数就是端口扫描的分母。
 	if config.PortScan && !config.SubdomainScan && len(task.Targets) > 0 {
@@ -1680,14 +1683,21 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 
 // ingestAssetRecords 说明扫描执行器往资产域（assetRecords → assets.Ingest）里带什么、不带什么。
 //
-// 带的只有资产本身：子域（DNS 证据）、HTTP 站点（状态 / 标题 / 证书 / Cookie / 框架）。
-// 下面三类刻意不带，各自有专门的去处：
+// 带的是资产本身与指纹：子域（DNS 证据）、HTTP 站点（状态 / 标题 / 证书 / Cookie / 框架），
+// 以及流水线指纹模块识别出的技术栈与规则名（RawRecord.Tech / Fingerprints，2026-12-28 起）。
+// 下面两类刻意不带，各自有专门的去处：
 //   - 开放端口与非 HTTP 服务：只落任务结果。资产域的入口来自 HTTP 资产与服务识别
 //     （UpsertEndpointService）；需要把历史端口的存量补进资产域走「结果回灌」
 //     （POST /api/governance/replay-results）。
 //   - 爬虫 / 目录扫描的 URL：进 site_routes（SaveRoutes），不逐条写 raw_records。
-//   - 指纹与图标：由探活复核（VerifyService.ApplyToSite / IconService.Save）写
-//     fingerprint_hits、sites.tech 与 asset_icons。
+//   - 图标：由探活复核（IconService.Save）写 asset_icons。
+//
+// 指纹为什么必须从这条记录带：此前这里把 Tech 显式剥空（rec.Tech = nil），注释声称由
+// 探活复核（VerifyService.ApplyToSite）补写 fingerprint_hits / sites.tech。但探活侧的
+// 规则加载器只取条件树规则，库内规则全部是 expression-only，Match 恒 0 命中——两条写入链
+// 各断一环，叠加成 fingerprint_hits 恒 0 行、sites.tech 恒空、tech_status 恒 pending。
+// 两条路径现在幂等并存：ImportRecords 按 (site_id, rule_id) upsert，探活侧的 PruneHits
+// 只清本轮评估过且由探测侧自己写的行（FingerprintRepo.PruneHits 的 source 边界），不会抹掉扫描侧结论。
 //
 // 这里曾有四个从未赋值的布尔开关（ingestPorts / ingestURLs / ingestFingerprints / ingestIcons），
 // 读起来像可以打开，实际从基座起就是关的。不能直接打开：ImportRecords 按「站点记录」
@@ -1731,6 +1741,21 @@ type streamRun struct {
 	logMu      sync.Mutex
 	logRows    []repo.TaskLogInsert
 	prevStatus map[string]string
+}
+
+// attachModuleLogSink 把流水线模块的运行明细接进任务日志。
+//
+// 必须在 NewStreamingPipelineWithProgress 之前调用：流水线在 Start() 里构建完模块链才接线
+// （StreamingPipeline.wireModuleLogSink 读的是 config.ModuleLogSink），构造后再赋值一条都接不到。
+// 此前全仓没有任何赋值——模块 Logf（端口扫描每主机一条完成明细、指纹每 25 站一条累计、
+// 各模块的 warn）全部静默丢弃，任务日志页只剩执行器自己写的阶段进出两行。
+func (s *streamRun) attachModuleLogSink(config *pipeline.PipelineConfig) {
+	if config == nil {
+		return
+	}
+	config.ModuleLogSink = func(module, level, message string) {
+		s.pushLog(moduleCategory(module), level, message)
+	}
 }
 
 func (s *streamRun) pushLog(category, level, message string) {
@@ -1874,9 +1899,8 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				// 改了会让同一 URL 被多引擎发现时裂成多行证据。
 				rec.Evidence["discovered_by"] = r.Source
 			}
-			// 技术栈不从这条记录进资产域：规则命中由探活复核（VerifyService.ApplyToSite）
-			// 写 fingerprint_hits 与 sites.tech，这里再带一份就是重复写。见 ingestAssetRecords。
-			rec.Tech = nil
+			// 技术栈随记录进资产域（见 ingestAssetRecords）：ImportRecords 按规则名写
+			// fingerprint_hits、合并 sites.tech 并置 tech_status='done'。
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		// 更新进度追踪器
@@ -1932,10 +1956,11 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			rec.CookieNames = r.CookieNames
 			rec.JSFrameworks = r.JSFrameworks
 			rec.APIHosts = r.APIHosts
-			// 指纹与图标不随 HTTP 资产进资产域：探活复核（VerifyService）按规则命中写
-			// fingerprint_hits / sites.tech，按图标哈希写 asset_icons，这里再带一份就是重复写。
-			// 见 ingestAssetRecords。
-			rec.Tech = nil
+			// 指纹随记录进资产域（见 ingestAssetRecords）：Fingerprints 是命中的规则名，
+			// ImportRecords 据此按 name 映射 rule_id 写 fingerprint_hits；Tech 是技术栈画像，
+			// 合并进 sites.tech 并置 tech_status='done'。图标仍由探活复核
+			//（IconService.Save）按 sha256 去重写 asset_icons。
+			rec.Fingerprints = r.Fingerprints
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		scanResult = &models.ScanResult{
