@@ -167,8 +167,11 @@ func (a *AssetRepo) ListDNSHistory(ctx context.Context, projectID int64, host st
 	if err := a.ensureDNSHistorySchema(ctx); err != nil {
 		return nil, fmt.Errorf("dns_history: 建表失败: %w", err)
 	}
+	// 主域查询返回其全部子域的历史解析（站点/域名视图按域看）：
+	// host = 查询值，或以「.查询值」结尾。不用 LIKE——查询值来自外部数据，
+	// %/_ 在 LIKE 里有通配符语义；right() 等值比较没有这层歧义。
 	rows, err := a.r.pool.Query(ctx, `SELECT id, project_id, host, ip, first_seen, last_seen, source, updated_at
-		FROM dns_history WHERE project_id = $1 AND host = $2
+		FROM dns_history WHERE project_id = $1 AND (host = $2 OR right(host, char_length($2) + 1) = '.' || $2)
 		ORDER BY last_seen DESC NULLS LAST, id DESC LIMIT $3`, projectID, host, limit)
 	if err != nil {
 		return nil, fmt.Errorf("dns_history: 查询失败: %w", err)

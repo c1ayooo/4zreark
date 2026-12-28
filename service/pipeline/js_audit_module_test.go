@@ -200,7 +200,10 @@ func TestJSAuditFetchesAndDetects(t *testing.T) {
 	defer ts.Close()
 
 	sink := newCollectSink()
-	go func() { _ = sink.ModuleRun() }()
+	// 不再手工 go sink.ModuleRun()：ModuleRun 内部会拉起 nextModule（即本 sink），
+	// 手工再拉一份就有两个消费者 range 同一通道，模块只等自己那份（nextWg.Wait），
+	// 另一份可能卡在「收到值→append」之间，主测试 goroutine 先抢到 sink.mu 读
+	// results 就丢事件——CI 4 核负载下实测复现（results=1 假红），本地高速机几乎不触发。
 	m := NewJSAuditModule(t.Context(), sink, 1)
 	m.analyzer = newJSSecretAnalyzerWithKey(jsAuditTestKey)
 	m.SetEmitEndpointCandidates(true)
@@ -262,7 +265,7 @@ func TestJSAuditSkipsSecretlessFiles(t *testing.T) {
 	defer ts.Close()
 
 	sink := newCollectSink()
-	go func() { _ = sink.ModuleRun() }()
+	// 同 TestJSAuditFetchesAndDetects：sink 由 ModuleRun 内部拉起，不手工再拉一份。
 	m := NewJSAuditModule(t.Context(), sink, 1)
 	m.analyzer = newJSSecretAnalyzerWithKey(jsAuditTestKey)
 

@@ -248,9 +248,13 @@ func TestExpandCompanyLiveWithoutKeys(t *testing.T) {
 	}
 
 	svc := NewCycleService()
+	// engines 显式指定非官方引擎：不指定时实现会回落「官方备案查询」开箱路径，
+	// 真连 miit.gov.cn（30s 超时，CI 与本地网络差异导致断言时过时不过——
+	// 2026-12-28 实测）。测试要验证的是「无 Key → 不检索 → 空结果且警告说明原因」，
+	// 指定 fofa + 无 Key 走纯本地跳过路径，零联网。
 	res, err := svc.ExpandSeed(context.Background(), &repo.Seed{
 		ProjectID: 1, Kind: "company", Value: "示例公司",
-		Capability: map[string]any{"live": true}, Enabled: true,
+		Capability: map[string]any{"live": true, "engines": []string{"fofa"}}, Enabled: true,
 	}, true, 100, 100)
 	if err != nil {
 		t.Fatal(err)
