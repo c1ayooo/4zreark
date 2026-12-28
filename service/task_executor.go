@@ -1284,6 +1284,9 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 	progressCallback := func(report *pipeline.ProgressReport) {
 		run.e.updateProgressWithDetails(task, report)
 	}
+	// 模块运行明细进任务日志缓冲（随下方 10 秒 ticker 与收尾 flushLogs 批量落库）。
+	// 要在构造流水线之前接：见 attachModuleLogSink。
+	run.attachModuleLogSink(config)
 	run.scanPipe = pipeline.NewStreamingPipelineWithProgress(ctx, task, config, len(task.Targets), progressCallback)
 	// 纯端口扫描流（无子域阶段）没有上游来设分母：目标数就是端口扫描的分母。
 	if config.PortScan && !config.SubdomainScan && len(task.Targets) > 0 {
@@ -1707,6 +1710,21 @@ type streamRun struct {
 	logMu      sync.Mutex
 	logRows    []repo.TaskLogInsert
 	prevStatus map[string]string
+}
+
+// attachModuleLogSink 把流水线模块的运行明细接进任务日志。
+//
+// 必须在 NewStreamingPipelineWithProgress 之前调用：流水线在 Start() 里构建完模块链才接线
+// （StreamingPipeline.wireModuleLogSink 读的是 config.ModuleLogSink），构造后再赋值一条都接不到。
+// 此前全仓没有任何赋值——模块 Logf（端口扫描每主机一条完成明细、指纹每 25 站一条累计、
+// 各模块的 warn）全部静默丢弃，任务日志页只剩执行器自己写的阶段进出两行。
+func (s *streamRun) attachModuleLogSink(config *pipeline.PipelineConfig) {
+	if config == nil {
+		return
+	}
+	config.ModuleLogSink = func(module, level, message string) {
+		s.pushLog(moduleCategory(module), level, message)
+	}
 }
 
 func (s *streamRun) pushLog(category, level, message string) {

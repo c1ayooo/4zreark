@@ -266,6 +266,8 @@ func NewStreamingPipelineWithProgress(ctx context.Context, task *models.Task, co
 }
 
 // wireModuleLogSink 把运行明细出口接到已构造的模块上（executor 注入 ModuleLogSink）。
+// 链上每个会写 Logf 的模块都要在这里列出来：漏一个，那个模块的运行明细就静默丢弃
+// （HTTPProbe / JSAudit / FileLeak / Vhost / WIH 此前就漏着）。
 func (p *StreamingPipeline) wireModuleLogSink() {
 	if p.config == nil || p.config.ModuleLogSink == nil {
 		return
@@ -278,14 +280,26 @@ func (p *StreamingPipeline) wireModuleLogSink() {
 	if p.subdomainModule != nil {
 		p.subdomainModule.SetLogSink(sinkFor("SubdomainScan"))
 	}
+	if p.securityModule != nil {
+		p.securityModule.SetLogSink(sinkFor("DomainVerify"))
+	}
+	if p.portPrepModule != nil {
+		p.portPrepModule.SetLogSink(sinkFor("PortPreparation"))
+	}
 	if p.portScanModule != nil {
 		p.portScanModule.SetLogSink(sinkFor("PortScan"))
 	}
 	if p.fingerprintModule != nil {
 		p.fingerprintModule.SetLogSink(sinkFor("Fingerprint"))
 	}
+	if p.httpProbeModule != nil {
+		p.httpProbeModule.SetLogSink(sinkFor("HTTPProbe"))
+	}
 	if p.crawlerModule != nil {
 		p.crawlerModule.SetLogSink(sinkFor("Crawler"))
+	}
+	if p.jsAuditModule != nil {
+		p.jsAuditModule.SetLogSink(sinkFor("JSAudit"))
 	}
 	if p.dirScanModule != nil {
 		p.dirScanModule.SetLogSink(sinkFor("DirScan"))
@@ -293,11 +307,20 @@ func (p *StreamingPipeline) wireModuleLogSink() {
 	if p.sensitiveModule != nil {
 		p.sensitiveModule.SetLogSink(sinkFor("Sensitive"))
 	}
+	if p.fileLeakModule != nil {
+		p.fileLeakModule.SetLogSink(sinkFor("FileLeak"))
+	}
 	if p.weakCredModule != nil {
 		p.weakCredModule.SetLogSink(sinkFor("WeakCred"))
 	}
 	if p.vulnScanModule != nil {
 		p.vulnScanModule.SetLogSink(sinkFor("VulnScan"))
+	}
+	if p.vhostModule != nil {
+		p.vhostModule.SetLogSink(sinkFor("Vhost"))
+	}
+	if p.wihModule != nil {
+		p.wihModule.SetLogSink(sinkFor("WihProbe"))
 	}
 	if p.screenshotHook != nil {
 		p.screenshotHook.SetLogSink(sinkFor("ScreenshotHook"))
