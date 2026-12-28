@@ -141,7 +141,7 @@
           pocsmith（独立进程）：消费 PoC 复现与靶场验证队列，经 docker.sock 起隔离容器
 ```
 
-角色 `master / worker / all`；worker 不持有数据库账号。
+角色 `master / worker / all`；worker 不持有数据库账号。单机部署用 `all`（本地跑流水线）；`master` 在没有可用 worker 时，扫描作业持续等待派发——首轮在任务运行日志与 last_error 写入「暂无可用扫描节点」，满 10 轮后放慢重试（30s），接入节点自动执行（2026-12-28）。
 
 ### 4.3 分层与请求流（✅）
 

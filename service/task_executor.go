@@ -213,6 +213,9 @@ type TaskExecutor struct {
 	maxTasks atomic.Int64
 	// paused=true 时不再执行新作业（管理员在节点页停用）。
 	paused atomic.Bool
+	// noNodeFailures 记录各任务连续「无可用节点派单」的轮数（master 派单模式），
+	// 用于首轮可见化与放慢重试；派单成功/本地兜底即清除。
+	noNodeFailures sync.Map
 	// 正在运行的任务，用于取消
 	runningTasks map[string]*runningTask
 	runningMutex sync.RWMutex
@@ -627,6 +630,42 @@ func (e *TaskExecutor) checkRunningTasks() {
 	}
 }
 
+// noNodeSlowRetryAfter / noNodeSlowRetry 是 master 派单模式下「无可用节点」的
+// 可见化阈值：前几轮每 3 秒快速重试（抓住刚接入的节点）；连续 noNodeSlowRetryAfter
+// 轮仍在等节点，就在任务运行日志与 last_error 里留一条可见的「等待节点」记录，
+// 并放慢到 noNodeSlowRetry 重试一次——此前是无上限的静默 snooze，任务在界面上
+// 永远「等待中」且零日志（2026-12-28 美团实测）。接入节点后下一轮派单成功即恢复。
+const (
+	noNodeSlowRetryAfter = 10
+	noNodeSlowRetry      = 30 * time.Second
+)
+
+// noteNoNodeFailure 记录某任务连续派单失败的轮数（成功派单即清除）。
+func (e *TaskExecutor) noteNoNodeFailure(taskID string) int64 {
+	if v, ok := e.noNodeFailures.Load(taskID); ok {
+		n := v.(int64) + 1
+		e.noNodeFailures.Store(taskID, n)
+		return n
+	}
+	e.noNodeFailures.Store(taskID, int64(1))
+	return 1
+}
+
+// warnWaitingForNode 把「等待节点」写成用户可见的状态：任务运行日志一条 +
+// last_error 字段（任务详情可见）+ 服务端日志一条。只在首轮调用，不刷屏。
+func (e *TaskExecutor) warnWaitingForNode(taskID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	msg := "暂无可用扫描节点：任务将持续等待派发，接入节点后自动执行（master 部署需接入 worker，单机部署建议 role=all）"
+	if err := e.taskService.AddLogCategory(ctx, taskID, "system", "warn", msg, ""); err != nil {
+		log.Printf("[TaskExecutor] 任务 %s 等待节点日志写入失败: %v", taskID, err)
+	}
+	if err := e.taskService.UpdateTask(taskID, map[string]interface{}{"last_error": msg}); err != nil {
+		log.Printf("[TaskExecutor] 任务 %s 等待节点状态写入失败: %v", taskID, err)
+	}
+	log.Printf("[TaskExecutor] 任务 %s 无可用节点派发，已转入等待节点状态（每 %s 重试）", taskID, noNodeSlowRetry)
+}
+
 // RunScanJob 是 River 扫描作业的入口。
 // 作业的领取、租约、重试由 River 管理；这里只负责把任务状态推进到 running，
 // 执行流水线，并根据落库后的任务状态决定 River 作业是完成、取消还是稍后重试。
@@ -639,10 +678,19 @@ func (e *TaskExecutor) RunScanJob(ctx context.Context, taskID string, riverJobID
 		err := e.runDispatch(ctx, taskID, riverJobID)
 		if errors.Is(err, ErrNoNodeAvailable) {
 			if e.localFallback {
+				e.noNodeFailures.Delete(taskID)
 				return e.runLocalScan(ctx, taskID, riverJobID)
+			}
+			n := e.noteNoNodeFailure(taskID)
+			if n == 1 {
+				e.warnWaitingForNode(taskID)
+			}
+			if n >= noNodeSlowRetryAfter {
+				return river.JobSnooze(noNodeSlowRetry)
 			}
 			return river.JobSnooze(3 * time.Second)
 		}
+		e.noNodeFailures.Delete(taskID)
 		return err
 	}
 	return e.runLocalScan(ctx, taskID, riverJobID)

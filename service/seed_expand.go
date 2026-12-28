@@ -440,7 +440,9 @@ func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, ro
 	keys := companyEngineKeys(ctx)
 	engines := capabilityStrings(capability["engines"])
 	if len(engines) == 0 {
-		engines = []string{"quake", "fofa", "hunter"}
+		// zoomeye 2026-12-28 加入默认清单（用户配了 key 却被静默跳过）；未配置
+		// key 的引擎在下面按「未配置 API Key」跳过，清单放宽没有查询开销。
+		engines = []string{"quake", "fofa", "hunter", "zoomeye"}
 	}
 	warnings := []string{}
 	domains := map[string]bool{root: true}
