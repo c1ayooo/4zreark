@@ -92,6 +92,12 @@ type IntelMatchRepo interface {
 	// 加分项按 watch_hits 现算）。只写 urgency，不动 updated_at——否则会被词库级的
 	// updated_at 水线当成「内容变了」再扫一遍。
 	RecomputeUrgency(ctx context.Context, ids []int64) error
+	// RepairUrgency 自愈扫描：按时间片分批把 urgency 偏离统一公式的统一实体修回
+	// 公式值（AGENTS §4.6 写入纪律的兜底）。归并批尾的批量重算没有兜底——批中断
+	// （停实例、重算超时）这批实体就停在旧输入的值，而 urgency 不参与任何水线，
+	// 之后没有写入点再碰它们。返回修复行数与是否仍有积压（调用方续排）。
+	// 只写 urgency，不动 updated_at。
+	RepairUrgency(ctx context.Context, budget time.Duration) (n int64, more bool, err error)
 	// ListByIDs 批量取实体行（命中记录反查标题 / 编号用）。
 	ListByIDs(ctx context.Context, ids []int64) ([]*IntelRow, error)
 	// SiteBriefs 批量取站点 host 与所属项目名（命中记录反查用）。
@@ -413,6 +419,48 @@ func (r *intelMatchRepo) RecomputeUrgency(ctx context.Context, ids []int64) erro
 		}
 	}
 	return nil
+}
+
+// urgencyRepairBatch 是 RepairUrgency 每批修复的行数。与 urgencyRecomputeBatch
+// 同量级：一批一条语句在开发库实测约 3 秒，statement_timeout（30s）内。
+const urgencyRepairBatch = 5000
+
+func (r *intelMatchRepo) RepairUrgency(ctx context.Context, budget time.Duration) (n int64, more bool, err error) {
+	if r == nil || r.r == nil {
+		return 0, false, errUninitialized()
+	}
+	deadline := time.Now().Add(budget)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, true, err
+		}
+		if !time.Now().Before(deadline) {
+			return total, true, nil
+		}
+		// 一批一条语句：选批（偏离公式的最小 id 段）＋按公式修回，自动提交。
+		// SKIP LOCKED 不与应用抢锁；选批与修复用同一个表达式，公平起见两处都写全。
+		tag, err := r.r.pool.Exec(ctx, `WITH stale AS (
+			SELECT v.id FROM vuln_intel v
+			 WHERE coalesce(v.vp_id, '') <> ''
+			   AND v.urgency <> (`+intelUrgencyByMaturityExpr+`)
+			 ORDER BY v.id
+			 LIMIT $1
+			 FOR UPDATE SKIP LOCKED
+		) UPDATE vuln_intel v
+		       SET urgency = (`+intelUrgencyByMaturityExpr+`)
+		      FROM stale s
+		     WHERE v.id = s.id`, urgencyRepairBatch)
+		if err != nil {
+			return total, true, err
+		}
+		fixed := tag.RowsAffected()
+		total += fixed
+		// 不足一批说明选批时已见底（本批被锁跳过一部分也算——残余下一轮兜）。
+		if fixed < urgencyRepairBatch {
+			return total, false, nil
+		}
+	}
 }
 
 func (r *intelMatchRepo) ListByIDs(ctx context.Context, ids []int64) ([]*IntelRow, error) {

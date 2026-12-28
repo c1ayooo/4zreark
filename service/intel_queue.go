@@ -171,6 +171,10 @@ type intelSignalWorker struct {
 	river.WorkerDefaults[IntelSignalArgs]
 }
 
+// intelSignalRepairBudget 是每轮信号作业里留给紧迫度自愈的时间片。干净时只有
+// 一次全表比对（几十万行数秒）；有漂移按批修，没修完续排下一轮。
+const intelSignalRepairBudget = time.Minute
+
 func (w *intelSignalWorker) Work(ctx context.Context, _ *river.Job[IntelSignalArgs]) error {
 	n, more, err := SyncKernelSignals(ctx, intelSignalRunBudget)
 	if err != nil {
@@ -182,7 +186,30 @@ func (w *intelSignalWorker) Work(ctx context.Context, _ *river.Job[IntelSignalAr
 	if more {
 		return river.JobSnooze(0)
 	}
+	// 信号追平后做紧迫度自愈：归并批尾的批量重算没有兜底（批中断即漂移，且
+	// urgency 不参与任何水线，没有别的写入点会再碰这些实体），每轮在这里按公式
+	// 比对修平。EPSS 积压期间先追信号，自愈留给追平后的那一轮。
+	fixed, drift, err := RepairUrgency(ctx, intelSignalRepairBudget)
+	if err != nil {
+		log.Printf("[IntelQueue] 紧迫度自愈失败（已修 %d 行，下一轮接着追）: %v", fixed, err)
+		return err
+	}
+	if fixed > 0 || drift {
+		log.Printf("[IntelQueue] 紧迫度自愈: 修复 %d 个实体（仍有积压=%v）", fixed, drift)
+	}
+	if drift {
+		return river.JobSnooze(0)
+	}
 	return nil
+}
+
+// RepairUrgency 是紧迫度自愈的服务入口（repo.IntelMatchRepo.RepairUrgency 的薄封装）。
+func RepairUrgency(ctx context.Context, budget time.Duration) (n int64, more bool, err error) {
+	r := repo.Default()
+	if r == nil {
+		return 0, false, errRepoUnavailable
+	}
+	return r.IntelMatch().RepairUrgency(ctx, budget)
 }
 
 // SyncKernelSignals 是信号同步的服务入口（repo.IntelMergeRepo.SyncKernelSignals

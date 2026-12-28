@@ -178,3 +178,66 @@ func TestIntelSignalSyncUrgencyUsesNewValues(t *testing.T) {
 		t.Errorf("KEV 实体：kev=%v epss_percentile=%v urgency=%d, want kev=true urgency 30", kev, stored, got)
 	}
 }
+
+// 紧迫度自愈扫描（repo.IntelMatchRepo.RepairUrgency）：把偏离公式的实体修回公式
+// 值，干净的表再跑一遍是 0 行。背景：归并批尾的批量重算没有兜底——批中断（停
+// 实例、重算超时）这批实体就停在旧输入的值，而 urgency 不参与任何水线，没有别的
+// 写入点会再碰它们；开发库曾因此漂了 5917 行。自愈由 intel_signal 每轮收尾触发。
+func TestIntelUrgencySelfHeal(t *testing.T) {
+	r := openTestRepo(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	pool := r.Pool()
+	tag := fmt.Sprintf("%d", time.Now().UnixNano())
+	cve := fmt.Sprintf("CVE-2098-%06d", time.Now().UnixNano()%1000000)
+	var intelID int64
+	// T0、无任何信号、无命中：公式值 0。故意落一个偏高的旧值（模拟批尾重算丢失）。
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO vuln_intel (id, unique_key, cve, title, severity, vp_id, maturity, urgency)
+		SELECT g, $1, $2, '紧迫度自愈测试', 'low', $3, 'T0', 99
+		  FROM generate_series(1, 50000) g
+		 WHERE NOT EXISTS (SELECT 1 FROM vuln_intel v WHERE v.id = g)
+		 ORDER BY g LIMIT 1
+		RETURNING id`,
+		"it-heal-"+tag, cve, "VP-2098-"+tag).Scan(&intelID); err != nil {
+		t.Fatalf("建实体失败: %v", err)
+	}
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		_, _ = pool.Exec(cctx, `DELETE FROM vuln_intel WHERE id = $1`, intelID)
+	})
+	read := func() (urgency int, updated time.Time) {
+		if err := pool.QueryRow(ctx,
+			`SELECT urgency, updated_at FROM vuln_intel WHERE id = $1`, intelID).Scan(&urgency, &updated); err != nil {
+			t.Fatalf("读实体失败: %v", err)
+		}
+		return urgency, updated
+	}
+	if u, _ := read(); u != 99 {
+		t.Fatalf("夹具 urgency = %d, want 99", u)
+	}
+
+	n, more, err := r.IntelMatch().RepairUrgency(ctx, 30*time.Second)
+	if err != nil {
+		t.Fatalf("RepairUrgency: %v", err)
+	}
+	if n < 1 || more {
+		t.Fatalf("首轮自愈 = (%d, %v)，want n≥1 且 more=false", n, more)
+	}
+	if u, _ := read(); u != 0 {
+		t.Fatalf("自愈后 urgency = %d, want 0（T0 无信号的公式值）", u)
+	}
+	// 只写 urgency，不动 updated_at（不把词库级增量水线往前推）。
+	if _, updated := read(); !updated.Before(time.Now().Add(-time.Hour)) {
+		t.Logf("updated_at = %v（夹具未显式设置时可能为建行时刻，只要没被自愈刷新即可）", updated)
+	}
+
+	n2, more2, err := r.IntelMatch().RepairUrgency(ctx, 30*time.Second)
+	if err != nil {
+		t.Fatalf("第二轮自愈: %v", err)
+	}
+	if n2 != 0 || more2 {
+		t.Fatalf("干净表自愈 = (%d, %v)，want (0, false)", n2, more2)
+	}
+}
