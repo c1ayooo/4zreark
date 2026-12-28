@@ -636,7 +636,9 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 		// 指纹命中：把「站点 × 规则」落成事实行。此前 fingerprint_hits 只有读方
 		// （资产表指纹数、看板 24h 命中数、按指纹筛资产），没有任何写方，导致三处
 		// 数据恒为 0 —— 识别结果只在 sites.tech 里以名字形式存在，无法按规则统计。
-		// 规则名 → rule_id 走 name 精确匹配（fingerprint_rules.name 现有唯一约束），
+		// 规则名 → rule_id 走 lower(name) 匹配（大小写不敏感，2026-12-28 起）：流水线报的
+		// 名字大小写不固定（扫描器硬编码表写 OpenResty / Nginx，规则库是 openresty / nginx；
+		// 模板仓规则名本身混合大小写），此前按 name 精确匹配，这整类名字永远进 UnmatchedRules。
 		// 库里没有的规则名直接跳过：宁可少记，也不要为命中结果伪造规则 ID。
 		//
 		// 兜底：子域/探活分支产的记录只填 Tech、不填 Fingerprints，而两者在 DSL
@@ -646,10 +648,11 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 		if len(hitNames) == 0 {
 			hitNames = rec.Tech
 		}
+		hitKeys := hitRuleKeys(hitNames)
 		if res.Records+res.DupRecords <= 3 {
-			log.Printf("[assets] 录入诊断 host=%s tech=%v fp=%v hit=%v", host, rec.Tech, rec.Fingerprints, hitNames)
+			log.Printf("[assets] 录入诊断 host=%s tech=%v fp=%v hit=%v", host, rec.Tech, rec.Fingerprints, hitKeys)
 		}
-		if len(hitNames) > 0 {
+		if len(hitKeys) > 0 {
 			// 资产是主产物、指纹是附属：这条 INSERT 失败降级为计数 + 日志，不再
 			// return err 回滚整批资产。但 PG 事务里语句一旦失败事务就进入 aborted
 			// 状态、后续语句全会报错，所以先用 SAVEPOINT 圈住这一条语句——失败时
@@ -659,17 +662,40 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 			if _, err := tx.Exec(ctx, "savepoint fp_hits"); err != nil {
 				return nil, fmt.Errorf("创建指纹保存点失败: %w", err)
 			}
-			tag, fpErr := tx.Exec(ctx, `
-				INSERT INTO fingerprint_hits (site_id, rule_id, observed_at, record_id, evidence)
-				SELECT $1, fr.id, now(), $2,
-				       jsonb_build_object('host', $3::text, 'port', $4::int, 'source', $5::text)
-				  FROM fingerprint_rules fr
-				 WHERE fr.name = ANY($6::text[])
-				ON CONFLICT (site_id, rule_id) DO UPDATE SET
-					observed_at = now(),
-					record_id = EXCLUDED.record_id,
-					evidence = fingerprint_hits.evidence || EXCLUDED.evidence`,
-				siteID, recordID, host, port, source, hitNames)
+			//
+			// 一条语句同时落命中行并带回精确的对账数字：
+			//   - hits   本次真正落库（新增或刷新）的「站点×规则」行数；
+			//   - missing 规则库里没有的名字（按入参顺序）。
+			// 为什么不用 RowsAffected 和入参规模相减来推未匹配数：name 的唯一约束
+			// 大小写敏感，fingers 与 fingers-template 两个来源并存着数十组只差大小写的
+			// 同名规则（如 Cloudflare / cloudflare），按 lower(name) 匹配后一个键可能
+			// 命中两行；此时「2 键 × 命中 2 行」里可能一个键命中两行、另一个键一行
+			// 都没有，行数相等却确有缺口，相减法会把它吞掉。未匹配集合必须在语句里
+			// 按键算出来，不能再靠行数推断。
+			var hitCount int
+			var missing []string
+			fpErr := tx.QueryRow(ctx, `
+				WITH keys AS (
+					SELECT k, ord FROM unnest($6::text[]) WITH ORDINALITY AS t(k, ord)
+				), matched AS (
+					SELECT fr.id, keys.ord
+					  FROM fingerprint_rules fr
+					  JOIN keys ON lower(fr.name) = keys.k
+				), ins AS (
+					INSERT INTO fingerprint_hits (site_id, rule_id, observed_at, record_id, evidence)
+					SELECT $1, id, now(), $2,
+					       jsonb_build_object('host', $3::text, 'port', $4::int, 'source', $5::text)
+					  FROM matched
+					ON CONFLICT (site_id, rule_id) DO UPDATE SET
+						observed_at = now(),
+						record_id = EXCLUDED.record_id,
+						evidence = fingerprint_hits.evidence || EXCLUDED.evidence
+					RETURNING rule_id
+				)
+				SELECT (SELECT count(*) FROM ins),
+				       coalesce((SELECT array_agg(k ORDER BY ord) FROM keys
+			                  WHERE ord NOT IN (SELECT ord FROM matched)), '{}')`,
+				siteID, recordID, host, port, source, hitKeys).Scan(&hitCount, &missing)
 			if fpErr != nil {
 				// 先 rollback 解除 aborted 状态，再 release 把保存点清掉，
 				// 下一条记录才能用同名保存点重新起圈。
@@ -685,24 +711,15 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 				if _, err := tx.Exec(ctx, "release savepoint fp_hits"); err != nil {
 					return nil, fmt.Errorf("释放指纹保存点失败: %w", err)
 				}
-				// RowsAffected 是本次真正落库的「站点×规则」行数，直接计入导入汇总。
-				// 未匹配数为 0 却 RowsAffected 也为 0 的那种情况不存在，反之亦然，
-				// 两者相加就能和 hitNames 的规模对上，异常时一眼可查。
-				n := int(tag.RowsAffected())
-				res.FingerprintHits += n
-				if n < len(hitNames) {
-					res.UnmatchedRules += len(hitNames) - n
+				res.FingerprintHits += hitCount
+				if len(missing) > 0 {
+					res.UnmatchedRules += len(missing)
 					// 只有首批记明细：大批量导入时刷屏没有意义，汇总行已经带总数。
 					if res.Records+res.DupRecords <= 3 {
-						log.Printf("[assets] 指纹命中未匹配到规则: host=%s names=%v（规则库未收录该名称）", host, hitNames)
+						log.Printf("[assets] 指纹命中未匹配到规则: host=%s names=%v（规则库未收录该名称）", host, missing)
 					}
-					// 计数只有总数，调用方没法据此补规则；这里查出具体是哪些名字
-					// 没被收录，去重后截断进 SkippedRuleNames。只在有缺口时多跑
-					// 一条查询，正常导入零开销。
-					missing, qErr := missingRuleNames(ctx, tx, hitNames)
-					if qErr != nil {
-						return nil, fmt.Errorf("查询未收录规则名失败: %w", qErr)
-					}
+					// 计数只有总数，调用方没法据此补规则；具体是哪些名字没被收录，
+					// 去重后截断进 SkippedRuleNames。
 					for _, name := range missing {
 						if len(res.SkippedRuleNames) >= 50 {
 							break
@@ -740,7 +757,14 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 		// 图标字节按 sha256 去重进 asset_icons，站点只存引用。
 		// tech 是合并不是覆盖：这列同时承载探活复核写的规则名词汇
 		//（fingerprint_rules），整组覆盖会把另一引擎的结论冲掉。
-		if len(rec.Tech) > 0 {
+		//
+		// 只带规则名、不带技术栈的记录也走这里：规则名就是探活复核写 sites.tech
+		// 的那套词汇，不合并的话命中表有行、技术栈却空着，tech_status 也永远翻不了。
+		siteTech := rec.Tech
+		if len(siteTech) == 0 {
+			siteTech = rec.Fingerprints
+		}
+		if len(siteTech) > 0 {
 			if _, err := tx.Exec(ctx,
 				`UPDATE sites SET tech = (
 					select coalesce(jsonb_agg(distinct e order by e), '[]'::jsonb)
@@ -749,7 +773,7 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 						|| $2::jsonb
 					) e
 				), tech_status = 'done' WHERE id = $1`,
-				siteID, jsonOrNil(rec.Tech)); err != nil {
+				siteID, jsonOrNil(siteTech)); err != nil {
 				return nil, fmt.Errorf("回写站点技术栈失败: %w", err)
 			}
 		}
@@ -819,29 +843,31 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 	return res, nil
 }
 
-// missingRuleNames 找出 hitNames 里规则库没有收录的名字，按入参首次出现的顺序去重。
-// 只在指纹 INSERT 的 RowsAffected 出现缺口时调用（见 ImportRecords），正常导入零开销。
-func missingRuleNames(ctx context.Context, tx pgx.Tx, hitNames []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT name FROM unnest($1::text[]) AS t(name)
-		 WHERE NOT EXISTS (SELECT 1 FROM fingerprint_rules fr WHERE fr.name = t.name)`, hitNames)
-	if err != nil {
-		return nil, err
+// hitRuleKeys 把命中名归一成规则匹配键：去首尾空白、转小写、按首次出现去重，丢弃空名。
+//
+// 为什么必须归一：ImportRecords 按 lower(fingerprint_rules.name) 把名字映射到 rule_id。
+// 流水线报的名字大小写不固定——扫描器硬编码的 header 表写 OpenResty / Nginx，规则库是
+// openresty / nginx，模板仓规则名本身混合大小写（1919 条含大写）；一条记录里同一个产品
+// 还可能以两种写法各出现一次（DSL 规则名 + header 表标签）。不归一的话同一键会重复
+// 进 ANY 数组，对账时「键数」与「命中行数」对不上。
+func hitRuleKeys(names []string) []string {
+	if len(names) == 0 {
+		return nil
 	}
-	defer rows.Close()
-	seen := make(map[string]bool, len(hitNames))
-	var out []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
+	out := make([]string, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		k := strings.ToLower(strings.TrimSpace(n))
+		if k == "" {
+			continue
 		}
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
+		if _, dup := seen[k]; dup {
+			continue
 		}
+		seen[k] = struct{}{}
+		out = append(out, k)
 	}
-	return out, rows.Err()
+	return out
 }
 
 // weakFailureThresholdDefault 弱失败（conn_fail/timeout 类）的判死阈值兜底值：

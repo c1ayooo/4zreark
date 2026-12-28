@@ -42,6 +42,20 @@ func BinRoot() string {
 // Sub 返回 bin 根下的子目录路径。
 func Sub(name string) string { return filepath.Join(BinRoot(), name) }
 
+const dataRootEnv = "ZRE_DATA_DIR"
+
+// DataRoot 返回平台数据根目录（不保证已创建）：ZRE_DATA_DIR 覆盖，默认工作
+// 目录下的 data——与凭据探测的 known-hosts、企业设置落盘用的是同一个约定。
+// 需要跨重启保留、又不是可执行资产的状态（如 rem 隧道记录）落在它下面：
+// tmp 首次使用时会清掉 48 小时前的条目，放那里的记录会被扫掉。不缓存：
+// 覆盖值在进程内不会变，而测试要按用例切换。
+func DataRoot() string {
+	if p := trim(os.Getenv(dataRootEnv)); p != "" {
+		return p
+	}
+	return "data"
+}
+
 // Adopt 把历史散落的旧目录收编进 bin 根：旧目录存在且目标不存在时整体
 // rename（同文件系统原子操作，数据无拷贝）；目标已存在（重复启动/手动
 // 预置）时以目标为准并移除旧目录空壳；rename 失败（跨设备、旧目录是

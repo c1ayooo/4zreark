@@ -116,13 +116,15 @@ func moduleCategory(module string) string {
 		return "subdomain"
 	case "PortPreparation", "PortScan":
 		return "port_scan"
-	case "Fingerprint":
+	case "Fingerprint", "HTTPProbe":
+		// HTTPProbe 是 S2 独立探活模块，产出带技术栈的 AssetHttp，明细归指纹类
 		return "fingerprint"
 	case "Crawler", "JSAudit":
 		return "crawler"
 	case "DirScan":
 		return "dir_scan"
-	case "Sensitive":
+	case "Sensitive", "FileLeak":
+		// FileLeak 是敏感信息同层的专项探测（备份文件等）
 		return "sensitive"
 	case "VulnScan":
 		return "vuln_scan"

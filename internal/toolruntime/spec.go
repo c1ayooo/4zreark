@@ -87,8 +87,9 @@ var Specs = []ToolSpec{
 		VersionProbeArgs: []string{"-v"},
 		HelpArgs:         []string{"-h"},
 
-		// scanner/portscan/gogo_runner.go ScanPorts
-		RequiredFlags:       []string{"-i", "-p", "-o", "-t", "-d"},
+		// scanner/portscan/gogo_runner.go ScanPorts；--proxy 是任务出口（c 代理型节点，
+		// 任务带 egress_id 时经 SOCKS5 出网，经代理只能 connect 探测）
+		RequiredFlags:       []string{"-i", "-p", "-o", "-t", "-d", "--proxy"},
 		AutoUpdateByDefault: true,
 		// fork v2.15.1 release 资产 sha256（2026-12-28 4zreark 构建，与
 		// gogo_checksums.txt 同源同 release；升 DefaultVersion 时同笔更新）
@@ -121,10 +122,11 @@ var Specs = []ToolSpec{
 		VersionProbeArgs: []string{"--version"}, // fork v1.3.3 起支持版本打印
 		HelpArgs:         []string{"-h"},
 
-		// scanner/webscan/spray.go buildArgs（单目标/批量两条路径）
+		// scanner/webscan/spray.go buildArgs（单目标/批量两条路径）；--proxy 是任务出口
+		// （c 代理型节点）
 		RequiredFlags: []string{"-u", "-l", "-t", "-j", "-f", "--no-color", "--no-bar",
 			"-d", "-D", "--rate-limit", "--depth", "--finger", "--crawl", "--bak",
-			"--common"},
+			"--common", "--proxy"},
 		AutoUpdateByDefault: true,
 		// fork v1.3.3 release 资产 sha256（2026-12-28 4zreark 构建，与
 		// spray_checksums.txt 同源同 release；升 DefaultVersion 时同笔更新）
@@ -153,10 +155,11 @@ var Specs = []ToolSpec{
 
 		// scanner/webscan/katana.go commonArgs + 单目标/列表参数；
 		// -headless 系是 SPA 分流（crawler_module looksLikeSPA）实际使用的 flag，
-		// 上游删改会在更新门被拦下，避免静默丢掉 headless 能力。
+		// 上游删改会在更新门被拦下，避免静默丢掉 headless 能力；-proxy 是任务出口
+		// （c 代理型节点）。
 		RequiredFlags: []string{"-d", "-c", "-timeout", "-rl", "-fs", "-H", "-silent",
 			"-jsonl", "-ob", "-or", "-ef", "-jc", "-jsl", "-kf", "-o", "-u", "-list",
-			"-headless", "-no-sandbox", "-xhr", "-sc"},
+			"-headless", "-no-sandbox", "-xhr", "-sc", "-proxy"},
 		AutoUpdateByDefault: true,
 		// fork v1.8.0 release zip sha256（2026-12-28 4zreark 构建，与
 		// katana-1.8.0-checksums.txt 同源同 release；升 DefaultVersion 时同笔更新）

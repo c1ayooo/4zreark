@@ -62,7 +62,7 @@ const taskColumns = `id, workspace_id, project_id, name, description, type, stat
 	started_at, completed_at,
 	total_targets, scanned_targets, discovered_assets, discovered_vulns, discovered_ports,
 	last_scanned_index, completed_stages, retry_count, last_error, created_by, tags,
-	created_at, updated_at, progress_details`
+	created_at, updated_at, progress_details, egress_id`
 
 // taskUpdatable 是 UpdateTask 允许落库的列白名单。
 // 键来自 HTTP 请求体或内部调用，必须映射到固定列名，绝不拼原始键。
@@ -95,6 +95,8 @@ var taskUpdatable = map[string]string{
 	"discovered_ports":   "discovered_ports",
 	"last_scanned_index": "last_scanned_index",
 	"completed_stages":   "completed_stages",
+	// 任务指定的出口（proxy_nodes.id）：只是引用，出口 URL 绝不进本表。
+	"egress_id": "egress_id",
 }
 
 // 需要特殊转换的列：jsonb / text[] / 时间 / 枚举
@@ -109,6 +111,51 @@ var taskColumnConv = map[string]func(any) (any, error){
 	"type":             stringValue,
 	"status":           stringValue,
 	"created_by":       objectIDValue,
+	"egress_id":        nullableIDValue,
+}
+
+// nullableIDValue 把出口引用归一成 *int64：0 / nil / 空串落 NULL（未指定）。
+func nullableIDValue(v any) (any, error) {
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case int:
+		if x <= 0 {
+			return nil, nil
+		}
+		return int64(x), nil
+	case int32:
+		if x <= 0 {
+			return nil, nil
+		}
+		return int64(x), nil
+	case int64:
+		if x <= 0 {
+			return nil, nil
+		}
+		return x, nil
+	case uint64:
+		if x == 0 {
+			return nil, nil
+		}
+		return int64(x), nil
+	case float64:
+		if x <= 0 {
+			return nil, nil
+		}
+		return int64(x), nil
+	case string:
+		if x == "" {
+			return nil, nil
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("不是合法的出口节点 id: %q", x)
+		}
+		return n, nil
+	default:
+		return nil, fmt.Errorf("无法转成出口节点 id: %T", v)
+	}
 }
 
 func jsonbValue(v any) (any, error) {
@@ -213,6 +260,7 @@ func scanTask(row pgx.Row) (*models.Task, error) {
 		detailsB    []byte
 		planID      sql.NullString
 		parentID    sql.NullString
+		egressID    sql.NullInt64
 	)
 	err := row.Scan(&hexID, &wsID, &t.ProjectID, &t.Name, &t.Description, &typeStr, &statusStr, &t.Targets,
 		&t.TargetType, &configB, &t.IsScheduled, &t.CronExpr, &t.Progress, &t.NodeID,
@@ -221,7 +269,7 @@ func scanTask(row pgx.Row) (*models.Task, error) {
 		&stats.TotalTargets, &stats.ScannedTargets, &stats.DiscoveredAssets,
 		&stats.DiscoveredVulns, &stats.DiscoveredPorts, &stats.LastScannedIndex,
 		&stats.CompletedStages, &t.RetryCount, &t.LastError, &createdBy, &t.Tags,
-		&createdAt, &updatedAt, &detailsB)
+		&createdAt, &updatedAt, &detailsB, &egressID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -249,6 +297,7 @@ func scanTask(row pgx.Row) (*models.Task, error) {
 	t.CompletedAt = timeFromPG(completedAt)
 	t.CreatedAt = timeFromPG(&createdAt)
 	t.UpdatedAt = timeFromPG(&updatedAt)
+	t.EgressID = egressID.Int64
 
 	if len(configB) > 0 && string(configB) != "{}" {
 		if err := json.Unmarshal(configB, &t.Config); err != nil {
@@ -285,14 +334,18 @@ func (r *taskRepo) Create(ctx context.Context, t *models.Task) error {
 		return fmt.Errorf("序列化任务进度详情失败: %w", err)
 	}
 
+	var egressID *int64
+	if t.EgressID > 0 {
+		egressID = &t.EgressID
+	}
 	_, err = r.r.pool.Exec(ctx,
 		`insert into tasks (id, workspace_id, project_id, name, description, type, status, targets, target_type,
 		                    config, is_scheduled, cron_expr, progress, node_id, started_at, completed_at,
 		                    total_targets, scanned_targets, discovered_assets, discovered_vulns,
 		                    discovered_ports, last_scanned_index, completed_stages, retry_count,
 		                    last_error, created_by, tags, created_at, updated_at, progress_details,
-		                    plan_id, parent_id, stage, collection_mode)
-		 values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)`,
+		                    plan_id, parent_id, stage, collection_mode, egress_id)
+		 values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)`,
 		t.ID.Hex(), workspaceIDHex(t.WorkspaceID), t.ProjectID, t.Name, t.Description, string(t.Type), string(t.Status),
 		textArray(t.Targets), t.TargetType, configB, t.IsScheduled, t.CronExpr, t.Progress, t.NodeID,
 		timeToPG(t.StartedAt), timeToPG(t.CompletedAt),
@@ -301,7 +354,7 @@ func (r *taskRepo) Create(ctx context.Context, t *models.Task) error {
 		textArray(t.ResultStats.CompletedStages), t.RetryCount, t.LastError,
 		objectIDOrNil(t.CreatedBy), textArray(t.Tags), timeToPG(t.CreatedAt), timeToPG(t.UpdatedAt),
 		detailsB,
-		t.PlanID, t.ParentID, t.Stage, t.CollectionMode)
+		t.PlanID, t.ParentID, t.Stage, t.CollectionMode, egressID)
 	if err != nil {
 		return err
 	}

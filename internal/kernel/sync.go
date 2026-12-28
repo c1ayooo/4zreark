@@ -28,9 +28,13 @@ type KernelSyncConfig struct {
 // RunSync 跑一轮全量同步（KEV → NVD → EPSS → PoC）。单源失败不影响其他源：
 // intel.Run 内部对每个源独立记账（vuln_sync_state.last_error）并继续，
 // 最后把各源错误 errors.Join 返回；调用方打日志即可，无需自己重试单源。
+//
+// 同步前先做 NVD 全新库的游标引导（4zrecon v0.2.0 起由内核 intel.BootstrapNVDCursor
+// 提供，自本文件同名函数下沉）：BackfillDays>0 且游标还停在初始值、从未成功
+// 同步过时，把游标一次性挪到 now-BackfillDays，全新库不必从年代级起点回填。
 func RunSync(ctx context.Context, st *intel.Store, cfg KernelSyncConfig) error {
-	if err := bootstrapNVDCursor(ctx, st, cfg); err != nil {
-		// 引导失败不阻断同步：最坏情况是按内核默认从 1997 年回填。
+	if err := intel.BootstrapNVDCursor(ctx, st, cfg.BackfillDays); err != nil {
+		// 引导失败不阻断同步：最坏情况是按内核默认从初始游标回填。
 		log.Printf("[kernel] NVD 游标引导失败（按内核默认游标同步）: %v", err)
 	}
 	return intel.Run(ctx, st, intel.Config{
@@ -41,43 +45,6 @@ func RunSync(ctx context.Context, st *intel.Store, cfg KernelSyncConfig) error {
 		EPSSEnabled:  cfg.EPSSEnabled,
 		BackfillDays: cfg.BackfillDays,
 	})
-}
-
-// nvdEpochCursor 是内核给 nvd 同步状态落的初始游标（intel.SyncState 的默认值，
-// 约等于 NVD 最早记录的年代）。内核只有在游标为空时才看 BackfillDays，而状态行
-// 一建出来就带着这个默认游标——于是全新库永远从 1997 年开始回填全量目录：
-// 匿名限速下要跑很多天，游标一天不推过起点，近期 CVE 就一条都进不来。
-const nvdEpochCursor = "1997-11-07T00:00:00Z"
-
-// bootstrapNVDCursor 让 BackfillDays 对全新库生效：游标还停在初始值、且从未
-// 成功同步过时，把游标一次性挪到 now-BackfillDays。已经推进过的游标不动
-// （增量同步照常），BackfillDays=0 也不动（调用方明确要全量回填）。
-func bootstrapNVDCursor(ctx context.Context, st *intel.Store, cfg KernelSyncConfig) error {
-	if cfg.BackfillDays <= 0 {
-		return nil
-	}
-	state, err := st.GetSyncState(ctx, "nvd")
-	if err != nil {
-		return err
-	}
-	if state.TotalSynced > 0 || state.LastSyncAt != nil {
-		return nil
-	}
-	cur, err := time.Parse(time.RFC3339, state.Cursor)
-	if err != nil {
-		return nil
-	}
-	epoch, err := time.Parse(time.RFC3339, nvdEpochCursor)
-	if err != nil || cur.After(epoch.Add(24*time.Hour)) {
-		return nil
-	}
-	state.Cursor = time.Now().UTC().AddDate(0, 0, -cfg.BackfillDays).Format(time.RFC3339)
-	state.PageCursor = ""
-	if err := st.SaveSyncState(ctx, state); err != nil {
-		return err
-	}
-	log.Printf("[kernel] NVD 全新库引导：游标从初始值挪到近 %d 天（ZRE_INTEL_BACKFILL_DAYS）", cfg.BackfillDays)
-	return nil
 }
 
 // RunFastLane 跑一轮「近期高危快通道」（publishedDate 小窗口，只留 CVSS≥9 或

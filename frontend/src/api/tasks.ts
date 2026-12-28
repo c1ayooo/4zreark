@@ -258,6 +258,8 @@ export const taskApi = {
     scheduledAt?: string
     tags?: string[]
     nodeId?: string
+    /** 任务出口（代理池行 id）：端口扫描 / 目录扫描 / 爬虫经该 SOCKS5 出口出网；缺省跟随三域策略 */
+    egressId?: number
   }): Promise<ApiResponse<Task>> => {
     // Map frontend fields to backend expected fields (snake_case for backend)
     const backendConfig: Record<string, unknown> = {
@@ -297,6 +299,8 @@ export const taskApi = {
       description: data.description,
       tags: data.tags,
       node_id: data.nodeId,
+      // 只是引用；出口 URL 含凭据，由服务端随派发指令下发，绝不进任务配置
+      ...(data.egressId ? { egress_id: data.egressId } : {}),
     }
     return api.post('/tasks', payload)
   },

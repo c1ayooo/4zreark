@@ -76,6 +76,20 @@ func (h *NodeBinaryHandler) Version() string {
 	return h.version
 }
 
+// VersionNode GET /api/node/binary/version：以纯文本返回当前托管二进制的版本
+// （解压后内容的 SHA-256 前 12 位，与 X-Worker-Version 同口径）。瘦安装的引导
+// 脚本用它判断本地 worker 是否要重新自取——返回纯文本是为了 shell 里不依赖 jq
+// 就能比对；节点网关已做 token 鉴权，本端点不泄露内容只泄露摘要。
+func (h *NodeBinaryHandler) VersionNode(c *gin.Context) {
+	v := h.Version()
+	if v == "" {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "平台未托管 worker 二进制"})
+		return
+	}
+	c.Header("X-Worker-Version", v)
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(v))
+}
+
 // Download 下发 worker 二进制。节点网关已做 token 鉴权，这里只负责流式返回。
 func (h *NodeBinaryHandler) Download(c *gin.Context) {
 	if h.path == "" {

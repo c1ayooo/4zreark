@@ -104,14 +104,21 @@ punycode（`mi.xn--fiqs8s`）——原样写进 `seeds` 会让下游任务创建
 运行时规则集 = 上游快照（dddd 等）+ 内置种子，启动日志会打印
 `规则集就绪: ... 编译生效 N 条`。技术栈结论落到 `sites.tech`（数组，合并不是覆盖）。
 
-指纹命中由资产入库事务写入：`AssetRepo.ImportRecords` 在站点 upsert 之后，按
-`fingerprint_rules.name` 精确匹配把本次命中写成 `fingerprint_hits` 行
-（`ON CONFLICT (site_id, rule_id)` 只刷 `observed_at`），资产表的指纹数、
-看板 24h 命中数、按指纹筛资产三个读方都依赖它。
+指纹命中有两个写入方，幂等并存（2026-12-28 起；落库链路与口径的完整说明见
+AGENTS.md §3.1.1）：
 
-> 未收录进规则库的指纹名会被跳过（不为命中结果伪造 `rule_id`）。内置种子
-> 目前不落 `fingerprint_rules`，所以内置规则命中查不到对应行 —— 这是
-> 「内置种子从不落库」的同一个根因，属已知待修项。
+- **扫描侧**（资产入库事务）：`AssetRepo.ImportRecords` 在站点 upsert 之后，按
+  `lower(fingerprint_rules.name)` 匹配把本次命中写成 `fingerprint_hits` 行
+  （`ON CONFLICT (site_id, rule_id)` 刷新 `observed_at` / `record_id` 并合并 `evidence`），
+  同时合并 `sites.tech` 并置 `tech_status='done'`。资产表的指纹数、看板 24h 命中数、
+  按指纹筛资产三个读方都依赖这张表。
+- **探测侧**（探活复核）：`FingerprintService.ApplyToSite` 按规则 ID 写行
+  （`evidence.source='dsl_probe'`），expression 规则经 `scanner/fingerprint.DSLEngine` 求值；
+  `PruneHits` 只清本轮评估过且由探测侧自己写的行，扫描侧结论不会被抹。
+
+> 未收录进规则库的指纹名会被跳过（不为命中结果伪造 `rule_id`）：计入导入结果的
+> `unmatched_rules`，名字进 `skipped_rule_names`。内置种子由启动时的
+> `FingerprintSyncService.SyncSeedRules` 幂等落库（`source='seed'`），种子命中因此能映射到行。
 
 ## 6. 治理与账号
 

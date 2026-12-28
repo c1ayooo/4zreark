@@ -190,9 +190,9 @@ type TaskExecutor struct {
 	resultService resultStore
 	assets        assetStore
 	jobs          repo.JobRepo
-	// dispatcher 非空时，本执行器是 master：River Work 把任务推给远程 worker，而不是本地跑。
+	// dispatcher 非空时，本执行器是控制面：River Work 先把任务推给远程 worker。
 	dispatcher NodeDispatcher
-	// localFallback=true 时（role=all），没有远程节点就退回本地执行。
+	// localFallback=true 时（控制面且 node.local_scan 开启），没有可用远程节点就退回本机执行。
 	localFallback bool
 	remote        bool
 	// workers 是当前并发容量上限（River scan 队列 MaxWorkers 的镜像）。启动时
@@ -216,6 +216,9 @@ type TaskExecutor struct {
 	// noNodeFailures 记录各任务连续「无可用节点派单」的轮数（master 派单模式），
 	// 用于首轮可见化与放慢重试；派单成功/本地兜底即清除。
 	noNodeFailures sync.Map
+	// taskEgress 是派发指令下发的任务出口（task_id → 出口 URL，含凭据，只在内存里；
+	// 见 task_egress.go），任务结束即清。
+	taskEgress sync.Map
 	// 正在运行的任务，用于取消
 	runningTasks map[string]*runningTask
 	runningMutex sync.RWMutex
@@ -255,7 +258,7 @@ func (e *TaskExecutor) SetDispatcher(d NodeDispatcher) {
 	e.dispatcher = d
 }
 
-// SetLocalFallback 在 all 模式下启用：没有已连接的远程节点时退回本机扫描。
+// SetLocalFallback 在控制面且 node.local_scan 开启时启用：没有可用远程节点时退回本机扫描。
 func (e *TaskExecutor) SetLocalFallback(enabled bool) {
 	e.localFallback = enabled
 }
@@ -630,17 +633,44 @@ func (e *TaskExecutor) checkRunningTasks() {
 	}
 }
 
-// noNodeSlowRetryAfter / noNodeSlowRetry 是 master 派单模式下「无可用节点」的
-// 可见化阈值：前几轮每 3 秒快速重试（抓住刚接入的节点）；连续 noNodeSlowRetryAfter
-// 轮仍在等节点，就在任务运行日志与 last_error 里留一条可见的「等待节点」记录，
-// 并放慢到 noNodeSlowRetry 重试一次——此前是无上限的静默 snooze，任务在界面上
-// 永远「等待中」且零日志（2026-12-28 美团实测）。接入节点后下一轮派单成功即恢复。
+// noNodeSlowRetryAfter / noNodeSlowRetry 是「无可用节点」的可见化阈值：前几轮每
+// 3 秒快速重试（抓住刚接入的节点）；连续 noNodeSlowRetryAfter 轮仍在等节点，就在
+// 任务运行日志与 last_error 里留一条可见的「等待节点」记录，并放慢到
+// noNodeSlowRetry 重试一次——此前是无上限的静默 snooze，任务在界面上永远
+// 「等待中」且零日志（2026-12-28 美团实测）。接入节点后下一轮派单成功即恢复。
 const (
 	noNodeSlowRetryAfter = 10
 	noNodeSlowRetry      = 30 * time.Second
 )
 
-// noteNoNodeFailure 记录某任务连续派单失败的轮数（成功派单即清除）。
+// 「暂无可用扫描节点」只在两种走不通的情况下可见（文案与 docs/backend/guide/nodes.md 同笔）：
+//  1. 本机节点被管理员停用且没有可用远程节点（本地回退开启、执行器被置暂停）；
+//  2. 本机扫描被配置显式关闭（node.local_scan=false），只能等远程节点。
+//
+// 派单失败但本机兜底可用时直接回退本地执行——不提示、不计数（本机自动节点后这是常态路径）。
+const (
+	waitNodeLocalDisabled = "暂无可用扫描节点：本机节点已停用且没有可用的远程节点，任务将持续等待；" +
+		"在节点管理页启用本机节点，或接入可用远程节点后自动执行"
+	waitNodeRemoteOnly = "暂无可用扫描节点：本机扫描已关闭（node.local_scan=false），任务将持续等待派发，" +
+		"接入可用远程节点后自动执行"
+)
+
+// shouldFallbackLocal 判定派单失败时本机兜底是否真的可用：
+// localFallback 开启且本机节点未被停用（节点页停用本机节点会把执行器置 paused）。
+func (e *TaskExecutor) shouldFallbackLocal() bool {
+	return e.localFallback && !e.paused.Load()
+}
+
+// noNodeWaitMessage 返回派单失败时的用户可见提示文案。走到这里说明本机兜底不可用，
+// 文案区分「本机被停用」与「本机扫描被配置关闭」两种原因。
+func (e *TaskExecutor) noNodeWaitMessage() string {
+	if e.localFallback {
+		return waitNodeLocalDisabled
+	}
+	return waitNodeRemoteOnly
+}
+
+// noteNoNodeFailure 记录某任务连续派单失败的轮数（成功派单或本机兜底执行即清除）。
 func (e *TaskExecutor) noteNoNodeFailure(taskID string) int64 {
 	if v, ok := e.noNodeFailures.Load(taskID); ok {
 		n := v.(int64) + 1
@@ -653,10 +683,9 @@ func (e *TaskExecutor) noteNoNodeFailure(taskID string) int64 {
 
 // warnWaitingForNode 把「等待节点」写成用户可见的状态：任务运行日志一条 +
 // last_error 字段（任务详情可见）+ 服务端日志一条。只在首轮调用，不刷屏。
-func (e *TaskExecutor) warnWaitingForNode(taskID string) {
+func (e *TaskExecutor) warnWaitingForNode(taskID, msg string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	msg := "暂无可用扫描节点：任务将持续等待派发，接入节点后自动执行（master 部署需接入 worker，单机部署建议 role=all）"
 	if err := e.taskService.AddLogCategory(ctx, taskID, "system", "warn", msg, ""); err != nil {
 		log.Printf("[TaskExecutor] 任务 %s 等待节点日志写入失败: %v", taskID, err)
 	}
@@ -677,13 +706,16 @@ func (e *TaskExecutor) RunScanJob(ctx context.Context, taskID string, riverJobID
 	if e.dispatcher != nil {
 		err := e.runDispatch(ctx, taskID, riverJobID)
 		if errors.Is(err, ErrNoNodeAvailable) {
-			if e.localFallback {
+			if e.shouldFallbackLocal() {
+				// 本机兜底可用：直接本地执行，不算「无节点」。
 				e.noNodeFailures.Delete(taskID)
 				return e.runLocalScan(ctx, taskID, riverJobID)
 			}
+			// 本机兜底不可用（被停用或配置关闭）且没有可用远程节点：
+			// 首轮写可见提示，之后放慢重试，接入节点或启用本机后自动恢复。
 			n := e.noteNoNodeFailure(taskID)
 			if n == 1 {
-				e.warnWaitingForNode(taskID)
+				e.warnWaitingForNode(taskID, e.noNodeWaitMessage())
 			}
 			if n >= noNodeSlowRetryAfter {
 				return river.JobSnooze(noNodeSlowRetry)
@@ -733,6 +765,8 @@ func (e *TaskExecutor) runLocalScan(ctx context.Context, taskID string, riverJob
 	}
 
 	// 节点被管理员停用或并发已满：把作业 snooze 回队列，不占用也不丢失。
+	// 派单失败＋本机被停用的场景在 RunScanJob 里已提前拦下并写可见提示；
+	// 这里只剩竞态窗口内的静默兜底（暂停状态在检查后才生效）。
 	if e.paused.Load() {
 		return river.JobSnooze(2 * time.Second)
 	}
@@ -806,6 +840,10 @@ func (e *TaskExecutor) runDispatch(ctx context.Context, taskID string, riverJobI
 	if err := e.dispatcher.Dispatch(ctx, taskID); err != nil {
 		if errors.Is(err, ErrNoNodeAvailable) {
 			return ErrNoNodeAvailable
+		}
+		// 任务出口不可用：任务已落成失败，作业取消而不是反复重试（见 task_egress.go）
+		if errors.Is(err, ErrTaskEgressUnavailable) {
+			return river.JobCancel(err)
 		}
 		return fmt.Errorf("分发任务失败: %w", err)
 	}
@@ -1284,6 +1322,9 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 	progressCallback := func(report *pipeline.ProgressReport) {
 		run.e.updateProgressWithDetails(task, report)
 	}
+	// 模块运行明细进任务日志缓冲（随下方 10 秒 ticker 与收尾 flushLogs 批量落库）。
+	// 要在构造流水线之前接：见 attachModuleLogSink。
+	run.attachModuleLogSink(config)
 	run.scanPipe = pipeline.NewStreamingPipelineWithProgress(ctx, task, config, len(task.Targets), progressCallback)
 	// 纯端口扫描流（无子域阶段）没有上游来设分母：目标数就是端口扫描的分母。
 	if config.PortScan && !config.SubdomainScan && len(task.Targets) > 0 {
@@ -1533,6 +1574,12 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 	// 任务级 UA seed：下游所有 HTTP 请求按 URL host 自动派生同站一致的 UA。
 	// worker 不持库，seed 已由 master 物化在 task.Config 里随任务下发。
 	ctx = useragent.WithSeed(ctx, task.Config.UASeed)
+	// 任务出口（c 代理型节点）：任务带 egress_id 时端口扫描 / 目录扫描 / 爬虫经该出口
+	// 出网。出口 URL 只放进 ctx（内存态）；指定了却解析不到就带着明确原因失败。
+	ctx, egressErr := e.applyTaskEgress(ctx, task)
+	if egressErr != nil {
+		return nil, cancel, func() {}, egressErr
+	}
 
 	// 任务级节奏控制：调用方给的模块配置只决定「扫什么」，
 	// 「扫多快」统一由任务配置决定，避免各类型任务里散落硬编码速率。
@@ -1649,14 +1696,21 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 
 // ingestAssetRecords 说明扫描执行器往资产域（assetRecords → assets.Ingest）里带什么、不带什么。
 //
-// 带的只有资产本身：子域（DNS 证据）、HTTP 站点（状态 / 标题 / 证书 / Cookie / 框架）。
-// 下面三类刻意不带，各自有专门的去处：
+// 带的是资产本身与指纹：子域（DNS 证据）、HTTP 站点（状态 / 标题 / 证书 / Cookie / 框架），
+// 以及流水线指纹模块识别出的技术栈与规则名（RawRecord.Tech / Fingerprints，2026-12-28 起）。
+// 下面两类刻意不带，各自有专门的去处：
 //   - 开放端口与非 HTTP 服务：只落任务结果。资产域的入口来自 HTTP 资产与服务识别
 //     （UpsertEndpointService）；需要把历史端口的存量补进资产域走「结果回灌」
 //     （POST /api/governance/replay-results）。
 //   - 爬虫 / 目录扫描的 URL：进 site_routes（SaveRoutes），不逐条写 raw_records。
-//   - 指纹与图标：由探活复核（VerifyService.ApplyToSite / IconService.Save）写
-//     fingerprint_hits、sites.tech 与 asset_icons。
+//   - 图标：由探活复核（IconService.Save）写 asset_icons。
+//
+// 指纹为什么必须从这条记录带：此前这里把 Tech 显式剥空（rec.Tech = nil），注释声称由
+// 探活复核（VerifyService.ApplyToSite）补写 fingerprint_hits / sites.tech。但探活侧的
+// 规则加载器只取条件树规则，库内规则全部是 expression-only，Match 恒 0 命中——两条写入链
+// 各断一环，叠加成 fingerprint_hits 恒 0 行、sites.tech 恒空、tech_status 恒 pending。
+// 两条路径现在幂等并存：ImportRecords 按 (site_id, rule_id) upsert，探活侧的 PruneHits
+// 只清本轮评估过且由探测侧自己写的行（FingerprintRepo.PruneHits 的 source 边界），不会抹掉扫描侧结论。
 //
 // 这里曾有四个从未赋值的布尔开关（ingestPorts / ingestURLs / ingestFingerprints / ingestIcons），
 // 读起来像可以打开，实际从基座起就是关的。不能直接打开：ImportRecords 按「站点记录」
@@ -1700,6 +1754,21 @@ type streamRun struct {
 	logMu      sync.Mutex
 	logRows    []repo.TaskLogInsert
 	prevStatus map[string]string
+}
+
+// attachModuleLogSink 把流水线模块的运行明细接进任务日志。
+//
+// 必须在 NewStreamingPipelineWithProgress 之前调用：流水线在 Start() 里构建完模块链才接线
+// （StreamingPipeline.wireModuleLogSink 读的是 config.ModuleLogSink），构造后再赋值一条都接不到。
+// 此前全仓没有任何赋值——模块 Logf（端口扫描每主机一条完成明细、指纹每 25 站一条累计、
+// 各模块的 warn）全部静默丢弃，任务日志页只剩执行器自己写的阶段进出两行。
+func (s *streamRun) attachModuleLogSink(config *pipeline.PipelineConfig) {
+	if config == nil {
+		return
+	}
+	config.ModuleLogSink = func(module, level, message string) {
+		s.pushLog(moduleCategory(module), level, message)
+	}
 }
 
 func (s *streamRun) pushLog(category, level, message string) {
@@ -1843,9 +1912,8 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				// 改了会让同一 URL 被多引擎发现时裂成多行证据。
 				rec.Evidence["discovered_by"] = r.Source
 			}
-			// 技术栈不从这条记录进资产域：规则命中由探活复核（VerifyService.ApplyToSite）
-			// 写 fingerprint_hits 与 sites.tech，这里再带一份就是重复写。见 ingestAssetRecords。
-			rec.Tech = nil
+			// 技术栈随记录进资产域（见 ingestAssetRecords）：ImportRecords 按规则名写
+			// fingerprint_hits、合并 sites.tech 并置 tech_status='done'。
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		// 更新进度追踪器
@@ -1901,10 +1969,11 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			rec.CookieNames = r.CookieNames
 			rec.JSFrameworks = r.JSFrameworks
 			rec.APIHosts = r.APIHosts
-			// 指纹与图标不随 HTTP 资产进资产域：探活复核（VerifyService）按规则命中写
-			// fingerprint_hits / sites.tech，按图标哈希写 asset_icons，这里再带一份就是重复写。
-			// 见 ingestAssetRecords。
-			rec.Tech = nil
+			// 指纹随记录进资产域（见 ingestAssetRecords）：Fingerprints 是命中的规则名，
+			// ImportRecords 据此按 name 映射 rule_id 写 fingerprint_hits；Tech 是技术栈画像，
+			// 合并进 sites.tech 并置 tech_status='done'。图标仍由探活复核
+			//（IconService.Save）按 sha256 去重写 asset_icons。
+			rec.Fingerprints = r.Fingerprints
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		scanResult = &models.ScanResult{

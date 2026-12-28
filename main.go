@@ -233,8 +233,10 @@ func main() {
 		service.MigratePlaintextSecrets(context.Background())
 	})
 
-	// 恢复上次部署的 rem 反连隧道：进程还活着则跳过，死了就按记录重新拉起。
+	// 恢复上次部署的 rem 反连隧道：按 data/tunnels 下的记录交给 pier 的 rem 引擎监督
+	// （后台执行，不拖慢启动）；停机收尾时停掉全部引擎，下次启动再按记录重拉。
 	api.RestoreRemTunnels()
+	defer api.StopRemTunnels()
 
 	if cfg.Node.RunsControlPlane() {
 		// JWT 签名密钥是随仓库入库的默认值时拒绝启动：任何知道该值的人都能
@@ -292,6 +294,9 @@ func main() {
 	if workerBinaryPath == "" {
 		workerBinaryPath = filepath.Join("data", "dist", "worker-linux-amd64.gz")
 	}
+	// 托管包缺失时用平台自身二进制补一份（master 与 worker 同二进制）：瘦安装的
+	// 引导脚本与心跳自更新都从这里取，缺了节点首次启动就自取失败。
+	workerBinaryPath = api.SeedNodeBinaryForGateway(workerBinaryPath)
 	nodeBinaryHandler := api.NewNodeBinaryHandler(workerBinaryPath)
 	nodeHub.SetBinaryVersionFn(nodeBinaryHandler.Version)
 	// 托管工具清单哈希：worker 心跳比对，不一致时拉清单同步工具。
@@ -330,20 +335,17 @@ func main() {
 		}
 	}()
 
-	// 扫描执行器：
-	//   role=all    ：River Work 在本地跑流水线
-	//   role=master ：River Work 只负责把任务推给已连接的 worker
+	// 扫描执行器：master 与 all 同为控制面、行为等价——优先把任务派给已连接的
+	// 远程节点；node.local_scan 开启（默认）时没有可用远程节点就回退本机扫描。
 	var taskExecutor *service.TaskExecutor
 	taskExecutor = service.NewTaskExecutor(workerCount)
 	taskExecutor.SetIdentity(cfg.Node.ID, cfg.Node.Name)
-	if cfg.Node.Role == config.NodeRoleMaster {
-		taskExecutor.SetDispatcher(nodeHub)
-		log.Printf("[Node] role=master，%d 个调度 worker 等待远程节点连接", workerCount)
-	} else {
-		// all 模式：优先派给已连接的远程节点，没有节点时回退本机扫描。
-		taskExecutor.SetDispatcher(nodeHub)
+	taskExecutor.SetDispatcher(nodeHub)
+	if cfg.Node.LocalScanEnabled() {
 		taskExecutor.SetLocalFallback(true)
-		log.Printf("[Node] role=all，%d 个本地扫描 worker（有远程节点时优先派发）", workerCount)
+		log.Printf("[Node] role=%s，本机扫描已启用，%d 个本地扫描 worker（有远程节点时优先派发）", cfg.Node.Role, workerCount)
+	} else {
+		log.Printf("[Node] role=%s，本机扫描已关闭（node.local_scan=false），%d 个调度 worker 等待远程节点连接", cfg.Node.Role, workerCount)
 	}
 	taskExecutor.Start()
 	defer taskExecutor.Stop()
@@ -437,8 +439,9 @@ func main() {
 		}
 	}()
 
-	// 单机 all 模式把本进程也登记成扫描节点；master 只做调度，不写节点记录。
-	if cfg.Node.Role == config.NodeRoleAll {
+	// 本机自动节点：控制面进程把自己登记成扫描节点（scanner_nodes.is_local=true，
+	// 节点页标「本机」）；node.local_scan=false 时回退旧行为，不注册、只派远程。
+	if cfg.Node.LocalScanEnabled() {
 		nodeRuntime := service.NewNodeRuntime(&cfg.Node, cfg.Server.Port, taskExecutor)
 		nodeRuntime.Start()
 		defer nodeRuntime.Stop()

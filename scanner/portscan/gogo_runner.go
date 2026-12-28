@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/c1ayooo/4zreark/internal/scanegress"
 	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/scanner/core"
 	"log"
@@ -22,6 +23,13 @@ type GoGoScanner struct {
 	Threads int // 并发数
 	Timeout int // 超时时间(秒)
 }
+
+// gogo 内置端口表预设（-p 的取值），端口模块与 api/scan_handler 共用同一套表达式。
+const (
+	PortsTop100  = "top1" // quick：常用 100 端口
+	PortsTop1000 = "top2" // top1000：常用 1000 端口
+	PortsFull    = "1-65535"
+)
 
 // GoGoConfig GoGo 扫描配置
 type GoGoConfig struct {
@@ -161,10 +169,38 @@ func (g *GoGoScanner) IsAvailable() bool {
 	return g.resolveTool() != ""
 }
 
-// ScanPorts 扫描端口
+// gogoArgs 组装 gogo 的命令行。proxy 非空时带 --proxy=（任务出口，c 代理型节点）：
+// gogo 只收 socks5 代理，经代理只能 connect 探测（不能 SYN）。flag 写成 --proxy=值
+// 的形态与 gogo 帮助文本一致（toolruntime 的换版 flag 门禁按 --proxy 匹配）。
+func gogoArgs(target, ports string, threads, timeout int, proxy string) []string {
+	args := []string{
+		"-i", target,
+		"-p", ports,
+		"-o", "jl", // jsonlines 输出
+		"-t", strconv.Itoa(threads),
+		"-d", strconv.Itoa(timeout), // 超时时间
+	}
+	if scanegress.IsSOCKS5(proxy) {
+		args = append(args, "--proxy="+proxy)
+	}
+	return args
+}
+
+// ScanPorts 扫描端口，超时用扫描器默认值（Timeout，10 秒）。
 // target: 目标 IP 或域名
 // ports: 端口配置，如 "80,443,8080" 或 "1-1000" 或 "top1000"
 func (g *GoGoScanner) ScanPorts(ctx context.Context, target string, ports string) (*core.ScanResult, error) {
+	return g.ScanPortsTimeout(ctx, target, ports, 0)
+}
+
+// ScanPortsTimeout 扫描端口，timeoutSec 覆盖 gogo 的 -d（<=0 用扫描器默认值）。
+//
+// -d 在 gogo 里是 socket 与 HTTP 超时（v2.15.0 v2/core/options.go：Delay `short:"d" long:"timeout"`，
+// 上游默认 2 秒），不是节流：真正的速率护栏是 -t 线程数与端口模块的主机级并发。它决定的是
+// 「单台主机至少扫多久」——InitScan 对每个开放端口先 conn.Read(opt.Delay) 等 banner，HTTP 服务
+// 不会主动发数据，这一读必等满，所以 -d 10 时单主机至少 10 秒（开发库任务实测 p50=12s）。
+// 端口模块按档位传入（service/pipeline gogoTimeoutSec）：常用端口档位 5 秒，全端口沿用 10 秒。
+func (g *GoGoScanner) ScanPortsTimeout(ctx context.Context, target string, ports string, timeoutSec int) (*core.ScanResult, error) {
 	toolPath := g.resolveTool()
 	if toolPath == "" {
 		return nil, fmt.Errorf("gogo tool not found")
@@ -176,17 +212,17 @@ func (g *GoGoScanner) ScanPorts(ctx context.Context, target string, ports string
 		Ports:     make([]core.PortResult, 0),
 	}
 
-	log.Printf("[GoGoScanner] Scanning %s with ports: %s", target, ports)
+	// 任务出口：ctx 里的代理 URL 含凭据，只交给子进程；日志里只写去凭据的 host:port。
+	proxy := scanegress.Proxy(ctx)
+	if scanegress.IsSOCKS5(proxy) {
+		log.Printf("[GoGoScanner] Scanning %s with ports: %s（经出口 %s，connect 探测）", target, ports, scanegress.HostPort(proxy))
+	} else {
+		log.Printf("[GoGoScanner] Scanning %s with ports: %s", target, ports)
+	}
 
 	// 构建命令参数
-	threads, timeout := g.snapshot()
-	args := []string{
-		"-i", target,
-		"-p", ports,
-		"-o", "jl", // jsonlines 输出
-		"-t", strconv.Itoa(threads),
-		"-d", strconv.Itoa(timeout), // 超时时间
-	}
+	threads, _ := g.snapshot()
+	args := g.gogoArgs(target, ports, threads, timeoutSec, proxy)
 
 	// 创建命令
 	cmd := exec.CommandContext(ctx, toolPath, args...)
@@ -276,6 +312,19 @@ func (g *GoGoScanner) ScanPorts(ctx context.Context, target string, ports string
 	return result, nil
 }
 
+// gogoArgs 拼 gogo 命令行。threads / timeoutSec <=0 时回落扫描器当前值；proxy 是任务出口
+// （ctx 里的代理 URL，空＝直连），带不带 --proxy= 由包级 gogoArgs 判定。
+func (g *GoGoScanner) gogoArgs(target, ports string, threads, timeoutSec int, proxy string) []string {
+	curThreads, curTimeout := g.snapshot()
+	if threads <= 0 {
+		threads = curThreads
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = curTimeout
+	}
+	return gogoArgs(target, ports, threads, timeoutSec, proxy)
+}
+
 // gogoVersion 返回 toolruntime 记录的 gogo 版本（可能为空），用于结果归因。
 func gogoVersion() string {
 	return toolruntime.Default().ToolVersion("gogo")
@@ -351,18 +400,18 @@ func (g *GoGoScanner) ScanRange(ctx context.Context, target string, portRange st
 // Top1000Scan 扫描 Top 1000 常用端口
 func (g *GoGoScanner) Top1000Scan(ctx context.Context, target string) (*core.ScanResult, error) {
 	// GoGo 使用 top2 代表 top1000
-	return g.ScanPorts(ctx, target, "top2")
+	return g.ScanPorts(ctx, target, PortsTop1000)
 }
 
 // QuickScan 快速扫描常用端口
 func (g *GoGoScanner) QuickScan(ctx context.Context, target string) (*core.ScanResult, error) {
 	// GoGo 使用 top1 代表 top100
-	return g.ScanPorts(ctx, target, "top1")
+	return g.ScanPorts(ctx, target, PortsTop100)
 }
 
 // FullScan 全端口扫描
 func (g *GoGoScanner) FullScan(ctx context.Context, target string) (*core.ScanResult, error) {
-	return g.ScanPorts(ctx, target, "1-65535")
+	return g.ScanPorts(ctx, target, PortsFull)
 }
 
 // ScanOne 扫描单个端口（快速检测）

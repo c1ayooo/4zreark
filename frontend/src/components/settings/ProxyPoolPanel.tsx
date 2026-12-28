@@ -478,7 +478,10 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
     }
     if (editingNode) {
       const body: ProxyNodeUpdateInput = { ...base }
-      if (form.clearCreds) {
+      // 隧道行的凭据不可改：表单已锁定，这里再拦一道，不带任何凭据字段
+      if (isTunnelRow) {
+        // 不带 username / password（缺省 = 不变）
+      } else if (form.clearCreds) {
         // 空串 = 清除（服务端指针三态）。
         body.username = ''
         body.password = ''
@@ -496,6 +499,10 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
       })
     }
   }
+
+  // 隧道出口行（代理型节点，UI-DESIGN §6.24）：地址、类型与凭据由隧道维护，编辑弹窗里
+  // 这几项只读，只能改名称 / 地区 / 备注与启用开关（服务端同样拒绝改动）
+  const isTunnelRow = editingNode?.source === 'tunnel'
 
   // ---------------- 节点表 ----------------
   const columns: TableProps<ProxyNode>['columns'] = [
@@ -516,9 +523,13 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
       title: '类型',
       dataIndex: 'type',
       key: 'type',
-      width: 96,
-      render: (v: ProxyNodeType) => (
-        <Tag className="font-mono uppercase">{v}</Tag>
+      width: 140,
+      // 隧道出口行（代理型节点，UI-DESIGN §6.24）带「隧道」来源芯片：地址与凭据由隧道维护
+      render: (v: ProxyNodeType, n) => (
+        <div className="flex flex-wrap items-center gap-1">
+          <Tag className="font-mono uppercase">{v}</Tag>
+          {n.source === 'tunnel' && <Tag color="processing">隧道</Tag>}
+        </div>
       ),
     },
     {
@@ -572,6 +583,8 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
           <Button size="small" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => openEdit(n)}>
             编辑
           </Button>
+          {/* 隧道出口行随代理型节点走：到节点页删除对应节点，这里不提供删除 */}
+          {n.source !== 'tunnel' && (
           <Button
             size="small"
             type="text"
@@ -587,6 +600,7 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
               if (ok) deleteNode.mutate(n.id)
             }}
           />
+          )}
         </div>
       ),
     },
@@ -783,6 +797,12 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
       >
         <div className="space-y-3">
           {formError && <p className="text-sm text-destructive">{formError}</p>}
+          {isTunnelRow && (
+            <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-muted-foreground">
+              这是代理型节点的隧道出口：地址、类型与凭据由隧道自动维护（只绑 127.0.0.1），这里只能改名称、区域与启用开关；
+              要换目标机或删除它，请到节点页处理对应的代理型节点。
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="名称">
               <Input
@@ -793,6 +813,7 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
             </Field>
             <Field label="类型">
               <Select
+                disabled={isTunnelRow}
                 value={form.type}
                 options={TYPE_OPTIONS}
                 onChange={(v: ProxyNodeType) => setForm((f) => ({ ...f, type: v }))}
@@ -801,6 +822,7 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
             <Field label="地址（host）">
               <Input
                 className="font-mono"
+                disabled={isTunnelRow}
                 value={form.host}
                 onChange={(e) => setForm((f) => ({ ...f, host: e.target.value }))}
                 placeholder="proxy.example.com 或 1.2.3.4"
@@ -809,6 +831,7 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
             <Field label="端口">
               <InputNumber
                 className="w-full"
+                disabled={isTunnelRow}
                 min={1}
                 max={65535}
                 value={form.port}
@@ -838,7 +861,7 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
               <Field label="用户名">
                 <Input
                   autoComplete="off"
-                  disabled={form.clearCreds}
+                  disabled={form.clearCreds || isTunnelRow}
                   value={form.username}
                   onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
                   placeholder={
@@ -851,7 +874,7 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
               <Field label="密码">
                 <Input.Password
                   autoComplete="new-password"
-                  disabled={form.clearCreds}
+                  disabled={form.clearCreds || isTunnelRow}
                   value={form.password}
                   onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
                   placeholder={
@@ -864,7 +887,7 @@ export function ProxyPoolPanel({ onDirty }: ProxyPoolPanelProps) {
                 />
               </Field>
             </div>
-            {editingNode && (editingNode.username || editingNode.has_password) && (
+            {editingNode && !isTunnelRow && (editingNode.username || editingNode.has_password) && (
               <Checkbox
                 className="mt-2"
                 checked={form.clearCreds}

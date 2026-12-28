@@ -45,3 +45,65 @@ func TestICPFissionDefaults(t *testing.T) {
 			cfg.ICPFission.IntervalHours, cfg.ICPFission.PerRunLimit)
 	}
 }
+
+// TestNodeRoleAndLocalScanSemantics 表驱动锁定节点角色与本机扫描开关的组合口径：
+// master 与 all 同为控制面（行为等价），本机扫描未配置默认开启、显式 false 才关闭；
+// worker 永远不做本机扫描。这是 main.go 装配分支（SetLocalFallback / NodeRuntime 注册）
+// 与「暂无可用扫描节点」提示条件共同依赖的判定。
+func TestNodeRoleAndLocalScanSemantics(t *testing.T) {
+	on, off := true, false
+
+	type want struct {
+		controlPlane bool
+		scanner      bool
+		localScan    bool
+		roleAfter    string // Normalize 之后的 role；空串表示不断言
+	}
+
+	cases := []struct {
+		name      string
+		role      string
+		localScan *bool
+		normalize bool
+		want      want
+	}{
+		// RunsScanner 语义是「以扫描 worker 身份运行」：all 是控制面＋扫描，worker 是纯扫描。
+		{"all 未配置 local_scan 默认开", NodeRoleAll, nil, false,
+			want{true, true, true, ""}},
+		{"master 未配置 local_scan 默认开（与 all 等价）", NodeRoleMaster, nil, false,
+			want{true, false, true, ""}},
+		{"worker 即使配置 true 也不做本机扫描", NodeRoleWorker, &on, false,
+			want{false, true, false, ""}},
+		{"all 显式关闭", NodeRoleAll, &off, false,
+			want{true, true, false, ""}},
+		{"master 显式关闭", NodeRoleMaster, &off, false,
+			want{true, false, false, ""}},
+		{"空 role 归一为 all", "", nil, true,
+			want{true, true, true, NodeRoleAll}},
+		{"非法 role 归一为 all", "solo", nil, true,
+			want{true, true, true, NodeRoleAll}},
+		{"worker 归一不变", NodeRoleWorker, nil, true,
+			want{false, true, false, NodeRoleWorker}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &NodeConfig{Role: tc.role, LocalScan: tc.localScan}
+			if tc.normalize {
+				n.Normalize()
+			}
+			if got := n.RunsControlPlane(); got != tc.want.controlPlane {
+				t.Errorf("RunsControlPlane() = %v, want %v", got, tc.want.controlPlane)
+			}
+			if got := n.RunsScanner(); got != tc.want.scanner {
+				t.Errorf("RunsScanner() = %v, want %v", got, tc.want.scanner)
+			}
+			if got := n.LocalScanEnabled(); got != tc.want.localScan {
+				t.Errorf("LocalScanEnabled() = %v, want %v", got, tc.want.localScan)
+			}
+			if tc.want.roleAfter != "" && n.Role != tc.want.roleAfter {
+				t.Errorf("Normalize 后 role = %q, want %q", n.Role, tc.want.roleAfter)
+			}
+		})
+	}
+}

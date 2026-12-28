@@ -29,7 +29,8 @@ type NodeRuntime struct {
 	wg     sync.WaitGroup
 }
 
-// NewNodeRuntime 创建节点运行时。executor 为 nil 表示该进程不接扫描任务（role=master）。
+// NewNodeRuntime 创建节点运行时。控制面（master/all 等价）在 main.go 里只在
+// node.local_scan 开启时装配——本进程随后注册为 is_local=true 的本机节点。
 func NewNodeRuntime(cfg *config.NodeConfig, port int, executor *TaskExecutor) *NodeRuntime {
 	nodeType := models.NodeTypeMaster
 	if cfg.Role == config.NodeRoleWorker {
@@ -106,6 +107,7 @@ func (n *NodeRuntime) register() {
 		Name:              n.cfg.Name,
 		Description:       "4zreark 扫描节点",
 		Type:              n.nodeType,
+		IsLocal:           true, // 控制面注册的本机节点，节点页据此显示「本机」标记
 		IP:                localIP(),
 		Port:              n.port,
 		Version:           buildVersion(),

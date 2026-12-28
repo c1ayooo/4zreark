@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -280,6 +281,25 @@ func bypassHost(entries []bypassEntry, host string) bool {
 	return false
 }
 
+// trustedLocalExit 是隧道出口的受控豁免：代理型节点（source=tunnel）的出口是平台
+// 自己监督的本机 rem 客户端，host 是 127.0.0.1，上面的 SSRF 复判会把它当回环目标
+// 摘掉。豁免只认 internal/safehttp 的可信本机出口登记处——隧道监督进程在引擎拉起
+// 后登记、停掉时撤销——并且要求 host 就是环回地址的字面 IP：手工录入的环回代理
+// 没有登记，照常被拒；已登记端口的其它主机名形态、链路本地与云元数据地址也一律
+// 不在豁免内。连接级校验（safehttp.NewProxyAwareDialer）认的是同一份登记。
+func trustedLocalExit(u *url.URL) bool {
+	host := strings.Trim(strings.TrimSpace(u.Hostname()), "[]")
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		return false
+	}
+	return safehttp.IsTrustedLocalProxy(ip.String(), port)
+}
+
 // domainExit 某域在缓存周期内解析好的出口快照（node/rotate 用）。
 type domainExit struct {
 	urls []string // 可用出口（按 NodeIDs 序，已过 safehttp 目标判定）
@@ -400,7 +420,7 @@ func (r *Resolver) loadPolicies(ctx context.Context) *compiledPolicy {
 				log.Printf("[outbound] 代理节点 #%d 出口无效，已跳过: %v", pol.NodeIDs[i], perr)
 				continue
 			}
-			if herr := safehttp.CheckHost(safehttp.ModeScan, u.Hostname()); herr != nil {
+			if herr := safehttp.CheckHost(safehttp.ModeScan, u.Hostname()); herr != nil && !trustedLocalExit(u) {
 				log.Printf("[outbound] 代理节点 #%d 出口被安全策略拒绝，已跳过: %v", pol.NodeIDs[i], herr)
 				continue
 			}

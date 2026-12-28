@@ -15,6 +15,9 @@ const (
 	NodeTypeGeneral  NodeType = "general"  // 通用扫描节点（历史值）
 	NodeTypeSpecial  NodeType = "special"  // 专项扫描节点（历史值）
 	NodeTypeInternal NodeType = "internal" // 内网节点（历史值）
+	// NodeTypeProxy 是代理型出口节点（c 代理型节点）：目标机只跑 rem 服务端、不装
+	// worker，平台侧起带凭据的 SOCKS5 出口。max_tasks=0、永不接任务，状态跟随隧道探测。
+	NodeTypeProxy NodeType = "proxy"
 )
 
 // NodeStatus represents node status
@@ -35,6 +38,9 @@ type ScannerNode struct {
 	Description string       `json:"description" bson:"description"`
 	Type        NodeType     `json:"type" bson:"type"`
 	Status      NodeStatus   `json:"status" bson:"status"`
+	// IsLocal 标记「平台控制面进程自己注册的本机节点」；远程 worker 与手动创建的记录为 false。
+	// 由 NodeRuntime 写入，接口不接受外部修改。
+	IsLocal bool `json:"is_local" bson:"is_local"`
 
 	// Node Info
 	IP      string `json:"ip" bson:"ip"`

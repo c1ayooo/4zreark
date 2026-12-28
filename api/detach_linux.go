@@ -5,14 +5,9 @@ package api
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"syscall"
 )
-
-func detachCmd(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-}
 
 func processAlive(pid int) bool {
 	if pid <= 0 {

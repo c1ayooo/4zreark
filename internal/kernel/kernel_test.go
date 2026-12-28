@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -296,7 +295,10 @@ func TestIntelStoreGetVulnNoRows(t *testing.T) {
 
 // ---- EnsureSchema ----
 
-func TestEnsureSchemaExecutesEmbeddedDDL(t *testing.T) {
+// TestEnsureSchemaExecutesSchemaSQL：EnsureSchema 执行的 SQL 正文取自内核
+// intel.SchemaSQL()（4zrecon v0.2.0 起随库发行），宿主不再携带副本；这里守
+// 的是「整份 DDL 一次 Exec 送到池里」与关键表都在。
+func TestEnsureSchemaExecutesSchemaSQL(t *testing.T) {
 	pool := &fakePool{}
 	if err := EnsureSchema(context.Background(), pool); err != nil {
 		t.Fatalf("EnsureSchema: %v", err)
@@ -309,7 +311,7 @@ func TestEnsureSchemaExecutesEmbeddedDDL(t *testing.T) {
 	sqlText := pool.execCalls[0].sql
 	for _, want := range []string{"CREATE TABLE IF NOT EXISTS vuln_cves", "vuln_cpe_products", "vuln_pocs", "vuln_sync_state", "page_cursor"} {
 		if !strings.Contains(sqlText, want) {
-			t.Fatalf("嵌入 DDL 缺少 %q", want)
+			t.Fatalf("内核 DDL 缺少 %q", want)
 		}
 	}
 }
@@ -319,36 +321,6 @@ func TestEnsureSchemaWrapsError(t *testing.T) {
 	err := EnsureSchema(context.Background(), pool)
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("错误应带原因包装，实际 %v", err)
-	}
-}
-
-// ---- 嵌入 DDL 与依赖版本的漂移守卫 ----
-
-// TestKernelSchemaMatchesModule：internal/kernel/intel_schema.sql 的正文必须与
-// go.mod 里 4zrecon 版本的 intel/schema.sql 逐字节一致（只允许头注释差异）。
-// 升级内核依赖后这里会失败，提醒同步 DDL——这是携带副本唯一的漂移风险。
-func TestKernelSchemaMatchesModule(t *testing.T) {
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		t.Skipf("跳过：找不到 go 工具链（%v）", err)
-	}
-	cmd := exec.Command(goBin, "list", "-m", "-f", "{{.Dir}}", "github.com/c1ayooo/4zrecon")
-	cmd.Dir = "../.."
-	out, err := cmd.Output()
-	if err != nil {
-		t.Skipf("跳过：无法定位 4zrecon 模块目录（%v）", err)
-	}
-	dir := strings.TrimSpace(string(out))
-	if dir == "" {
-		t.Skip("跳过：4zrecon 模块目录为空")
-	}
-	want, err := os.ReadFile(filepath.Join(dir, "intel", "schema.sql"))
-	if err != nil {
-		t.Skipf("跳过：读取模块 schema.sql 失败（%v）", err)
-	}
-	// 头注释在前，正文以模块原文件为后缀。
-	if !strings.HasSuffix(intelSchemaSQL, string(want)) {
-		t.Fatalf("intel_schema.sql 与 4zrecon@%s 的 intel/schema.sql 不一致：升级依赖后请同步本文件", filepath.Base(dir))
 	}
 }
 

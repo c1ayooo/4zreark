@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -151,6 +152,14 @@ func (s *TaskService) CreateTask(task *models.Task) error {
 	}
 	ctx, cancel := dbCtx()
 	defer cancel()
+
+	// 任务出口（c 代理型节点）：带 egress_id 时出口节点必须存在且是 socks5——
+	// 三个外挂工具经它出网，gogo 只收 socks5 代理。控制面创建路径都过这里。
+	if task.EgressID > 0 {
+		if _, err := NewProxyPoolService().ValidateTaskEgress(ctx, task.EgressID); err != nil {
+			return err
+		}
+	}
 
 	tasks, jobs, err := s.stores()
 	if err != nil {
@@ -383,6 +392,34 @@ func (s *TaskService) UpdateTask(taskID string, updates map[string]interface{}) 
 	}
 	if len(fields) == 0 {
 		return nil
+	}
+	// 改出口与建任务同一道校验：出口节点必须存在且是 socks5（0 / nil = 清除出口）。
+	if raw, ok := fields["egress_id"]; ok {
+		var id int64
+		switch v := raw.(type) {
+		case nil:
+		case int:
+			id = int64(v)
+		case int64:
+			id = v
+		case float64:
+			id = int64(v)
+		case string:
+			n, perr := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if perr != nil {
+				return fmt.Errorf("egress_id 取值非法: %q", v)
+			}
+			id = n
+		default:
+			return fmt.Errorf("egress_id 取值非法: %T", raw)
+		}
+		if id > 0 {
+			if _, err := NewProxyPoolService().ValidateTaskEgress(ctx, id); err != nil {
+				return err
+			}
+		} else if id < 0 {
+			return fmt.Errorf("egress_id 取值非法: %d", id)
+		}
 	}
 
 	if err := tasks.UpdateFields(ctx, taskID, fields); err != nil {

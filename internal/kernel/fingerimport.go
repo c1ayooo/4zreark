@@ -2,9 +2,11 @@ package kernel
 
 // 模板仓 fingers/ 规则 → 本地 DSL 指纹的入库桥（4zrcin/cyber-harness 同源规则的
 // 4zreark 落地）。4zrecon 的 finger.LoadDir 读 tree/fingers/<协议>/<分类>.yaml
-// （regexps 格式，4zrcin 模板仓同一格式）；本文件把每条 finger.Rule 翻译成
-// 4zreark 的表达式 DSL，并用 reconfp 自己的解析器逐条校验——非法规则跳过计数，
-// 绝不带病入库。编排在 service（SyncTemplateFingers），这里只做格式转换。
+// （regexps 格式，4zrcin 模板仓同一格式）；regexps → DSL 的翻译自 4zrecon
+// v0.2.0 起由内核 finger.RuleToDSL 提供（自本文件同名函数下沉；正则/字面量的
+// 分流改用 finger 包 matcher 同款 hasRegexMeta——含反斜杠的转义类值按正则处理，
+// 与内核匹配语义一致），本文件只做 NUL 清洗与 reconfp 解析器逐条校验——非法
+// 规则跳过计数，绝不带病入库。编排在 service（SyncTemplateFingers）。
 
 import (
 	"fmt"
@@ -30,7 +32,7 @@ func FingerRulesFromTree(treeDir string) (rules []reconfp.Rule, skipped int, err
 			skipped++
 			continue
 		}
-		expr := strings.ReplaceAll(fingerRuleToDSL(fr), "\x00", "")
+		expr := strings.ReplaceAll(finger.RuleToDSL(fr), "\x00", "")
 		if expr == "" {
 			skipped++
 			continue
@@ -48,95 +50,4 @@ func FingerRulesFromTree(treeDir string) (rules []reconfp.Rule, skipped int, err
 		})
 	}
 	return rules, skipped, nil
-}
-
-// fingerRuleToDSL 把一条 regexps 规则翻成 DSL。语义对齐 4zrecon finger 的匹配：
-// 子句之间 OR（命中即停）；子句内字段 AND、同字段多个值 OR。字段映射对齐
-// finger 包的 clauseText：header→header、body→body、regexp/version→banner
-// （状态行/横幅）、vuln→body（漏洞标记）、favicon.md5→icon_md5、
-// favicon.mmh3→icon_hash。正则形态的值用 ~=（捕获组即版本），纯字面量用 =。
-// 返回空串表示没有任何可翻译内容。
-func fingerRuleToDSL(fr *finger.Rule) string {
-	if len(fr.Rules) == 0 {
-		return ""
-	}
-	clauses := make([]string, 0, len(fr.Rules))
-	for i := range fr.Rules {
-		cl := &fr.Rules[i]
-		if cl.Regexps == nil {
-			continue
-		}
-		// 同一 DSL 字段可能来自多个 regexps 键（banner←regexp+version，
-		// body←body+vuln），先归并再成组，保证「同字段 OR」语义不丢。
-		values := map[string][]string{}
-		var order []string
-		collect := func(field string, vs []string) {
-			var clean []string
-			for _, v := range vs {
-				if v = strings.TrimSpace(v); v != "" {
-					clean = append(clean, v)
-				}
-			}
-			if len(clean) == 0 {
-				return
-			}
-			if _, ok := values[field]; !ok {
-				order = append(order, field)
-			}
-			values[field] = append(values[field], clean...)
-		}
-		collect("header", cl.Regexps.Header)
-		collect("body", cl.Regexps.Body)
-		collect("body", cl.Regexps.Vuln)
-		collect("banner", cl.Regexps.Regexp)
-		collect("banner", cl.Regexps.Version)
-		if fav := cl.Regexps.Favicon; fav != nil {
-			collect("icon_md5", fav.MD5)
-			collect("icon_hash", fav.MMH3)
-		}
-
-		conds := make([]string, 0, len(order))
-		for _, field := range order {
-			vs := values[field]
-			ops := make([]string, 0, len(vs))
-			for _, v := range vs {
-				ops = append(ops, fingerFieldCond(field, v))
-			}
-			if len(ops) == 1 {
-				conds = append(conds, ops[0])
-				continue
-			}
-			conds = append(conds, "("+strings.Join(ops, "||")+")")
-		}
-		if len(conds) == 0 {
-			continue
-		}
-		if len(conds) == 1 {
-			clauses = append(clauses, conds[0])
-			continue
-		}
-		clauses = append(clauses, "("+strings.Join(conds, "&&")+")")
-	}
-	if len(clauses) == 0 {
-		return ""
-	}
-	return strings.Join(clauses, "||")
-}
-
-// fingerFieldCond 单值条件。含正则元字符的值视为正则（~=，首个捕获组即版本），
-// 纯字面量走大小写不敏感包含（=）——与 4zrecon finger 的 hasRegexMeta 分流一致。
-func fingerFieldCond(field, value string) string {
-	if strings.ContainsAny(value, `\.^$*+?()[]{}|`) {
-		return field + `~=` + dslLiteral(value)
-	}
-	return field + `=` + dslLiteral(value)
-}
-
-// dslLiteral 把任意值编码成 DSL 双引号字面量。tokenize 对字面量内的 `\X` 做
-// 「反斜杠吃掉下一个字符」处理，所以原值里的 `\` 要翻倍、`"` 要转义，
-// 其余字符（含单引号）原样保留。
-func dslLiteral(value string) string {
-	v := strings.ReplaceAll(value, `\`, `\\`)
-	v = strings.ReplaceAll(v, `"`, `\"`)
-	return `"` + v + `"`
 }

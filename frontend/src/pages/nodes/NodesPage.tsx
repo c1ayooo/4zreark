@@ -6,6 +6,8 @@ import { useToast } from '@/components/ui/use-toast'
 import { useConfirm } from '@/components/common/confirm-provider'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { StaggerItem } from '@/components/common/PageTransition'
+import EgressNodesSection from './components/EgressNodesSection'
+import ProxyDeployFields, { type ProxyDeployFormValues } from './components/ProxyDeployFields'
 import { cn, getStatusColor } from '@/lib/utils'
 import { RefreshCw, HardDrive, Cpu, Database, Trash2, Settings, Plus, Copy, KeyRound, Rocket, Star } from 'lucide-react'
 
@@ -24,6 +26,7 @@ const TYPE_LABELS: Record<string, string> = {
   special: '专项节点',
   internal: '内网节点',
   local: '本地节点',
+  proxy: '出口节点',
 }
 
 interface ConfigForm {
@@ -81,6 +84,10 @@ export default function NodesPage() {
   const [tokenInfo, setTokenInfo] = useState<{ title: string; token: string; hint: string } | null>(null)
   const [deployOpen, setDeployOpen] = useState(false)
   const [deployResult, setDeployResult] = useState<{ title: string; output: string } | null>(null)
+  // 接入向导的节点类型（UI-DESIGN §6.24）：执行型走原有表单；代理型走 ProxyDeployFields
+  // （目标机只跑 rem，平台侧起 SOCKS5 出口并写进代理池），表单实例分开持有
+  const [deployKind, setDeployKind] = useState<'worker' | 'proxy'>('worker')
+  const [proxyForm] = Form.useForm<ProxyDeployFormValues>()
   // SSH 一键部署表单：antd Form 托管，字段名与 initialValues 与原 useState 版本一致
   const [deployForm] = Form.useForm<DeployForm>()
   const deployInitialValues: DeployForm = {
@@ -213,13 +220,16 @@ export default function NodesPage() {
     mutationFn: nodeApi.deployNode,
     onSuccess: (res) => {
       setDeployOpen(false)
+      const isProxy = res.data.kind === 'proxy'
       setDeployResult({
         title: `部署完成 · ${res.data.name}（${res.data.host}）`,
-        output: res.data.output || 'worker 已启动，等待节点上线。',
+        output: res.data.output || (isProxy ? '出口已加入代理池。' : 'worker 已启动，等待节点上线。'),
       })
       queryClient.invalidateQueries({ queryKey: ['nodes'] })
       queryClient.invalidateQueries({ queryKey: ['node-stats'] })
-      toast({ title: '节点已部署，等待连接平台' })
+      queryClient.invalidateQueries({ queryKey: ['egress-tunnels'] })
+      queryClient.invalidateQueries({ queryKey: ['proxy-pool-nodes'] })
+      toast({ title: isProxy ? '代理型节点已接入，出口已加入代理池' : '节点已部署，等待连接平台' })
     },
     onError: (err: unknown) => {
       const message = err && typeof err === 'object' && 'message' in err
@@ -265,6 +275,40 @@ export default function NodesPage() {
     })
   }
 
+  // 代理型接入：只提交 SSH 连接与两个端口，隧道密钥与出口凭据由平台随机生成
+  const submitProxyDeploy = (v: ProxyDeployFormValues) => {
+    if (!v.host?.trim() || !v.username?.trim()) {
+      toast({ title: '请填写 SSH 主机和用户名', variant: 'destructive' })
+      return
+    }
+    if (v.authMode === 'password' && !v.password) {
+      toast({ title: '请填写 SSH 密码', variant: 'destructive' })
+      return
+    }
+    if (v.authMode === 'key' && !v.privateKey?.trim()) {
+      toast({ title: '请粘贴 SSH 私钥', variant: 'destructive' })
+      return
+    }
+    deployMutation.mutate({
+      kind: 'proxy',
+      host: v.host.trim(),
+      port: Number(v.port) || 22,
+      os: 'linux',
+      username: v.username.trim(),
+      password: v.authMode === 'password' ? v.password : undefined,
+      private_key: v.authMode === 'key' ? v.privateKey : undefined,
+      key_passphrase: v.authMode === 'key' ? v.keyPassphrase : undefined,
+      name: v.name?.trim() || v.host.trim(),
+      max_tasks: 5,
+      capabilities: [],
+      tags: splitList(v.tags ?? ''),
+      platform_url: '',
+      dir: '',
+      relay_port: Number(v.relayPort) || 18421,
+      socks_port: v.socksPort ? Number(v.socksPort) : undefined,
+    })
+  }
+
   const submitEnroll = () => {
     if (!enrollForm.name.trim()) {
       toast({ title: '请填写节点名称', variant: 'destructive' })
@@ -289,6 +333,8 @@ export default function NodesPage() {
   }
 
   const nodes = data?.data?.list || []
+  // 代理型出口节点不进执行型卡片栅格（它们不领任务），由页面下方的「出口节点」区展示
+  const workerNodes = nodes.filter((n) => n.type !== 'proxy')
   const stats = statsData?.data
   const activeCount = useMemo(
     () => (stats ? stats.online + stats.busy : 0),
@@ -409,10 +455,14 @@ export default function NodesPage() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
         {nodes.length === 0 && !isError ? (
           <div className="col-span-full text-center py-8 text-muted-foreground">
-            暂无节点。启动一个 `role: worker` 的扫描端后会自动出现在这里。
+            暂无节点：本机扫描未启用（node.local_scan=false）且还没有远程节点接入；可添加节点或用一键部署接入 worker。
+          </div>
+        ) : workerNodes.length === 0 && !isError ? (
+          <div className="col-span-full text-center py-8 text-muted-foreground">
+            只有出口节点、没有执行型节点：接入向导里选「执行型」可部署扫描端。
           </div>
         ) : (
-          nodes.map((node, index) => (
+          workerNodes.map((node, index) => (
             <StaggerItem key={node.id} index={index}>
               <Card classNames={{ body: 'space-y-2 p-3' }}>
                 <div className="flex items-start justify-between gap-2">
@@ -421,6 +471,11 @@ export default function NodesPage() {
                       <p className="truncate text-sm font-semibold" title={node.capabilities.join(', ')}>
                         {node.name}
                       </p>
+                      {node.isLocal && (
+                        <Tag className="border-transparent bg-primary/10 px-1.5 py-0 text-[10px] text-primary hover:bg-primary/20">
+                          本机
+                        </Tag>
+                      )}
                       <Tag className={cn(getStatusColor(node.status), 'border-transparent px-1.5 py-0 text-[10px]')}>
                         {STATUS_LABELS[node.status] || node.status}
                       </Tag>
@@ -490,6 +545,9 @@ export default function NodesPage() {
         )}
       </div>
 
+      {/* 出口节点（代理型）：隧道列表与状态，UI-DESIGN §6.24 */}
+      <EgressNodesSection />
+
       {/* 节点配置 */}
       <Modal
         open={!!editing}
@@ -507,6 +565,11 @@ export default function NodesPage() {
         <p className="text-sm text-muted-foreground">
           启用/停用与并发上限保存即生效，无需重启；worker 只需要平台地址和节点密钥，不需要数据库账号。
         </p>
+        {editing?.isLocal && (
+          <p className="mt-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-primary">
+            本机节点停用后，平台自身不再执行扫描；没有可用远程节点时，任务将持续等待。
+          </p>
+        )}
         <div className="space-y-4 mt-4">
           <div className="grid gap-2">
             <label className="text-sm font-medium" htmlFor="node-name">节点名称</label>
@@ -694,14 +757,14 @@ export default function NodesPage() {
       <Modal
         open={deployOpen}
         onCancel={() => setDeployOpen(false)}
-        title="SSH 一键部署扫描节点"
+        title="接入扫描节点"
         width={768}
         footer={
           <div className="flex justify-end gap-2">
             <Button onClick={() => setDeployOpen(false)}>取消</Button>
             <Button
               type="primary"
-              onClick={() => deployForm.submit()}
+              onClick={() => (deployKind === 'proxy' ? proxyForm.submit() : deployForm.submit())}
               disabled={deployMutation.isPending}
             >
               {deployMutation.isPending ? '部署中…' : '开始部署'}
@@ -709,6 +772,33 @@ export default function NodesPage() {
           </div>
         }
       >
+        <div className="grid gap-2 mb-4">
+          <label className="text-sm font-medium" htmlFor="deploy-kind">节点类型</label>
+          <Select
+            id="deploy-kind"
+            value={deployKind}
+            onChange={(v) => {
+              setDeployKind(v as 'worker' | 'proxy')
+              // 切换类型时不带着另一种类型的半截凭据提交
+              if (v === 'proxy') deployForm.resetFields()
+              else proxyForm.resetFields()
+            }}
+            options={[
+              { value: 'worker', label: '执行型 · 目标机跑 worker，领任务发包' },
+              { value: 'proxy', label: '代理型 · 目标机只跑 rem，平台经它出网' },
+            ]}
+          />
+        </div>
+        {deployKind === 'proxy' ? (
+          <>
+            <p className="text-sm text-muted-foreground mb-4">
+              平台通过 SSH 在目标机启动 rem 服务端，并在本机开一个带随机凭据的 SOCKS5 出口：
+              目标机的网络位置变成平台的出口，自动加入代理池。SSH 凭据只在本请求内使用，不落库、不写日志。
+            </p>
+            <ProxyDeployFields form={proxyForm} onSubmit={submitProxyDeploy} />
+          </>
+        ) : (
+        <>
         <p className="text-sm text-muted-foreground mb-4">
           平台会通过 SSH（密码或私钥）上传 worker 二进制和只含节点密钥的配置并启动。
           支持 Linux amd64 与 Windows；SSH 凭据只在本请求内使用，不落库、不写日志。
@@ -910,9 +1000,11 @@ export default function NodesPage() {
           </div>
         </Form>
         <p className="text-xs text-muted-foreground mt-3">
-          注意：默认不校验 SSH host key；Windows 需要先把 worker-windows-amd64.exe 放到 server 同目录
-          或配置 node.windows_binary。目标机需要已有扫描工具/字典（一键部署只传二进制和节点配置）。
+          注意：首次部署记录目标机 SSH 指纹（之后不匹配即拒绝）；Windows 需要先把 worker-windows-amd64.exe
+          放到 server 同目录或配置 node.windows_binary。目标机需要已有扫描工具/字典（一键部署只传二进制和节点配置）。
         </p>
+        </>
+        )}
       </Modal>
 
       {/* 部署结果 */}

@@ -56,6 +56,13 @@
 2. **出站流量走受控通道。** `internal/outbound`（按模块代理）＋ `internal/safehttp`（拦截回环、链路本地、
    云元数据 `169.254.0.0/16` 与 `100.100.100.200`、CGNAT `100.64.0.0/10`）；`/api/scan/*` 过元数据守卫；
    git 调用带 `GitSafeEnv` / `GitSafeConfigFlags`；tarball 解包拒绝非常规条目与 `..`。
+   **代理型出口节点（2026-12-28，c 代理型节点）的受控豁免**：出口是平台自己监督的本机 rem 客户端
+   （`127.0.0.1:<端口>` 上带随机凭据的 SOCKS5），`internal/safehttp` 的**可信本机出口登记处**
+   （`TrustLocalProxy`，只收环回字面 IP）只由隧道监督进程在引擎拉起后写入、停掉时撤销；出口复判
+   （`internal/outbound/policy.go`）与连接级校验两道守卫都只对已登记的 ip:port 放行，手工录入的环回
+   代理照常被拒，直连拨号器与请求级 `CheckHost` 不认登记处，目标本身的判定不因走代理放松。
+   任务出口 URL（含凭据）只经派发指令（WebSocket 内存态）下发或本机现场解析，绝不进 `tasks.config`、
+   任务日志与 API 响应（`internal/scanegress`、`service/task_egress.go`）。
 3. **PoC 是不可信数据。** 采集、归档、展示的 PoC / 模板 / 脚本只做静态解析与审计；运行只进隔离环境
    （`--network none` 或 `--internal`、镜像白名单、内存与 CPU 上限）。前端按文本渲染，禁用 `dangerouslySetInnerHTML`。
 4. **危险能力默认关闭。** 漏洞扫描、自动验证、弱口令、PoC、gogo POC、对外推送、AI 自动生成模板默认 off，
@@ -101,11 +108,59 @@
 | 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 快照（c1ayooo/fingers 镜像，双通道：`go:embed` 出厂兜底 ＋ kernel fingers 仓运行期同步热更新 `source='fingers'`，2026-12-25 起）＋ 内置种子与手工规则、**指纹候选被动学习**（`sites.icon_mmh3` 聚类未覆盖图标簇 → `fingerprint_candidates` 待审 → 人工确认转正 `source='learned'`，未确认不参与匹配；每 6 小时自动一轮，指纹库页「候选待审」）、**指纹反哺发布**（learned 规则手动回灌模板仓 `fingers/http/<分类>.yaml`，与 PoC 发布共用 poc_publish 队列/开关/工作克隆；发布令牌独立于 GitHub 凭据两域，secretbox 加密落库、界面只显掩码，三级回退 库内→ZRE_PUBLISH_TOKEN→仓库访问令牌环境变量链（`kernel.GithubToken()`，不经统一解析器）；指纹库页手动触发，全部写审计）、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 快照 + 手工 + learned（人工确认） | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/kernel/fingerssync.go`、`internal/fpscore`、`internal/recon/fingerprint` |
 | 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档（界面 2026-12-28 起由采集目标页 `enterprise / digital / docs / icp` 四页签承载，见「采集目标页」行） | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
 | 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak`；GitHub 凭据两域（仓库访问令牌 / 检索池）统一解析 `service/github_token.go`（顺序见 §7.3-12） |
-| 调度与执行 | 任务模板、自动巡航（界面入口＝「调度」工作区 `/planning`「巡航」页签，2026-12-28 由「计划与调度」改称；资产组详情页头部另有巡航弹窗，编辑器共用 `components/cruise/`）、River 队列、master / worker 节点、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
-| 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
+| 调度与执行 | 任务模板、自动巡航（界面入口＝「调度」工作区 `/planning`「巡航」页签，2026-12-28 由「计划与调度」改称；资产组详情页头部另有巡航弹窗，编辑器共用 `components/cruise/`）、River 队列、节点（**本机自动节点**：master/all 同为控制面、行为等价，`node.local_scan` 控制，§4.2；远程节点分**执行型**与**代理型**——Linux 部署走 `pier/deploy`（瘦安装默认）、隧道走 `pier/tunnel` 的 rem 引擎，见 §5 与 `docs/contracts/nodes-module.md`）、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`api/node_*`（部署 / 隧道 / 出口 / 二进制托管）、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` || 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
 | 代码审计哨兵 | 仓库提交监控 → AI 判定 → 发现与产物 → 靶场验证 | `service/sentinel_*`、`cmd/pocsmith` |
 | 漏洞与验证 | 扫描漏洞管理、复核台账、验证状态、指纹触发的自动验证 | `service/vuln_*`、`internal/vulnverify`、`internal/verifyrunner` |
 | 平台 | 用户与 RBAC、API Key、MCP（117 工具、11 个工具组，含采集目标与巡航组 `mcp_tools_collection.go`，2026-12-28）、审计、报告导出、系统设置、通知 | `middleware/`、`service/mcp_*`、`report/`、`service/notify/` |
+
+#### 3.1.1 指纹流水线：落库链路、口径与节拍（✅ 2026-12-28 定案；本段独立成段，便于合并）
+
+**指纹怎么落库（✅）**：`fingerprint_hits` / `sites.tech` / `sites.tech_status` 有两个写入方，幂等并存：
+
+- **扫描侧**：执行器 `handleResult` 把流水线识别出的技术栈与规则名原样带进资产域
+  （`RawRecord.Tech` / `Fingerprints`，`service/task_executor.go`，说明见 `ingestAssetRecords`），
+  `repo.ImportRecords` 按规则名写命中行、合并 `sites.tech`、置 `tech_status='done'`。
+  规则名 → rule_id 按 **`lower(name)`** 匹配（流水线报的名字大小写不固定；函数索引
+  `fingerprint_rules_lower_name_idx`，迁移 `docs/sql/migration_fingerprint_rules_lower_name_idx.sql`），
+  命中与未匹配在一条 CTE 里按键精确对账；库里没有的名字计入 `UnmatchedRules` 并进
+  `SkippedRuleNames`，这是「该补规则」的信号，不伪造 rule_id。
+- **探测侧**：探活复核（AutoVerify / 手动核验 → `VerifyService` → `FingerprintService.ApplyToSite`）
+  的 `Match` 走两条通道：条件树 / 旧版扁平规则用 `evalCondition`；**expression 规则**（库内绝大多数：
+  fingers 快照 / 种子 / 模板仓 / learned）经 `scanner/fingerprint.DSLEngine` 求值
+  （`FingerprintRepo.ListExpressionRules` → `DSLEngine.LoadExpressionRules`，带 gram 预筛；本机实测
+  内置 4539 条规则对 256KB 正文，逐条线性求值单次 21.5 秒，预筛后 0.6–1.1 秒）。命中经 `SaveHits` 写 `evidence.source='dsl_probe'`，
+  `PruneHits` 只清本轮评估过且由探测侧自己写的行（扫描侧结论不会被抹），`UpdateSiteProfile`
+  合并 `sites.tech` 并置 `tech_status='done'`。规则集进程级缓存 60 秒，写规则时 `Invalidate`。
+- 2026-12-28 之前的缺陷（两条链各断一环，叠加成命中表恒 0 行、`sites.tech` 恒空、`tech_status`
+  恒 pending）：执行器在并入前把 `Tech` 剥空并声称由探活复核补写，而探活复核的规则加载器只取
+  条件树规则、`Match` 也只评估条件树。**不要再把指纹从资产记录里剥出去**。
+
+**口径（✅）**：
+
+- `tech_status`：`pending` = 还没有识别出任何技术栈 / 规则；`done` = 有技术栈或规则命中。写入点
+  三处：扫描侧 `ImportRecords`（`Tech` 或 `Fingerprints` 非空）、探测侧 `UpdateSiteProfile`（本轮有
+  命中）、爬虫侧 `MarkAuthPortals`（Auth-Portal）。零命中的探测不抹技术栈、不翻状态。
+- `FingerprintRepo.ListRules` 只返回条件树 / 旧版扁平规则（旧治理列表与组件 CVE 的产品名来源依赖
+  这个口径）；expression 规则一律走 `ListExpressionRules`。
+- 扫描器输出的是**规则库里的名字**：DSL 规则名与 `Server` 头硬编码表的显示名（Nginx / OpenResty）
+  只差大小写时按小写去重，只留一条（`scanner/fingerprint/fingerprint_scanner.go`）。`Server: openresty`
+  由内置种子 `openresty`（`internal/recon/fingerprint/seeds/web-server.yaml`，`header = "openresty"`）
+  识别，启动时 `SyncSeedRules` 幂等落库（`source='seed'`）；上游收编后这条种子可删。
+- **存量回填**：`scan_results` 一直存着 `technologies` / `fingerprints`，修复前丢的只是资产域这一份。
+  回填走 `POST /api/governance/replay-results`（`ReplayService.Replay`，对 `WantsFingerprints` 的任务类型
+  会把它们带回 `ImportRecords`，重复回放幂等，单任务最多取 20000 条结果），不另写 SQL 绕过资产域
+  唯一写入口。
+
+**节拍与日志（✅）**：
+
+- 端口扫描段是流水线的节拍器（`hostSem=4` 台主机并发 × 单主机耗时），单主机耗时的下限是 gogo 的
+  `-d`（socket/HTTP 超时；gogo 对开放端口先等 banner，HTTP 服务必等满）。`-d` 按档位给
+  （`service/pipeline/port_module.go` `gogoTimeoutSec`）：quick / top1000 / top2000 / top5000 用 **5 秒**，
+  full / custom 沿用 10 秒。`-d` 不是节流，速率护栏仍是 `-t` 线程数与 `hostSem`。指纹阶段自身容量
+  （rate/4 个 worker）远大于端口段到达率，是 input-starved，调吞吐先看端口段。
+- 流水线模块的 `Logf` 经 `PipelineConfig.ModuleLogSink` 落 `task_logs`（执行器在构造流水线之前
+  `attachModuleLogSink`；流水线在 `Start()` 里构建模块链后才接线）。链上每个会写 `Logf` 的模块都要在
+  `StreamingPipeline.wireModuleLogSink` 里列出，新增模块时别漏。
 
 ### 3.2 漏洞情报（01–08）
 
@@ -144,6 +199,7 @@
 | 内核 | `github.com/c1ayooo/4zrecon`（go.mod 依赖，唯一三方依赖是 yaml.v3） |
 | 前端 | React 18、TypeScript（strict）、Vite 5、antd 6、Tailwind、TanStack Query、zustand、axios、react-router-dom、lucide-react、recharts、@xyflow/react（图谱画布）、framer-motion、dayjs、clsx + tailwind-merge、@fontsource-variable 字体 |
 | 部署 | Docker 多阶段镜像 ＋ docker-compose（postgres ＋ app ＋ pocsmith）；不引入 Redis / MongoDB |
+| 节点轮子 | `github.com/c1ayooo/4zatom`（ops：SSH 拨号与连接模型，v0.1.0）与 `github.com/c1ayooo/4zrouter`（`pier/deploy` 上传/起进程/健康检查、`pier/tunnel` rem 与 gost 引擎，v1.0.0），经 go.mod 按 tag 引入；只 import 这两个包，**不得 import `pier/gostcmd`**（它把 gost 全组件注册进进程）；引擎一律子进程驱动 |
 
 ### 4.2 部署拓扑（✅）
 
@@ -156,7 +212,9 @@
           pocsmith（独立进程）：消费 PoC 复现与靶场验证队列，经 docker.sock 起隔离容器
 ```
 
-角色 `master / worker / all`；worker 不持有数据库账号。单机部署用 `all`（本地跑流水线）；`master` 在没有可用 worker 时，扫描作业持续等待派发——首轮在任务运行日志与 last_error 写入「暂无可用扫描节点」，满 10 轮后放慢重试（30s），接入节点自动执行（2026-12-28）。
+角色 `master / worker / all`；worker 不持有数据库账号。**master 与 all 同为控制面、行为等价**（✅ 2026-12-28 本机自动节点）：控制面启动即注册本机节点（`scanner_nodes.is_local=true`，节点页标「本机」）并默认启用本地回退，`node.local_scan=false` 可显式关闭本机执行、回退纯派单；派单无可用节点且本机兜底可用时直接回退本机执行、不提示，只有本机节点被停用且没有可用远程节点（或本机扫描被显式关闭）时，才在任务运行日志与 last_error 写入「暂无可用扫描节点」，满 10 轮后放慢重试（30s），接入节点或启用本机后自动执行。
+
+**执行型瘦安装**（2026-12-28，Linux 默认）：SSH 一键部署只上传节点配置、网关证书与引导脚本 `bootstrap.sh`（0700，内含节点密钥），worker 二进制由目标机首次启动经节点网关自取 `GET /api/node/binary`（带节点密钥、校验平台 CA），版本比对走 `GET /api/node/binary/version`（纯文本，解压后内容 sha256 前 12 位）；工具与字典连上平台后经 `/api/node/tools` 自同步（字典回退内置词表）。部署成功以节点上线判定（等 3 分钟；超时保留节点与隧道并给排查指引）。`full_upload: true` 或 Windows 目标机保留完整上传。平台托管的 worker 二进制缺失时，启动自动用自身二进制 gzip 种子一份（master 与 worker 同二进制；操作者显式准备的托管包优先）——见 `api/node_deploy_thin.go`、`api/node_binary_seed.go`。
 
 ### 4.3 分层与请求流（✅）
 
@@ -232,10 +290,10 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 | 订阅规则 | `sub_rules` | 按用户 |
 | 渠道（扩展） | `notify_configs` ＋ `user_id` | 空值表示系统级；个人渠道按用户隔离 |
 | 投递记录 | `notify_deliveries` | 规则 × 情报 × 渠道、状态、去重键 |
+| 代理型出口节点（c 代理型节点，2026-12-28） | `node_tunnels`（`migration_node_tunnels.sql`）＋ `proxy_nodes` 加 `source`（manual / tunnel）与可空 `tunnel_id` ＋ `tasks` 加可空 `egress_id` | 隧道密钥、带 wrapper 的 LINK、SOCKS 凭据走 secretbox 信封加密落 `node_tunnels`（仓储 `ensureCipher` 式闸门拒明文），接口与界面只给掩码；出口在代理池里是 `type=socks5 · host=127.0.0.1 · source=tunnel` 一行；`tasks.egress_id` 只是引用，出口 URL 不落库 |
 | 对话（扩展） | `conversation` ＋ `pinned_at` | 会话置顶时间（timestamptz）；会话列表置顶优先 ＋ 分页搜索（`ListConversationPage`，索引 `conversation_user_pin_idx`） |
 | 工具调用台账 | `chat_tool_calls` | 对话模块每次工具调用的参数（jsonb，12KB 截断）、结果文本、状态（running/ok/error/pending_confirm/executing/denied；executing＝确认已原子认领、执行中的瞬态，终态不可改写）、耗时、会话与用户；行 id 即对外 call_id（SSE `tool.*` 事件与 confirm 端点按行定位）；不带外键；进启动自检必需表（`repo/repo.go` requiredTables ＋ `apply_all.sh` REQUIRED_TABLES 两处同笔），缺表拒绝启动 |
 | 用量归属（扩展） | `llm_usage` ＋ `user_id`、`conversation_id` | 非对话调用两列写空串（统计口径 `= ''` 即非对话）；对话按用户与会话归账，purpose='chat' 是每日 token 额度（`chat.assistant.daily_token_quota`，默认 200000）的口径 |
-
 既有表里 24 位十六进制 `oid` 与 `bigserial` 两种主键并存，不动；**新增表一律 `bigserial`**。
 
 ### 4.6 关键口径（✅ 已定案 2026-12-23；改动先改这里，代码以此为准）
@@ -289,7 +347,34 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   业务编排仍在 `service/`。存量例外（搬自内核包，待收进 kernel）：`service/intel_poc_service.go` 与
   `service/intel_adopt.go` 直接用 `ghintel` / `ghintel/quarantine`，`service/template_publisher.go` 直接用
   `intel.GitSafe*` 与 `template.Validate`；新代码不要再直接 import 4zrecon。
+- 内核 v0.2.0 采用登记（2026-12-28，节点泳道「采用内核 v0.2.0」）：内核把宿主侧可离线测试的逻辑下沉为
+  导出 API（`intel.HuntPoCs/HuntPoCsWith`、`intel.SchemaSQL`、`intel.BootstrapNVDCursor`、
+  `intel.DeriveHTTPPairs`、`intel.Publisher/PublishTarget/RedactAuth`、`finger.RuleToDSL`、
+  `ghintel.ScanLines/PoisonRiskScore/ParseRepoURL`、`source.CleanArchiveName`），宿主已删除与之重复的实现：
+  `internal/kernel/hunt.go` 只剩 `PgxPool→intel.Store` 接线壳（`HuntResult` 为内核类型别名，检索场景测试随
+  实现移入内核 `intel/hunt_test.go`）；`internal/kernel/sync.go` 的 NVD 游标引导改调
+  `intel.BootstrapNVDCursor`；`EnsureSchema` 直接执行 `intel.SchemaSQL()`（`intel_schema.sql` 副本与漂移比对
+  测试删除）；regexps→DSL 翻译改调 `finger.RuleToDSL`（正则/字面量分流改按内核 matcher 的 hasRegexMeta）；
+  新增 `internal/kernel/adopt.go` 承接推演 / 条目名 / URL 解析的一行转发壳，service 层经它调用、不新增对
+  4zrecon 的直接 import。`service/intel_poc_service.go` 删除模板推演段、tar 条目名过滤、GitHub URL 解析与
+  L1 补充规则 / 投毒打分（改调 `ghintel.ScanLines` / `ghintel.PoisonRiskScore`）；`l1QualityScore`/
+  `qualityGrade`（§4.6 已定案口径）与 `kernelLeadMalicious`（宿主 triage 特征表）按口径留在宿主。
+  `service/template_publisher.go` 的 PoC 发布 git 流程改调 `intel.Publisher`（提交身份仍为 4zreark）；
+  指纹发布的「读克隆现状→追加规则」编辑流内核 Publisher 尚不覆盖，git 外壳（ensureClone/syncBranch/gitOut
+  一组）仍留本文件供 `service/fingerprint_publish.go` 使用。
 - 关注与订阅：`service/watch_*.go`、`service/sub_*.go`、`api/watch_handler.go`；投递并入 `service/notify/delivery.go`。
+- 代理型出口节点（c 代理型节点，2026-12-28）：引擎编排在 `api/node_egress_tunnel.go`（与回连型
+  `api/node_tunnel.go` 共用 pier 的 rem 引擎、注册表与等待节奏；接入经 `POST /api/nodes/deploy` 的
+  `kind=proxy` 分流），数据面在 `service/node_tunnel_service.go`（加解密、掩码、状态落库、隧道探活）与
+  `repo/node_tunnel_repo.go`；代理池里隧道行的处理（探活、编辑限制、删除拒绝）在
+  `service/proxy_pool_service.go`；任务出口的内存态通道在 `internal/scanegress`，执行器接线在
+  `service/task_egress.go`，派发在 `api/node_hub.go`；前端在 `pages/nodes/components/`
+  （`ProxyDeployFields`、`EgressNodesSection`）与节点页的类型切换。依赖基线（AGENTS §9
+  登记，2026-12-28）：4zrouter@v1.0.0 的 require 清单会把 gin 经 MVS 顶到 v1.12.0，
+  还直接 require validator v10.30.1 与 sse v1.1.0（validator 在请求绑定上是行为面变更）；
+  本仓只 import 4zrouter 的 pier/（不用 gin），go.mod 以三条 replace 把 gin v1.9.1 ＋
+  validator v10.14.0 ＋ sse v0.1.0 钉回并入前的审计基线，未被任何包 import 的
+  mongo-driver/v2 与 goccy/go-yaml 两个间接依赖随 tidy 出清。
 - 情报模块开关管理面与高危待捕检索：`service/intel_module_settings.go`（全部 §C.12 键的定义表、
   校验与操作日志审计；`PUT /api/vuln-intel/settings` 的 `module` 对象）、`service/intel_hunt.go`（检索轮转）、
   `internal/kernel/hunt.go`（GitHub 检索适配）、`api/intel_v2_handler.go` 同文件复用；前端 `pages/intel/components/IntelSettingsModal.tsx`（仅管理员）。
@@ -308,6 +393,17 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
   全局通知管理页签在 `components/notify/`（挂系统设置）。
+- 节点部署与隧道：Linux 一键部署的上传/起进程/健康检查走 `pier/deploy`，rem 隧道走
+  `pier/tunnel` 的 rem 引擎（注册表存 `tunnel.Engine`，gost 中继引擎留位），宿主编排仍在
+  `api/node_deploy_handler.go` 与 `api/node_tunnel.go`（代理型出口在 `api/node_egress_tunnel.go`）；
+  隧道记录落 `<数据目录>/tunnels/`（0600，`datadir.DataRoot()`），不再放会被清理的 tmp。
+  SSH 主机指纹信任只有一套台账 `<数据目录>/ssh_known_hosts.json`（`internal/creds` 单写、
+  pier 只读核对，格式与 pier 的 HostKeys 一致）。目标机只支持 Linux（pier 的限制），
+  Windows 保持 SFTP ＋ PowerShell 原路径；只开放 keyboard-interactive 的 sshd 走 pier 之前的
+  回退路径，能力不回退。瘦安装的引导脚本生成、等待上线与二进制托管种子在
+  `api/node_deploy_thin.go` 与 `api/node_binary_seed.go`（见 §4.2）。节点路由契约与偏离登记在
+  `docs/contracts/nodes-module.md`；部署 / 隧道 / 出口的运行手册在
+  `docs/backend/guide/nodes.md`。
 - 采集目标页（✅ 2026-12-28）：`pages/collection/`（`CollectionPage.tsx` 页面壳 ＋ `tabs.ts` 页签清单与角色档 ＋
   `projectFilter.ts` 资产组筛选读写 ＋ `components/TargetsPanel.tsx` 合并表 ＋ `components/EnterprisePanel.tsx`
   企业页签（含采集进度行）＋ 原 `pages/enterprise/components/` 的弹窗、股权树、备案查询与原
@@ -346,7 +442,6 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   assets/projects 双权限回落），且按调用方可读源逐段过滤；
   `vuln_scan`/`bruteforce`/`full` 巡航另需 `scans:run`（新建按请求值、更新/启用按更新后终值判定）。
   `list_seeds` 标废弃指向 `list_collection_targets`，旧工具不删。
-
 ## 6. 约定（✅ 沿用基座）
 
 ### 6.1 后端

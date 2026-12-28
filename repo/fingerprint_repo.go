@@ -84,6 +84,10 @@ type FpHit struct {
 // FingerprintRepo 是指纹规则与命中的唯一数据入口。
 type FingerprintRepo interface {
 	ListRules(ctx context.Context, enabledOnly bool) ([]*FpRule, error)
+	// ListExpressionRules 取 expression 非空的规则（探测侧 expression 通道的求值输入）。
+	// 与 ListRules 分开：ListRules 只返回治理域可执行的条件树规则，另有两个调用方
+	//（旧版治理列表、组件 CVE 的产品名来源）依赖「不含 expression 规则」这个口径。
+	ListExpressionRules(ctx context.Context, enabledOnly bool) ([]*FpRule, error)
 	// ListRulesFiltered 供旧的扁平规则列表使用（分类精确 + 名称模糊 + 分页）。
 	ListRulesFiltered(ctx context.Context, category, keyword string, page, pageSize int) ([]*FpRule, int64, error)
 	// ListRulesPage 供指纹库页面使用：覆盖 expression 规则，按名称/分类/来源/启用态过滤。
@@ -143,13 +147,30 @@ func scanFpRule(row pgx.Row) (*FpRule, error) {
 func (r *fingerprintRepo) ListRules(ctx context.Context, enabledOnly bool) ([]*FpRule, error) {
 	// 只取「治理域可执行」的规则：有条件树，或旧版扁平 rules 非空。
 	// T10 同步进来的指纹规则（fingers 生态与种子）只有 expression（供 reconkit 引擎用），
-	// 在这里没有求值器，排除掉可避免治理列表膨胀与每轮扫描空转。
+	// 不在这个列表里——它们由 ListExpressionRules 取，探测侧经 DSLEngine 求值
+	//（service/fingerprint_service.go Match 的 expression 通道）。
 	q := `select ` + fpRuleColumns + ` from fingerprint_rules
 	      where (condition_tree is not null or rules <> '[]'::jsonb)`
 	if enabledOnly {
 		q += ` and enabled`
 	}
 	q += ` order by name`
+	return r.listRulesWith(ctx, q)
+}
+
+// ListExpressionRules 取 expression 非空的规则（fingers 快照、种子、模板仓、learned 都是这一形态）。
+// 治理页手工建的规则可能同时带条件树与 expression，两边都会被取到，由调用方按 ID 去重。
+func (r *fingerprintRepo) ListExpressionRules(ctx context.Context, enabledOnly bool) ([]*FpRule, error) {
+	q := `select ` + fpRuleColumns + ` from fingerprint_rules
+	      where coalesce(expression, '') <> ''`
+	if enabledOnly {
+		q += ` and enabled`
+	}
+	q += ` order by name`
+	return r.listRulesWith(ctx, q)
+}
+
+func (r *fingerprintRepo) listRulesWith(ctx context.Context, q string) ([]*FpRule, error) {
 	rows, err := r.r.pool.Query(ctx, q)
 	if err != nil {
 		return nil, err
@@ -408,6 +429,10 @@ func (r *fingerprintRepo) ListHits(ctx context.Context, siteID int64) ([]*FpHit,
 // 结论冲掉；零命中探测（tech 为空）更不能把既有技术栈抹成 []——
 // 118 站仅 7 站技术栈可见的主因。代价是 tech 只增不减，过期词条随
 // 站点生命周期清理（统一词汇的深度方案见派单 20261031 工单 02）。
+//
+// 有命中时同时置 tech_status='done'（2026-12-28 起）：这一列表示「指纹识别已跑过」，
+// 此前只有扫描侧 ImportRecords 与 Auth-Portal 打标两处写它，探测路径命中了也翻不了状态；
+// 零命中分支维持现状，不抹已有状态（与 ImportRecords「有技术栈才置 done」同口径）。
 func (r *fingerprintRepo) UpdateSiteProfile(ctx context.Context, siteID int64, title, server string, tech []string) error {
 	if len(tech) == 0 {
 		if title == "" {
@@ -425,7 +450,8 @@ func (r *fingerprintRepo) UpdateSiteProfile(ctx context.Context, siteID int64, t
 		update sites
 		   set title = case when $2 <> '' then $2 else title end,
 		       tech = (select coalesce(jsonb_agg(distinct e order by e), '[]'::jsonb)
-		                 from jsonb_array_elements_text(sites.tech || $3::jsonb) e)
+		                 from jsonb_array_elements_text(sites.tech || $3::jsonb) e),
+		       tech_status = 'done'
 		 where id = $1`, siteID, title, techJSON)
 	return err
 }

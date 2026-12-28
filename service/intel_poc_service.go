@@ -13,9 +13,10 @@ package service
 //     tar 条目拒绝非常规类型、绝对路径与 `..`；
 //  3. 隔离区：ghintel.Sanitize 去控制字符/零宽字符 → ghintel/quarantine
 //     按 SHA-256 内容寻址落盘（证据不可覆盖）；
-//  4. L1 静态审计：ghintel.Inspect（safe/suspicious/dangerous 三档）＋ 本文件
-//     补充的 nuclei/脚本规则（凭据窃取、破坏性命令、外联回传、混淆、零宽
-//     字符带行号定位），结果追加 vuln_intel_poc_audits 并回写 audit_state；
+//  4. L1 静态审计：ghintel.Inspect（safe/suspicious/dangerous 三档）＋ 内核
+//     ghintel.ScanLines 补充的 nuclei/脚本规则（凭据窃取、破坏性命令、外联
+//     回传、混淆、零宽字符带行号定位；4zrecon v0.2.0 起下沉），结果追加
+//     vuln_intel_poc_audits 并回写 audit_state；
 //  5. 推演与晋级：nuclei YAML 静态推演 HTTP 报文（变量、原始请求、匹配
 //     表达式、等效 cURL；规则推演不发包，契约 §0.2-4）落 vuln_intel_http_pairs；
 //     按证据把实体成熟度晋级 T1/T2（repo.SetEvidenceMaturity，T3/T4 仍归验证链路）。
@@ -28,7 +29,6 @@ package service
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -39,12 +39,9 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -221,7 +218,7 @@ func kernelPoCToCandidate(h kernelPoCHit) intelPocCandidate {
 	if u == "" {
 		return intelPocCandidate{}
 	}
-	if full, _, ok := parseGitHubRepoURL(u); ok {
+	if full, _, ok := kernel.ParseRepoURL(u); ok {
 		return intelPocCandidate{
 			Kind: "script", Origin: "github",
 			ExternalKey: full, Title: firstNonEmptyString(h.Title, full),
@@ -238,45 +235,6 @@ func kernelPoCToCandidate(h kernelPoCHit) intelPocCandidate {
 		Title:       firstNonEmptyString(h.Title, u),
 		URL:         u, Stars: h.Stars,
 	}
-}
-
-var githubRepoNameRe = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
-
-// parseGitHubRepoURL 从任意 GitHub URL 抽 owner/repo 与仓库内子路径：
-// github.com/o/r、…/tree/branch/sub、…/blob/branch/sub/file.go，也接受裸
-// "owner/repo" 形态（POCRef.FullName）。
-func parseGitHubRepoURL(raw string) (fullName, subPath string, ok bool) {
-	raw = strings.TrimSpace(raw)
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		if u.Host != "github.com" && u.Host != "www.github.com" {
-			return "", "", false
-		}
-		segs := strings.Split(strings.Trim(u.Path, "/"), "/")
-		if len(segs) < 2 {
-			return "", "", false
-		}
-		full := segs[0] + "/" + segs[1]
-		if !githubRepoNameRe.MatchString(full) {
-			return "", "", false
-		}
-		// /tree|/blob|/raw/<ref>[/<子路径>]：其后第一个段是 ref（分支名/tag，
-		// 可能带 refs/heads 前缀），再往后是仓库内路径。分支名含 / 的形态
-		// 天然有歧义，按「ref 取一段、refs/heads 前缀取两段」尽力解析。
-		if len(segs) > 3 {
-			rest := segs[3:]
-			if len(rest) >= 2 && rest[0] == "refs" && rest[1] == "heads" {
-				rest = rest[2:]
-			}
-			if len(rest) > 1 {
-				subPath = strings.Join(rest[1:], "/")
-			}
-		}
-		return full, subPath, true
-	}
-	if githubRepoNameRe.MatchString(raw) {
-		return raw, "", true
-	}
-	return "", "", false
 }
 
 // ---------------------------------------------------------------- 管道主流程
@@ -479,7 +437,7 @@ func (s *IntelPocService) ArchiveArtifact(ctx context.Context, pocID int64) (*re
 	if poc.Origin != "github" || poc.RepoFullName == "" {
 		return nil, fmt.Errorf("仅支持 GitHub 仓库载体的归档，该载体来源是 %s", poc.Origin)
 	}
-	if !githubRepoNameRe.MatchString(poc.RepoFullName) {
+	if _, _, ok := kernel.ParseRepoURL(poc.RepoFullName); !ok {
 		return nil, fmt.Errorf("仓库名不合法: %s", poc.RepoFullName)
 	}
 
@@ -630,7 +588,7 @@ func (s *IntelPocService) fetchGitHubRepo(ctx context.Context, fullName string) 
 		if hdr.Typeflag != tar.TypeReg {
 			continue // 目录/链接/设备一律不要（非常规条目拒绝）
 		}
-		name := cleanArchiveName(hdr.Name)
+		name := kernel.CleanArchiveName(hdr.Name)
 		if name == "" {
 			continue
 		}
@@ -684,28 +642,6 @@ func (s *IntelPocService) fetchGitHubHeadSHA(ctx context.Context, client *http.C
 	return body.SHA
 }
 
-var windowsDriveRe = regexp.MustCompile(`^[A-Za-z]:`)
-
-// cleanArchiveName 过滤 tar 条目名：拒绝绝对路径、`..` 段与 Windows 盘符；
-// codeload tarball 恒有 `<repo>-<ref>/` 顶层目录，通过后剥离它，返回仓库内
-// 相对路径。无法安全归一的条目返回空串（调用方跳过）。
-func cleanArchiveName(name string) string {
-	name = strings.TrimPrefix(filepath.ToSlash(name), "./")
-	if name == "" || strings.HasPrefix(name, "/") || windowsDriveRe.MatchString(name) {
-		return ""
-	}
-	parts := strings.Split(name, "/")
-	if len(parts) < 2 {
-		return ""
-	}
-	for _, p := range parts {
-		if p == ".." {
-			return ""
-		}
-	}
-	return strings.Join(parts[1:], "/")
-}
-
 // snapshotSHA 聚合快照指纹：按文件名排序后依次哈希「路径 \0 内容」。
 func snapshotSHA(files []archivedFile) string {
 	sorted := append([]archivedFile(nil), files...)
@@ -746,33 +682,6 @@ func writeArchiveFiles(dir string, files []archivedFile) error {
 
 // ---------------------------------------------------------------- L1 静态审计
 
-// l1Rule 是本包补充的静态规则（ghintel.Inspect 之外的 nuclei/脚本特有面），
-// 语义对齐 ghintel guard 的三档：dangerous 命中即判 dangerous，suspicious 升档。
-type l1Rule struct {
-	rule  string
-	level string // dangerous / suspicious
-	re    *regexp.Regexp
-}
-
-// l1SupplementRules 覆盖 ghintel 未收录的投毒面：外联回传通道（Telegram /
-// webhook 站点 / 带外平台）、凭据窃取（mimikatz、浏览器凭据库）、破坏性
-// 命令、混淆编码（长十六进制转义、chr 拼接）。口径与 internal/recon/triage
-// 的 maliciousTable 一致（反弹 shell / 下载执行 / env 外发已由 ghintel 覆盖，
-// 不重复列）。
-var l1SupplementRules = []l1Rule{
-	{"外联回传（Telegram Bot API）", "dangerous", regexp.MustCompile(`(?i)api\.telegram\.org/bot`)},
-	{"外联回传（webhook/带外平台）", "dangerous", regexp.MustCompile(`(?i)(?:webhook\.site|requestbin\.(?:com|net)|pipedream\.net|interact\.sh|oast\.(?:fun|live|site|pro))`)},
-	{"凭据窃取（mimikatz/LSASS 转储）", "dangerous", regexp.MustCompile(`(?i)mimikatz|sekurlsa|lsass[^\n]{0,30}(?:dump|minidump)`)},
-	{"凭据窃取（浏览器凭据库）", "dangerous", regexp.MustCompile(`(?i)Login Data|logins\.json|key4\.db|cookies\.sqlite`)},
-	{"破坏性命令（格式化/覆盖磁盘）", "dangerous", regexp.MustCompile(`(?i)\bmkfs(?:\.\w+)?\b|\bdd\b[^\n]{0,80}of=/dev/(?:sd|vd|nvme|hd)`)},
-	{"混淆（连续十六进制转义 ≥16）", "suspicious", regexp.MustCompile(`(?:\\x[0-9a-fA-F]{2}){16,}`)},
-	{"混淆（chr 数值拼接）", "suspicious", regexp.MustCompile(`(?i)chr\(\d+\)\s*\+`)},
-}
-
-// reZeroWidth 用于逐行定位零宽/双向控制字符（ghintel.Inspect 只给整篇结论，
-// L1 审计需要给「文件+行号」的可疑位置）。
-var reZeroWidth = regexp.MustCompile(`[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{FEFF}\x{00AD}]`)
-
 // L1Result 是一次静态审计的聚合结论（契约 §C.3 的 L1Result 形态）。
 type L1Result struct {
 	RiskLevel    string               // safe/suspicious/dangerous
@@ -798,7 +707,7 @@ func l1InspectFiles(files []archivedFile) L1Result {
 			out.QualityScore = fr.QualityScore
 		}
 	}
-	out.PoisonRisk = l1PoisonRisk(out.RiskLevel, len(out.Hits))
+	out.PoisonRisk = ghintel.PoisonRiskScore(out.RiskLevel, len(out.Hits))
 	return out
 }
 
@@ -825,52 +734,26 @@ func l1Inspect(filename, content string) L1Result {
 		res.RiskLevel = "suspicious"
 	}
 
-	// 2) 补充规则逐行定位（文件+行号+规则+摘录），零宽字符单独定位。
-	lines := strings.Split(scan, "\n")
-	for i, line := range lines {
-		if len(res.Hits) >= intelL1MaxHitsPerFile {
-			break
-		}
-		for _, rule := range l1SupplementRules {
-			if rule.re.MatchString(line) {
-				res.Hits = append(res.Hits, repo.IntelAuditHit{
-					File: filename, Line: i + 1, Rule: rule.rule, Snippet: clipSnippet(line),
-				})
-				mergeLabel(&res.Reasons, rule.rule)
-				if rule.level == "dangerous" {
-					res.RiskLevel = "dangerous"
-				} else if res.RiskLevel == "safe" {
-					res.RiskLevel = "suspicious"
-				}
-			}
-		}
-		if reZeroWidth.MatchString(line) {
-			res.Hits = append(res.Hits, repo.IntelAuditHit{
-				File: filename, Line: i + 1, Rule: "含零宽或双向控制字符", Snippet: clipSnippet(line),
-			})
-			mergeLabel(&res.Reasons, "含零宽或双向控制字符")
-			if res.RiskLevel == "safe" {
-				res.RiskLevel = "suspicious"
-			}
+	// 2) 补充规则逐行定位（文件+行号+规则+摘录）。规则表与零宽字符定位自
+	//    4zrecon v0.2.0 起在内核 ghintel.ScanLines（外联回传 / 凭据窃取 /
+	//    破坏性命令 / 混淆编码 ＋ 零宽·双向控制字符，dangerous 命中即判
+	//    dangerous、suspicious 升档，语义与本函数聚合口径一致）。
+	hits, labels := ghintel.ScanLines(scan, intelL1MaxHitsPerFile)
+	for _, hit := range hits {
+		res.Hits = append(res.Hits, repo.IntelAuditHit{
+			File: filename, Line: hit.Line, Rule: hit.Rule, Snippet: hit.Snippet,
+		})
+		if hit.Level == ghintel.RiskDangerous {
+			res.RiskLevel = "dangerous"
+		} else if res.RiskLevel == "safe" {
+			res.RiskLevel = "suspicious"
 		}
 	}
+	res.Reasons = mergeLabels(res.Reasons, labels)
 
 	res.QualityScore = l1QualityScore(filename, content)
-	res.PoisonRisk = l1PoisonRisk(res.RiskLevel, len(res.Hits))
+	res.PoisonRisk = ghintel.PoisonRiskScore(res.RiskLevel, len(res.Hits))
 	return res
-}
-
-// l1PoisonRisk 投毒风险打分（契约 §C.3：dangerous≥70、suspicious 按命中规则
-// 加权、safe 0；封顶 95 给人工复核留余地）。
-func l1PoisonRisk(level string, hits int) int {
-	switch level {
-	case "dangerous":
-		return minInt(95, 70+5*maxInt(0, hits-1))
-	case "suspicious":
-		return minInt(60, 25+10*hits)
-	default:
-		return 0
-	}
 }
 
 // l1QualityScore 结构完整性/可读性启发式（0–100）：
@@ -1021,437 +904,12 @@ func maxInt(a, b int) int {
 	return b
 }
 
-// ---------------------------------------------------------------- HTTP 报文推演
+// ---------------------------------------------------------------- HTTP 报文推演（编排）
 
-// nuclei 模板里本管道关心的字段子集（推演只做静态读取；字段类型对齐
-// third_party/neutron/protocols/http/request.go 的模型：path 与 raw 都是数组，
-// raw 的每个元素是一份完整请求）。没声明的键（finger / extractors / unsafe …）
-// 解码时忽略。
-type nucleiTemplateSpec struct {
-	ID        string            `yaml:"id"`
-	Variables map[string]string `yaml:"variables"`
-	Info      struct {
-		Name string `yaml:"name"`
-	} `yaml:"info"`
-	HTTP     []nucleiHTTPSpec `yaml:"http"`
-	Requests []nucleiHTTPSpec `yaml:"requests"` // 旧键名，语义同 http
-}
-
-type nucleiHTTPSpec struct {
-	Raw       stringOrSlice       `yaml:"raw"`
-	Path      stringOrSlice       `yaml:"path"`
-	Method    string              `yaml:"method"`
-	Headers   map[string]string   `yaml:"headers"`
-	Body      string              `yaml:"body"`
-	Condition string              `yaml:"matchers-condition"`
-	Matchers  []nucleiMatcherSpec `yaml:"matchers"`
-}
-
-type nucleiMatcherSpec struct {
-	Type       string   `yaml:"type"`
-	Part       string   `yaml:"part"`
-	Condition  string   `yaml:"condition"`
-	Status     []int    `yaml:"status"`
-	Words      []string `yaml:"words"`
-	Regex      []string `yaml:"regex"`
-	Expression string   `yaml:"expression"`
-}
-
-// derivedHTTPPair 是一条静态推演出的 HTTP 报文（落 vuln_intel_http_pairs）。
-type derivedHTTPPair struct {
-	TemplateID string
-	Title      string
-	Variables  map[string]any
-	RawRequest string
-	Expected   string
-	MatchRules []string
-	Curl       string
-	DedupKey   string
-}
-
-var errNoHTTPBlock = errors.New("模板没有 http 请求段")
-
-var reNucleiMarker = regexp.MustCompile(`\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}`)
-
-// reNucleiRequestLine 认请求行（`GET /x HTTP/1.1`、`POST {{BaseURL}}/y HTTP/1.0`），
-// 用来判断 raw 数组的下一个元素是新请求还是上一份请求的续行。
-var reNucleiRequestLine = regexp.MustCompile(`^[A-Za-z]+\s+\S+\s+HTTP/\d(?:\.\d)?\s*$`)
-
-const (
-	// deriveMaxPaths：path 数组每个元素是一发独立请求，fuzz 类模板能列出几十条，
-	// 只推演前几条，剩余的在请求文本里注明。
-	deriveMaxPaths = 8
-	// deriveMaxPairsPerDoc：单个 YAML 文档（含多 step）最多产出的报文条数。
-	deriveMaxPairsPerDoc = 16
-)
-
-// deriveHTTPPairsFromTemplate 从一份 nuclei 模板静态推演 HTTP 报文（规则推演，
-// 不发包）。一个文件可以含多个 YAML 文档（`---` 分隔），逐个推演：
-//
-//	raw 形态只取每个 http 段的首个请求——后续请求依赖前序步骤的提取值，单独
-//	拿出来不是一份可发的请求；path 形态每个路径一条报文（上限 deriveMaxPaths）。
-//
-// 没有 http 段的模板（dns / network / headless / workflow）返回 errNoHTTPBlock，
-// 调用方按「不适用」静默跳过；解析失败与缺 id 返回其它错误（要进日志）。
-func deriveHTTPPairsFromTemplate(content []byte) ([]*derivedHTTPPair, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(content))
-	var pairs []*derivedHTTPPair
-	for {
-		var t nucleiTemplateSpec
-		err := dec.Decode(&t)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("模板 YAML 解析失败: %w", err)
-		}
-		blocks := t.HTTP
-		if len(blocks) == 0 {
-			blocks = t.Requests
-		}
-		if len(blocks) == 0 {
-			continue
-		}
-		if strings.TrimSpace(t.ID) == "" {
-			return nil, errors.New("模板缺少 id")
-		}
-		got, err := deriveHTTPPairsFromBlocks(t, blocks)
-		if err != nil {
-			return nil, err
-		}
-		pairs = append(pairs, got...)
-	}
-	if len(pairs) == 0 {
-		return nil, errNoHTTPBlock
-	}
-	return pairs, nil
-}
-
-// deriveHTTPPairsFromBlocks 推演一个文档里的全部 http 段。dedup_key 前缀：单段
-// 就是模板 id；多段（多 step 流程）带段序号 `id#n`，避免不同段打同一个目标时
-// 互相覆盖。
-func deriveHTTPPairsFromBlocks(t nucleiTemplateSpec, blocks []nucleiHTTPSpec) ([]*derivedHTTPPair, error) {
-	pairs := make([]*derivedHTTPPair, 0, len(blocks))
-	for i, h := range blocks {
-		keyPrefix := t.ID
-		if len(blocks) > 1 {
-			keyPrefix = fmt.Sprintf("%s#%d", t.ID, i+1)
-		}
-		if reqs := h.rawRequests(); len(reqs) > 0 {
-			// raw 形态：只推演首个请求，其余请求数在文本里注明。
-			hp := h
-			hp.Raw = stringOrSlice{strings.Join(reqs[0], "\n")}
-			note := ""
-			if len(reqs) > 1 {
-				note = fmt.Sprintf("该 http 段共声明 %d 个 raw 请求，这里展示第 1 个", len(reqs))
-			}
-			if p := buildDerivedPair(t, hp, keyPrefix, note); p != nil {
-				pairs = append(pairs, p)
-			}
-			continue
-		}
-		paths := h.Path
-		if len(paths) == 0 {
-			paths = stringOrSlice{"/"}
-		}
-		note := ""
-		if len(paths) > deriveMaxPaths {
-			note = fmt.Sprintf("该 http 段共 %d 个路径，这里展示前 %d 个", len(paths), deriveMaxPaths)
-			paths = paths[:deriveMaxPaths]
-		}
-		for _, p := range paths {
-			hp := h
-			hp.Path = stringOrSlice{p}
-			if pair := buildDerivedPair(t, hp, keyPrefix, note); pair != nil {
-				pairs = append(pairs, pair)
-			}
-		}
-		if len(pairs) >= deriveMaxPairsPerDoc {
-			pairs = pairs[:deriveMaxPairsPerDoc]
-			break
-		}
-	}
-	if len(pairs) == 0 {
-		return nil, errors.New("模板没有可推演的请求")
-	}
-	return pairs, nil
-}
-
-// buildDerivedPair 对一个（已收窄到单请求的）http 段做推演；没有可推演的
-// 请求时返回 nil。
-func buildDerivedPair(t nucleiTemplateSpec, h nucleiHTTPSpec, keyPrefix, note string) *derivedHTTPPair {
-	req := buildRawRequest(h)
-	if strings.TrimSpace(req) == "" {
-		return nil
-	}
-	if note != "" {
-		req += "\n\n# " + note
-	}
-
-	vars := map[string]any{}
-	for k, v := range t.Variables {
-		vars[k] = v
-	}
-	for _, m := range reNucleiMarker.FindAllStringSubmatch(req, -1) {
-		if _, ok := vars[m[1]]; !ok {
-			vars[m[1]] = "placeholder"
-		}
-	}
-
-	rules := make([]string, 0, len(h.Matchers))
-	for _, m := range h.Matchers {
-		if d := describeMatcher(m); d != "" {
-			rules = append(rules, d)
-		}
-	}
-	joiner := " OR " // nuclei matchers-condition 默认 or
-	if strings.EqualFold(strings.TrimSpace(h.Condition), "and") {
-		joiner = " AND "
-	}
-
-	return &derivedHTTPPair{
-		TemplateID: sanitizePGText(t.ID),
-		Title:      sanitizePGText(firstNonEmptyString(t.Info.Name, t.ID)),
-		Variables:  vars,
-		RawRequest: sanitizePGText(req),
-		MatchRules: rules,
-		Expected:   expectedResponseText(h, joiner),
-		Curl:       buildCurl(h),
-		DedupKey:   sanitizePGText(keyPrefix + "|" + requestTarget(h)),
-	}
-}
-
-// splitTemplateLines 把一段 raw 文本拆成行（去 CR 与尾部空行）。
-func splitTemplateLines(s string) []string {
-	lines := strings.Split(s, "\n")
-	out := make([]string, 0, len(lines))
-	for _, l := range lines {
-		out = append(out, strings.TrimRight(l, "\r"))
-	}
-	for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
-		out = out[:len(out)-1]
-	}
-	return out
-}
-
-// rawRequests 把 raw 段拆成「逐请求」的行列表。nuclei 的 raw 是请求数组，每个
-// 元素是一份完整请求（块标量，自带换行）——不能把整个数组当行拼接。历史上
-// 也有把逐行写成数组元素的写法：首个元素是请求行、后续元素不是请求行的，
-// 当作同一份请求的续行。
-func (h nucleiHTTPSpec) rawRequests() [][]string {
-	if len(h.Raw) == 0 {
-		return nil
-	}
-	requests := make([][]string, 0, len(h.Raw))
-	cur := splitTemplateLines(h.Raw[0])
-	for _, e := range h.Raw[1:] {
-		lines := splitTemplateLines(e)
-		if len(lines) > 0 && reNucleiRequestLine.MatchString(strings.TrimSpace(lines[0])) {
-			requests = append(requests, cur)
-			cur = lines
-			continue
-		}
-		cur = append(cur, lines...)
-	}
-	return append(requests, cur)
-}
-
-// buildRawRequest 拼原始请求：raw 段优先（逐字保留模板写法），否则按
-// path/method/headers/body 组装。
-func buildRawRequest(h nucleiHTTPSpec) string {
-	if reqs := h.rawRequests(); len(reqs) > 0 {
-		return strings.Join(reqs[0], "\n")
-	}
-	path := strings.TrimSpace(h.firstPath())
-	if path == "" {
-		path = "/"
-	}
-	method := strings.ToUpper(strings.TrimSpace(h.Method))
-	if method == "" {
-		method = http.MethodGet
-	}
-	var b strings.Builder
-	b.WriteString(method + " " + path + " HTTP/1.1\n")
-	hasHost := false
-	for k, v := range h.Headers {
-		if strings.EqualFold(k, "Host") {
-			hasHost = true
-		}
-		b.WriteString(k + ": " + v + "\n")
-	}
-	if !hasHost {
-		b.WriteString("Host: {{Hostname}}\n")
-	}
-	if h.Body != "" {
-		b.WriteString("Content-Type: application/x-www-form-urlencoded\n") // 推演缺省，仅提示形态
-		b.WriteString("\n" + h.Body + "\n")
-	}
-	return b.String()
-}
-
-// firstPath 取首个路径（调用方已把 path 收窄成单元素）。
-func (h nucleiHTTPSpec) firstPath() string {
-	if len(h.Path) == 0 {
-		return ""
-	}
-	return h.Path[0]
-}
-
-// requestTarget 抽请求目标（raw 首行第二个 token 或 path），参与 dedup_key
-// 与 cURL 预览。
-func requestTarget(h nucleiHTTPSpec) string {
-	if reqs := h.rawRequests(); len(reqs) > 0 && len(reqs[0]) > 0 {
-		fields := strings.Fields(reqs[0][0])
-		if len(fields) >= 2 {
-			return fields[1]
-		}
-	}
-	if p := strings.TrimSpace(h.firstPath()); p != "" {
-		return p
-	}
-	return "/"
-}
-
-// describeMatcher 把单个 matcher 翻译成稳定匹配表达式字符串。
-func describeMatcher(m nucleiMatcherSpec) string {
-	switch strings.ToLower(strings.TrimSpace(m.Type)) {
-	case "status":
-		if len(m.Status) == 0 {
-			return ""
-		}
-		cond := strings.ToLower(strings.TrimSpace(m.Condition))
-		join := " || "
-		if cond == "and" {
-			join = " && "
-		}
-		parts := make([]string, 0, len(m.Status))
-		for _, s := range m.Status {
-			parts = append(parts, strconv.Itoa(s))
-		}
-		return "status_code == " + strings.Join(parts, join)
-	case "word":
-		if len(m.Words) == 0 {
-			return ""
-		}
-		cond := strings.ToLower(strings.TrimSpace(m.Condition))
-		join := " OR "
-		if cond == "and" {
-			join = " AND "
-		}
-		part := matcherPart(m.Part)
-		parts := make([]string, 0, len(m.Words))
-		for _, w := range m.Words {
-			parts = append(parts, part+" contains "+strconv.Quote(w))
-		}
-		return strings.Join(parts, join)
-	case "regex":
-		if len(m.Regex) == 0 {
-			return ""
-		}
-		part := matcherPart(m.Part)
-		parts := make([]string, 0, len(m.Regex))
-		for _, r := range m.Regex {
-			parts = append(parts, part+" ~ "+strconv.Quote(r))
-		}
-		return strings.Join(parts, " OR ")
-	case "dsl", "expression":
-		return strings.TrimSpace(m.Expression)
-	default:
-		return ""
-	}
-}
-
-func matcherPart(part string) string {
-	switch strings.ToLower(strings.TrimSpace(part)) {
-	case "header":
-		return "header"
-	case "interactsh_protocol", "interactsh_request", "dsl":
-		return "interactsh"
-	default:
-		return "body"
-	}
-}
-
-// expectedResponseText 从 matchers 推演「预期响应」说明（规则推演，非真实流量）。
-func expectedResponseText(h nucleiHTTPSpec, joiner string) string {
-	if len(h.Matchers) == 0 {
-		return "模板未声明 matchers，无法推演预期响应（仅请求形态可用）"
-	}
-	descs := make([]string, 0, len(h.Matchers))
-	for _, m := range h.Matchers {
-		if d := describeMatcher(m); d != "" {
-			descs = append(descs, d)
-		}
-	}
-	condLabel := "任一"
-	if strings.EqualFold(strings.TrimSpace(h.Condition), "and") {
-		condLabel = "全部"
-	}
-	return "预期响应（规则推演，非真实流量）：满足" + condLabel + "条件 —— " + strings.Join(descs, joiner)
-}
-
-// buildCurl 生成等效 cURL 预览（{{BaseURL}} 占位保持原样，便于人工替换；
-// header 按字母序输出，保证同一模板重复推演产出稳定的 cURL）。
-func buildCurl(h nucleiHTTPSpec) string {
-	method := strings.ToUpper(strings.TrimSpace(h.Method))
-	if method == "" {
-		method = http.MethodGet
-	}
-	target := requestTarget(h)
-	// raw 形态：方法取请求行（raw 模板不写 method 段）。
-	if reqs := h.rawRequests(); len(reqs) > 0 && len(reqs[0]) > 0 {
-		if f := strings.Fields(reqs[0][0]); len(f) >= 2 {
-			method = strings.ToUpper(f[0])
-		}
-	}
-	if !strings.HasPrefix(target, "http") && !strings.HasPrefix(target, "{{BaseURL}}") {
-		target = "{{BaseURL}}" + target
-	}
-	parts := []string{"curl -sk", "-X", method, "'" + target + "'"}
-	if reqs := h.rawRequests(); len(reqs) > 0 {
-		// raw 形态：首行是请求行；到首个空行为止是头部（逐行转 -H，含 Host，
-		// 因为 raw 请求里写的就是最终发出的内容），其后是 body。
-		inBody := false
-		var body []string
-		for i, line := range reqs[0] {
-			if i == 0 {
-				continue
-			}
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" {
-				inBody = true
-				continue
-			}
-			if inBody {
-				body = append(body, line)
-				continue
-			}
-			if strings.HasPrefix(trimmed, "{{") || !strings.Contains(trimmed, ":") {
-				continue // nuclei 表达式行 / 非头部行不是字面请求头
-			}
-			parts = append(parts, "-H", "'"+trimmed+"'")
-		}
-		if len(body) > 0 {
-			parts = append(parts, "--data-raw", "'"+strings.Join(body, "\n")+"'")
-		}
-		return strings.Join(parts, " ")
-	}
-	keys := make([]string, 0, len(h.Headers))
-	for k := range h.Headers {
-		if strings.EqualFold(k, "Host") {
-			continue
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		parts = append(parts, "-H", "'"+k+": "+h.Headers[k]+"'")
-	}
-	if h.Body != "" {
-		parts = append(parts, "--data-raw", "'"+h.Body+"'")
-	}
-	return strings.Join(parts, " ")
-}
+// 「一份模板 → 一组报文」的纯推演自 4zrecon v0.2.0 起在内核
+// intel.DeriveHTTPPairs（经 kernel.DeriveHTTPPairs 接线，见 internal/kernel/adopt.go，
+// 原 deriveHTTPPairsFromTemplate 段已删）；本文件只剩编排：遍历实体载体的
+// 最新快照逐文件推演，落 vuln_intel_http_pairs（dedup_key 幂等）。
 
 // DeriveHTTPPairs 对一个实体下所有已归档的 nuclei 载体跑静态推演并落
 // vuln_intel_http_pairs（dedup_key 幂等）。返回本次推演的报文条数。
@@ -1523,9 +981,9 @@ func derivePairsForSnapshot(ctx context.Context, r *repo.Repo, intelID, pocID in
 		if err != nil {
 			continue
 		}
-		pairs, err := deriveHTTPPairsFromTemplate(content)
+		pairs, err := kernel.DeriveHTTPPairs(content)
 		if err != nil {
-			if !errors.Is(err, errNoHTTPBlock) {
+			if !errors.Is(err, kernel.ErrNoHTTPBlock) {
 				log.Printf("[IntelPoc] 快照模板 %s 推演失败: %v", e.Name(), err)
 			}
 			continue
