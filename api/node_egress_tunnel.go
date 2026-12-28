@@ -93,12 +93,17 @@ var egressTunnels = struct {
 }{entries: map[string]*egressEntry{}}
 
 type egressEntry struct {
-	tunnelID    int64
+	tunnelID  int64
+	nodeID    string
+	localPort int
+	eng       *tunnel.Rem
+	restored  bool
+	// mu 守护下面两个字段：监督循环（30 秒一轮）与探测接口
+	// （POST /api/nodes/egress/:id/probe）会并发调用 superviseEgressEntry，
+	// 两条路径都只拿 egressTunnels.mu 取出指针，字段本身的读写要另外上锁。
+	mu sync.Mutex
+	// proxyNodeID 是这条出口在代理池里的行 ID（监督落库时从隧道记录同步）。
 	proxyNodeID int64
-	nodeID      string
-	localPort   int
-	eng         *tunnel.Rem
-	restored    bool
 	// link 是最近一次写回库的 LINK；引擎现场提取到新 LINK 时才重新加密落库。
 	link string
 }
@@ -378,7 +383,9 @@ func superviseEgressEntry(ctx context.Context, e *egressEntry, logf func(string,
 	tun, err := r.NodeTunnels().Get(ctx, e.tunnelID)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			go stopEgressTunnel(e.nodeID)
+			// 孤儿引擎的收尾含 repo 读写与进程操作：后台协程一律经 GoSafe 兜
+			// recover（AGENTS §6.1），这条路径可从探测接口并发触达。
+			service.GoSafe("egress-stop-orphan", func() { stopEgressTunnel(e.nodeID) })
 		} else {
 			logf("[egress] 读取隧道 %d 失败: %v", e.tunnelID, err)
 		}
@@ -391,12 +398,20 @@ func superviseEgressEntry(ctx context.Context, e *egressEntry, logf func(string,
 		logf("[egress] 写隧道 %d 的运行状态失败: %v", e.tunnelID, err)
 		return false
 	}
+	e.mu.Lock()
 	e.proxyNodeID = tun.ProxyNodeID
-	if link := e.eng.Record().Link; link != "" && link != e.link {
+	e.mu.Unlock()
+	link := e.eng.Record().Link
+	e.mu.Lock()
+	unchanged := link == "" || link == e.link
+	e.mu.Unlock()
+	if !unchanged {
 		if err := svc.UpdateLink(ctx, e.tunnelID, link); err != nil {
 			logf("[egress] 隧道 %d 的新链接落库失败: %v", e.tunnelID, err)
 		} else {
+			e.mu.Lock()
 			e.link = link
+			e.mu.Unlock()
 		}
 	}
 	return true
@@ -541,7 +556,9 @@ func restoreEgressTunnel(tun *repo.NodeTunnel, spec *service.TunnelSpec, node *m
 	}
 	if link := eng.Record().Link; link != "" && link != spec.Link {
 		if err := svc.UpdateLink(context.Background(), tun.ID, link); err == nil {
+			entry.mu.Lock()
 			entry.link = link
+			entry.mu.Unlock()
 		}
 	}
 	st, probe := egressStatusOf(eng, true)

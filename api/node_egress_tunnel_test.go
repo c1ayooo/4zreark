@@ -44,8 +44,9 @@ func TestMain(m *testing.M) {
 
 // fakeRemMain 充当出口型 rem 客户端：解析 -c 与 -l，在 -l 的地址上起带凭据的 SOCKS5
 // 并一直服务到被杀。LINK 带 STALE 标记时活一小会儿再以「all control streams closed」
-// 退出——目标机服务端重启后旧 LINK 就是这个表现。输出里故意回显 LINK 与凭据（真 rem
-// 出错时也会），供日志脱敏用例断言。
+// 退出——目标机服务端重启后旧 LINK 就是这个表现；退出时机以观察者
+// （startFakeRemKiller）的定时击杀为准，这里的 400ms 睡眠只是观察者失效时的兜底。
+// 输出里故意回显 LINK 与凭据（真 rem 出错时也会），供日志脱敏用例断言。
 func fakeRemMain(args []string) int {
 	link, listen := "", ""
 	for i := 0; i+1 < len(args); i++ {
@@ -278,6 +279,9 @@ func TestStartEgressTunnelNotReadyLeavesNothingBehind(t *testing.T) {
 	}
 	defer busy.Close()
 	spec := egressTestSpec("eg-3", relayPort, busy.Addr().(*net.TCPAddr).Port, key)
+	// 客户端起来又退出（bind 失败）须落在稳定窗内才被记成 NotReady；死亡时刻由
+	// 观察者按出口端口锚定（-race 下假客户端初始化要 ~1s，自然死亡会漂出 800ms 窗）。
+	startFakeRemKiller(t, "@"+egressLoopbackHost+":"+strconv.Itoa(spec.LocalPort))
 	runner := &fakeRunner{link: tunnelLink(key, relayPort)}
 	bin, _ := remBinaryLocator()
 	logPath := f.logPath("eg-3")
@@ -345,7 +349,11 @@ func TestRestoreEgressTunnel(t *testing.T) {
 	}
 	stopEgressTunnel("eg-r")
 
-	// LINK 已失效：客户端起来又退出（all control streams closed）
+	// LINK 已失效：客户端起来又退出（all control streams closed）。死亡时刻由
+	// 观察者锚定（进程一出现就安排 fakeKillGrace 后杀掉），不依赖假客户端自己的
+	// 400ms 睡眠——-race 下子进程初始化慢，内部定时会漂出稳定窗，把「起来又退出」
+	// 误判成「暂未跑起来」。
+	startFakeRemKiller(t, "wrapper=STALE")
 	stale := egressTestSpec("eg-s", relayPort, freePort(t), key)
 	stale.Link = "tcp://" + key + ":@127.0.0.1:" + strconv.Itoa(relayPort) + "?wrapper=STALE"
 	rec2, err := sealTunnelForTest(stale)
