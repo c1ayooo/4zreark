@@ -323,6 +323,17 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `api/collection_overview_handler.go`、编排 `service/collection_overview_service.go`（仓储经
   `CollectionOverviewStore` 接口注入，单测用假实现不连库）、SQL 只在 `repo/collection_overview_repo.go`；
   路由契约 `docs/contracts/project-detail.md`。
+- MCP 采集目标与巡航工具组（2026-12-28，信息收集模块重设计 D 环节；契约
+  [docs/contracts/collection-mcp.md](docs/contracts/collection-mcp.md)）：工具定义
+  `service/mcp_tools_collection.go`（`list_collection_targets` / `collect_seeds` /
+  `set_seed_enabled` / `list_cruises` / `upsert_cruise`，挂 `toolRegistry` 第十组）；
+  服务接缝 `service/governance_collection_service.go`（治理域采集目标合并表与种子启停）、
+  `service/cruise_query_service.go`（`CruiseService.ListCruisesByProject`）；底层
+  `repo/collection_targets_repo.go`（三表 UNION 合并视图）与 `SeedRepo.SetSeedEnabled`
+  沿用预登记实现。scope 决策：巡航并入治理域（`governance:read/write`，不新增 cruise
+  scope，目录文案已回写 `mcp_scopes.go`）；合并表是唯一 AnyScopes 工具，按调用方可读源
+  逐段过滤；`vuln_scan`/`bruteforce` 巡航另需 `scans:run`。`list_seeds` 标废弃指向
+  `list_collection_targets`，旧工具不删。
 
 ## 6. 约定（✅ 沿用基座）
 
