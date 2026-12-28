@@ -6,6 +6,7 @@ import TaskTemplatesDialog from '@/components/tasks/TaskTemplatesDialog'
 import { assetApi } from '@/api/assets'
 import { dictionaryApi } from '@/api/sources'
 import { nodeApi } from '@/api/nodes'
+import { proxyPoolApi } from '@/api/proxyPool'
 import { useToast } from '@/components/ui/use-toast'
 import { Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -106,6 +107,9 @@ export default function TaskCreateForm({
   const [templatesOpen, setTemplatesOpen] = useState(false)
   // 扫描节点：空 = 跟随默认节点（后端解析），填 node_id = 指定节点
   const [nodeId, setNodeId] = useState('')
+  // 任务出口（UI-DESIGN §6.24）：空 = 跟随三域策略；选了代理池里的 socks5 节点时端口扫描 /
+  // 目录扫描 / 爬虫经它出网。只是个引用，出口 URL 不进表单与任务配置
+  const [egressId, setEgressId] = useState(0)
 
   const templatesRes = useQuery({
     queryKey: ['task-templates'],
@@ -143,7 +147,15 @@ export default function TaskCreateForm({
     queryFn: () => nodeApi.getDefaultNode(),
     enabled: queriesEnabled,
   })
-  const nodeOptions = nodes.data?.data.list ?? []
+  // 代理型出口节点（type=proxy）不领任务，不出现在执行节点候选里
+  const nodeOptions = (nodes.data?.data.list ?? []).filter((n) => n.type !== 'proxy')
+  // 出口候选：代理池里的 socks5 节点（代理池是管理员接口，非管理员读不到时下拉给出提示）
+  const egressOptions = useQuery({
+    queryKey: ['proxy-pool-nodes', 'egress-options'],
+    queryFn: () => proxyPoolApi.listNodes({ page: 1, page_size: 100 }),
+    enabled: queriesEnabled,
+  })
+  const egressList = (egressOptions.data?.data ?? []).filter((n) => n.type === 'socks5')
   const defaultNodeLabel = defaultNode.data?.data?.node
     ? `默认节点（${defaultNode.data.data.node.name}）`
     : defaultNode.data?.data?.node_id
@@ -166,6 +178,7 @@ export default function TaskCreateForm({
     setTargetInput('')
     setProjectId(initialProjectId ?? 0)
     setNodeId('')
+    setEgressId(0)
   }
 
   // 添加直接输入的目标
@@ -281,6 +294,8 @@ export default function TaskCreateForm({
             config: configForBackend(j.config),
             // 未选节点时不带 node_id（跟随系统默认节点）
             ...(nodeId ? { nodeId } : {}),
+            // 未选出口时不带 egress_id（跟随三域策略）
+            ...(egressId ? { egressId } : {}),
           })
         } catch (e) {
           failed++
@@ -419,6 +434,32 @@ export default function TaskCreateForm({
         />
         <p className="text-xs text-muted-foreground">
           默认节点在「节点管理」设置；也可在创建任务时临时指定节点。
+        </p>
+      </div>
+
+      {/* 任务出口：不选 = 跟随三域策略（系统设置的代理池） */}
+      <div className="space-y-1.5">
+        <label className="text-sm font-medium">出口节点</label>
+        <Select
+          className="w-full"
+          value={egressId || 'policy'}
+          onChange={(v) => setEgressId(v === 'policy' ? 0 : Number(v))}
+          placeholder="跟随三域策略"
+          options={[
+            { value: 'policy', label: '跟随三域策略（系统设置 · 代理池）' },
+            ...egressList.map((n) => ({
+              value: String(n.id),
+              label: `${n.name}（socks5 · ${n.host}:${n.port}${n.source === 'tunnel' ? ' · 隧道' : ''}${n.enabled ? '' : ' · 已停用'}）`,
+              disabled: !n.enabled,
+            })),
+            ...(egressOptions.isError
+              ? [{ value: 'unavailable', label: '出口列表不可用（代理池仅管理员可读）', disabled: true }]
+              : []),
+          ]}
+        />
+        <p className="text-xs text-muted-foreground">
+          选了出口，端口扫描、目录扫描与爬虫的流量就从该 SOCKS5 出口发出（端口扫描只能 connect 探测）；
+          Go 原生探测仍走 scan 域策略。出口不可用时任务不会从本机发出流量，而是带着原因失败。
         </p>
       </div>
 

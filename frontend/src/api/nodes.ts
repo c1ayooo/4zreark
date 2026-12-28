@@ -59,7 +59,8 @@ export interface ScannerNode {
   ipAddress: string
   port: number
   status: 'online' | 'offline' | 'busy' | 'disabled' | 'error'
-  type: 'master' | 'worker' | 'general' | 'special' | 'internal' | 'local'
+  /** proxy = 代理型出口节点（目标机只跑 rem，不执行扫描，永不接任务） */
+  type: 'master' | 'worker' | 'general' | 'special' | 'internal' | 'local' | 'proxy'
   capabilities: string[]
   tags: string[]
   maxConcurrency: number
@@ -112,6 +113,10 @@ export interface DeployNodeInput {
   relay_port?: number
   tunnel_port?: number
   platform_port?: number
+  /** 节点类型：worker 执行型（默认）｜proxy 代理型（目标机只跑 rem，平台侧起 SOCKS5 出口） */
+  kind?: 'worker' | 'proxy'
+  /** 代理型：本机 SOCKS5 出口端口，留空自动分配 */
+  socks_port?: number
 }
 
 export interface DeployNodeResult {
@@ -121,6 +126,50 @@ export interface DeployNodeResult {
   os: string
   install_dir: string
   output: string
+  kind?: 'worker' | 'proxy'
+  /** 代理型接入的出口信息（凭据只有掩码；隧道密钥与 LINK 永不回传） */
+  tunnel?: {
+    backend: string
+    mode: string
+    id: number
+    relay_host: string
+    relay_port: number
+    socks_port: number
+    socks_username?: string
+    proxy_node?: { id: number; type: string; host: string; port: number }
+  }
+}
+
+/** 出口型隧道的运行状态（不含任何凭据）。 */
+export interface EgressTunnelStatus {
+  running: boolean
+  pid?: number
+  probe?: { ok: boolean; at: string; detail?: string }
+  restored?: boolean
+  /** 持久化的链接已失效，需重新接入 */
+  stale?: boolean
+  note?: string
+}
+
+/** 代理型出口节点的隧道记录（掩码视图）。 */
+export interface EgressTunnel {
+  id: number
+  node_id: string
+  node_name: string
+  mode: string
+  target_host: string
+  relay_port: number
+  local_port: number
+  /** 掩码（形如 e***）；明文永不回传 */
+  socks_username: string
+  has_socks_password: boolean
+  has_link: boolean
+  proxy_node_id?: number
+  proxy_node?: import('@/api/proxyPool').ProxyNode | null
+  status: EgressTunnelStatus
+  last_probe_at?: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface DefaultNodeResult {
@@ -236,6 +285,41 @@ export const nodeApi = {
 
   setDefaultNode: (nodeId: string): Promise<ApiResponse<{ node_id: string }>> =>
     api.put('/nodes/default', { node_id: nodeId }),
+
+  // 代理型出口节点（c 代理型节点）：出口列表 / 立即探测 / 删除（删除会停隧道并删掉代理型节点）
+  getEgressTunnels: async (): Promise<ApiResponse<{ list: EgressTunnel[]; total: number }>> => {
+    const response: ApiResponse<{ list: Record<string, unknown>[]; total: number }> =
+      await api.get('/nodes/egress')
+    const d = response.data || { list: [], total: 0 }
+    return {
+      ...response,
+      data: {
+        list: (d.list || []).map((t) => ({
+          id: t.id as number,
+          node_id: t.node_id as string,
+          node_name: t.node_name as string,
+          mode: t.mode as string,
+          target_host: t.target_host as string,
+          relay_port: t.relay_port as number,
+          local_port: t.local_port as number,
+          socks_username: t.socks_username as string,
+          has_socks_password: t.has_socks_password as boolean,
+          has_link: t.has_link as boolean,
+          proxy_node_id: t.proxy_node_id as number | undefined,
+          proxy_node: (t.proxy_node as EgressTunnel['proxy_node']) ?? null,
+          status: (t.status as EgressTunnelStatus) ?? { running: false },
+          last_probe_at: t.last_probe_at as string | null | undefined,
+          created_at: t.created_at as string,
+          updated_at: t.updated_at as string,
+        })),
+        total: d.total || 0,
+      },
+    }
+  },
+  probeEgressTunnel: (id: number): Promise<ApiResponse<{ id: number; running: boolean; ok: boolean; detail?: string; at: string }>> =>
+    api.post(`/nodes/egress/${id}/probe`),
+  deleteEgressTunnel: (id: number): Promise<ApiResponse<null>> =>
+    api.delete(`/nodes/egress/${id}`),
 
   // Plugins
   getPlugins: async (params?: PaginationParams & {
