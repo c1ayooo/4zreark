@@ -307,14 +307,15 @@ func domainStage(s *repo.TaskStageStats, domains int64) CollectionStage {
 	return stage
 }
 
-// normalizeTaskStageStatus 把 tasks.status 折成 stageStatus 认识的词：failed → error，
-// cancelled → canceled；其余（pending / running / completed / paused）原样返回。
+// normalizeTaskStageStatus 把 tasks.status 折成 stageStatus 认识的词：failed → error；
+// cancelled / paused 既不算进行中也不算成功记录，折成空串交给「有没有 completed」判定；
+// 其余（pending / running / completed）原样返回。
 func normalizeTaskStageStatus(status string) string {
 	switch status {
 	case "failed":
 		return "error"
-	case "cancelled":
-		return "canceled"
+	case "cancelled", "paused":
+		return ""
 	default:
 		return status
 	}

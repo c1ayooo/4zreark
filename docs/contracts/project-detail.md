@@ -58,13 +58,13 @@
 | `counts.vulns` | `vulnerabilities` 经 `task_id → tasks.project_id` 关联本组的行数（漏洞表无 `project_id`） |
 | `counts.pending` | `asset_candidates.status='pending'` ＋ `enterprise_candidates.status='candidate'` |
 | `stages[]` | 固定四项、固定顺序（enterprise → icp → engine → domain）；各自独立判定，不表示串行依赖 |
-| `stages[].status` | `running`（进行中作业数 > 0，子域阶段含排队中任务）｜`error`（最近一条失败）｜`done`（有成功记录）｜`idle`（从未跑过）；优先级 running > error > done > idle |
+| `stages[].status` | `running`（进行中作业数 > 0，子域阶段含排队中任务）｜`error`（最近一条失败：企业 / 备案表是 `status='error'`，任务是 `failed`）｜`done`（有成功记录，或最近一条是 `done` / `canceled`）｜`idle`（从未跑过）；优先级 running > error > done > idle。任务的 `cancelled` / `paused` 既不算进行中也不算成功记录，只看有没有 `completed` |
 | `stages[].found` | 企业征信＝`enterprise_entities` 行数；备案＝`icp_filings` 行数；测绘引擎＝`asset_candidates` 行数；子域＝站点去重 host 数 |
 | `stages[].running_jobs` | 企业征信＝`enterprise_jobs.status='running'`；备案＝`icp_queries.status in (queued,running)`；测绘引擎＝`seed_collection_jobs.status in (queued,running)`；子域＝`tasks.status in (pending,running)` |
-| `stages[].detail` | 失败原因（最近一条失败作业的 `error`）或进行中任务的当前模块名（`progress_details.current_module`），无则空串 |
+| `stages[].detail` | 失败原因（最近一条的 `error` / `last_error`，仅 `error` 态带出）；`running` 态：子域＝进行中任务的当前模块名（`progress_details.current_module` 原值，前端映射中文），测绘引擎＝`收集队列 N 个作业`；其余空串 |
 | `tasks[]` | 本组最近 5 条任务（`created_at` 倒序），供进度条「子域」阶段显示进行中任务 |
 | `cruises[]` | `cruise_tasks.project_id = :id` 的全部巡航（`updated_at` 倒序），**不含 `targets` / `config` / `digital`**；编辑前仍需 `GET /cruises/:id` 取全量 |
-| `cruises[].schedule_label` | 中文 cron 摘要（`service.CronScheduleLabel`）：`M H * * *`→`每天 HH:MM`；`M H * * D`→`每周X HH:MM`；`M H D * *`→`每月D日 HH:MM`；`0 * * * *`→`每小时`；`0 */N * * *`→`每 N 小时`；`*/N * * * *`→`每 N 分钟`；其余原样返回表达式 |
+| `cruises[].schedule_label` | 中文 cron 摘要（`service.CronScheduleLabel`）：`M H * * *`→`每天 HH:MM`；`M H * * D`→`每周X HH:MM`（D 支持 0–7 与 SUN…SAT）；`M H D * *`→`每月 D 日 HH:MM`；`0 * * * *`→`每小时`；`0 */N * * *`→`每 N 小时`；`*/N * * * *`→`每 N 分钟`；含列表 / 区间的表达式与其余形态原样返回 |
 | `running` | 任一阶段 `status == "running"`；前端据此决定是否每 5 秒轮询 |
 
 ### 1.2 错误
@@ -73,7 +73,7 @@
 | --- | --- | --- |
 | `id` 非法 | 400 | `非法资产组 ID` |
 | 资产组不存在 | 404 | `资产组不存在` |
-| 数据源读取失败 | 200 ＋ `ErrCodeDatabaseError` | `读取企业采集状态失败: …` 等中文上下文 |
+| 数据源读取失败 | 200 ＋ `ErrCodeDatabaseError` | 仓储层中文上下文：`统计资产组规模失败: …` / `统计企业采集阶段失败: …` / `统计备案查询阶段失败: …` / `统计发现轮阶段失败: …` / `统计信息收集任务阶段失败: …` / `读取资产组任务失败: …` / `读取资产组巡航失败: …`；不回半截响应 |
 
 ## 2. 端口聚合 `GET /api/projects/:id/ports`
 

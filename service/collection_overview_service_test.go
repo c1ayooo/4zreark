@@ -332,13 +332,21 @@ func TestCollectionOverviewStageDetails(t *testing.T) {
 	if s.Status != CollectionStageError || s.Detail != "节点离线" {
 		t.Errorf("子域 error 态应带最近一次失败原因：%+v", s)
 	}
-	// tasks 表的取消态拼作 cancelled，同样算「跑过」
+	// tasks 表的取消态拼作 cancelled：既不算进行中也不算成功记录——只有一条任务且被取消时是 idle，
+	// 有已完成任务才算 done（否则会亮绿点让人以为这一轮跑成了）
 	s = domainStage(&repo.TaskStageStats{LastStatus: "cancelled", Completed: 0}, 9)
+	if s.Status != CollectionStageIdle {
+		t.Errorf("最近一条任务被取消且无成功记录应为 idle，got %s", s.Status)
+	}
+	s = domainStage(&repo.TaskStageStats{LastStatus: "cancelled", Completed: 2}, 9)
 	if s.Status != CollectionStageDone {
-		t.Errorf("最近一条任务被取消应为 done，got %s", s.Status)
+		t.Errorf("最近一条被取消但有历史成功记录应为 done，got %s", s.Status)
 	}
 	if got := normalizeTaskStageStatus("running"); got != "running" {
 		t.Errorf("running 应原样返回，got %q", got)
+	}
+	if got := normalizeTaskStageStatus("paused"); got != "" {
+		t.Errorf("paused 应折成空串，got %q", got)
 	}
 }
 
