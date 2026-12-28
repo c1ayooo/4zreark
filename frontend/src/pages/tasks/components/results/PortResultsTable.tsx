@@ -1,8 +1,14 @@
 import { Tag } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { cn, formatDate } from '@/lib/utils'
-import { indexColumn, ResultTable, TAG_SECONDARY } from './shared'
+import { indexColumn, ResultTable, TAG_PRIMARY, TAG_SECONDARY } from './shared'
 import type { ResultsTableCtx } from './shared'
+
+// 端口结果 services 是端口扫描的服务标签（GuessService 口径），含 http/https 即视为识别出 Web 服务
+function hasWebService(item: Record<string, unknown>): boolean {
+  const services = (item.services as string[]) || []
+  return services.some((s) => typeof s === 'string' && s.toLowerCase().includes('http'))
+}
 
 export default function PortResultsTable({ ctx }: { ctx: ResultsTableCtx }) {
   const columns: ColumnsType<Record<string, unknown>> = [
@@ -44,7 +50,19 @@ export default function PortResultsTable({ ctx }: { ctx: ResultsTableCtx }) {
         )
       },
     },
+    {
+      title: 'Web 服务',
+      key: 'web',
+      width: 90,
+      render: (_, item) =>
+        hasWebService(item) ? (
+          <Tag className={cn(TAG_PRIMARY, 'text-xs')}>是</Tag>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
+    },
     { title: '时间', key: 'created_at', width: 160, className: 'text-muted-foreground', render: (_, item) => formatDate(item.created_at as string) },
   ]
-  return <ResultTable ctx={ctx} rowKey="ip" columns={columns} scrollX={900} />
+  // selectable=false：行键是 IP 不是结果 ID，多选了也无法批量删除
+  return <ResultTable ctx={ctx} rowKey="ip" columns={columns} scrollX={1000} selectable={false} />
 }
