@@ -49,9 +49,7 @@ require (
 	github.com/go-dedup/megophone v0.0.0-20170830025436-f01be21026f5 // indirect
 	github.com/go-dedup/simhash v0.0.0-20170904020510-9ecaca7b509c // indirect
 	github.com/go-dedup/text v0.0.0-20170907015346-8bb1b95e3cb7 // indirect
-	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/hashicorp/go-version v1.6.0 // indirect
-	go.mongodb.org/mongo-driver/v2 v2.7.0 // indirect
 )
 
 require (
@@ -156,5 +154,17 @@ require (
 	github.com/chainreactors/neutron v0.0.0-00010101000000-000000000000
 	github.com/go-sql-driver/mysql v1.6.0
 )
+
+// Web 控制面框架钉在并入 4zrouter 前的审计基线（gin v1.9.1 ＋ validator v10.14.0
+// ＋ gin-contrib/sse v0.1.0）：4zrouter@v1.0.0 的 require 清单会把 gin 经 MVS 顶到
+// v1.12.0，还直接 require validator v10.30.1 与 sse v1.1.0——validator 在请求绑定
+// 上是行为面变更，不能跟着升级。本仓只 import 4zrouter 的 pier/（不用 gin），钉回
+// 不影响它；未被任何包 import 的 mongo-driver/v2 与 goccy/go-yaml 两个间接依赖已
+// 随 tidy 出清。
+replace github.com/gin-gonic/gin => github.com/gin-gonic/gin v1.9.1
+
+replace github.com/go-playground/validator/v10 => github.com/go-playground/validator/v10 v10.14.0
+
+replace github.com/gin-contrib/sse => github.com/gin-contrib/sse v0.1.0
 
 replace github.com/chainreactors/neutron => ./third_party/neutron

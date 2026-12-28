@@ -349,7 +349,12 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `repo/node_tunnel_repo.go`；代理池里隧道行的处理（探活、编辑限制、删除拒绝）在
   `service/proxy_pool_service.go`；任务出口的内存态通道在 `internal/scanegress`，执行器接线在
   `service/task_egress.go`，派发在 `api/node_hub.go`；前端在 `pages/nodes/components/`
-  （`ProxyDeployFields`、`EgressNodesSection`）与节点页的类型切换。
+  （`ProxyDeployFields`、`EgressNodesSection`）与节点页的类型切换。依赖基线（AGENTS §9
+  登记，2026-12-28）：4zrouter@v1.0.0 的 require 清单会把 gin 经 MVS 顶到 v1.12.0，
+  还直接 require validator v10.30.1 与 sse v1.1.0（validator 在请求绑定上是行为面变更）；
+  本仓只 import 4zrouter 的 pier/（不用 gin），go.mod 以三条 replace 把 gin v1.9.1 ＋
+  validator v10.14.0 ＋ sse v0.1.0 钉回并入前的审计基线，未被任何包 import 的
+  mongo-driver/v2 与 goccy/go-yaml 两个间接依赖随 tidy 出清。
 - 情报模块开关管理面与高危待捕检索：`service/intel_module_settings.go`（全部 §C.12 键的定义表、
   校验与操作日志审计；`PUT /api/vuln-intel/settings` 的 `module` 对象）、`service/intel_hunt.go`（检索轮转）、
   `internal/kernel/hunt.go`（GitHub 检索适配）、`api/intel_v2_handler.go` 同文件复用；前端 `pages/intel/components/IntelSettingsModal.tsx`（仅管理员）。
