@@ -1,4 +1,4 @@
-import { Briefcase, Flame, LayoutGrid, Settings, Shield } from 'lucide-react'
+import { FileSearch, LayoutDashboard, Radar, Server, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 // 导航模型（docs/UI-DESIGN.md §3，2026-12-25 三层定案；2026-12-27 起工作区与成员页面按
@@ -11,6 +11,12 @@ import type { LucideIcon } from 'lucide-react'
 // /relations /assets/fingerprint-scores 六条移出导航、路由保留直达（P2 归并时才切换重定向）。
 // 角色过滤沿用基座三档（ALL / OPS / ADMIN）：页面过滤后空工作区、空模块整块隐藏；
 // 总览没有工作区，不受该规则影响。
+//
+// 模块图标（2026-12-27 重选；lucide 线性，Sidebar 按 20px / 1.5px 描边渲染）：比喻按模块内容选，
+// 且五个剪影互不相像（窗格 / 圆 / 文档 / 盾 / 机柜）——雷达＝发现资产，文件检索＝审读代码，
+// 盾牌警示＝威胁告警（沿用旧盾牌的辨识习惯），机柜＝节点与运维。不用齿轮：它指的是「系统设置」
+// 这一个页面（页头账户菜单里就用它），而「系统」模块还装着 MCP、用户、审计、队列。
+// ScanSearch 与 FileSearch 在 20px 下结构雷同（方框里带放大镜），同列易认错，只取其一。
 
 export interface NavTab {
   /** 成员页面路由（工作区页内页签） */
@@ -48,14 +54,14 @@ export const NAV_MODULES: NavModule[] = [
   {
     id: 'overview',
     label: '总览',
-    icon: LayoutGrid,
+    icon: LayoutDashboard,
     path: '/',
     workspaces: [],
   },
   {
     id: 'recon',
     label: '信息收集',
-    icon: Briefcase,
+    icon: Radar,
     path: '/projects',
     workspaces: [
       {
@@ -99,7 +105,7 @@ export const NAV_MODULES: NavModule[] = [
   {
     id: 'codeaudit',
     label: '代码审计',
-    icon: Flame,
+    icon: FileSearch,
     path: '/sentinel/repos',
     workspaces: [
       {
@@ -127,7 +133,7 @@ export const NAV_MODULES: NavModule[] = [
   {
     id: 'intel',
     label: '威胁情报',
-    icon: Shield,
+    icon: ShieldAlert,
     path: '/intel',
     workspaces: [
       {
@@ -150,7 +156,7 @@ export const NAV_MODULES: NavModule[] = [
   {
     id: 'system',
     label: '系统',
-    icon: Settings,
+    icon: Server,
     path: '/nodes',
     workspaces: [
       {
