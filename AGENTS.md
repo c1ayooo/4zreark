@@ -95,7 +95,7 @@
 | 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 快照（c1ayooo/fingers 镜像，双通道：`go:embed` 出厂兜底 ＋ kernel fingers 仓运行期同步热更新 `source='fingers'`，2026-12-25 起）＋ 内置种子与手工规则、**指纹候选被动学习**（`sites.icon_mmh3` 聚类未覆盖图标簇 → `fingerprint_candidates` 待审 → 人工确认转正 `source='learned'`，未确认不参与匹配；每 6 小时自动一轮，指纹库页「候选待审」）、**指纹反哺发布**（learned 规则手动回灌模板仓 `fingers/http/<分类>.yaml`，与 PoC 发布共用 poc_publish 队列/开关/工作克隆；发布令牌独立于监控令牌池，secretbox 加密落库、界面只显掩码，三级回退 库内→ZRE_PUBLISH_TOKEN→监控令牌；指纹库页手动触发，全部写审计）、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 快照 + 手工 + learned（人工确认） | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/kernel/fingerssync.go`、`internal/fpscore`、`internal/recon/fingerprint` |
 | 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档 | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
 | 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak` |
-| 调度与执行 | 任务模板、自动巡航、River 队列、master / worker 节点、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
+| 调度与执行 | 任务模板、自动巡航、River 队列、节点（**本机自动节点**：master/all 同为控制面、行为等价，`node.local_scan` 控制，§4.2；远程节点分**执行型**与**代理型**——Linux 部署走 `pier/deploy`（瘦安装默认）、隧道走 `pier/tunnel` 的 rem 引擎，见 §5 与 `docs/contracts/nodes-module.md`）、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`api/node_*`（部署 / 隧道 / 出口 / 二进制托管）、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` |
 | 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
 | 代码审计哨兵 | 仓库提交监控 → AI 判定 → 发现与产物 → 靶场验证 | `service/sentinel_*`、`cmd/pocsmith` |
 | 漏洞与验证 | 扫描漏洞管理、复核台账、验证状态、指纹触发的自动验证 | `service/vuln_*`、`internal/vulnverify`、`internal/verifyrunner` |
@@ -370,13 +370,15 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   全局通知管理页签在 `components/notify/`（挂系统设置）。
 - 节点部署与隧道：Linux 一键部署的上传/起进程/健康检查走 `pier/deploy`，rem 隧道走
   `pier/tunnel` 的 rem 引擎（注册表存 `tunnel.Engine`，gost 中继引擎留位），宿主编排仍在
-  `api/node_deploy_handler.go` 与 `api/node_tunnel.go`；隧道记录落 `<数据目录>/tunnels/`（0600，
-  `datadir.DataRoot()`），不再放会被清理的 tmp。SSH 主机指纹信任只有一套台账
-  `<数据目录>/ssh_known_hosts.json`（`internal/creds` 单写、pier 只读核对，格式与 pier 的
-  HostKeys 一致）。目标机只支持 Linux（pier 的限制），Windows 保持 SFTP ＋ PowerShell 原路径；
-  只开放 keyboard-interactive 的 sshd 走 pier 之前的回退路径，能力不回退。瘦安装的
-  引导脚本生成、等待上线与二进制托管种子在 `api/node_deploy_thin.go` 与
-  `api/node_binary_seed.go`（见 §4.2）。
+  `api/node_deploy_handler.go` 与 `api/node_tunnel.go`（代理型出口在 `api/node_egress_tunnel.go`）；
+  隧道记录落 `<数据目录>/tunnels/`（0600，`datadir.DataRoot()`），不再放会被清理的 tmp。
+  SSH 主机指纹信任只有一套台账 `<数据目录>/ssh_known_hosts.json`（`internal/creds` 单写、
+  pier 只读核对，格式与 pier 的 HostKeys 一致）。目标机只支持 Linux（pier 的限制），
+  Windows 保持 SFTP ＋ PowerShell 原路径；只开放 keyboard-interactive 的 sshd 走 pier 之前的
+  回退路径，能力不回退。瘦安装的引导脚本生成、等待上线与二进制托管种子在
+  `api/node_deploy_thin.go` 与 `api/node_binary_seed.go`（见 §4.2）。节点路由契约与偏离登记在
+  `docs/contracts/nodes-module.md`；部署 / 隧道 / 出口的运行手册在
+  `docs/backend/guide/nodes.md`。
 
 ## 6. 约定（✅ 沿用基座）
 

@@ -152,7 +152,7 @@ Linux 目标机的上传、起进程、健康检查交给 `pier/deploy`（`v1.0.
 一键部署 Windows 需要提前构建好 `worker-windows-amd64.exe`：
 
 ```bash
-cd src/backend
+# 仓库根目录（Go module 根，没有 backend/ 子目录）
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o worker-windows-amd64.exe .
 ```
 
@@ -187,7 +187,10 @@ node:
 - 通道密钥与 LINK 记录在 Master 的 `<数据目录>/tunnels/<node_id>.json`（0600，目录 0700；
   默认 `data/tunnels`，`node.tunnel_dir` 可覆盖）。rem 的链路认证是 `-k` 共享密钥 +
   wrapper 加密，没有 relay URL 级 user:pass；relay 端口暴露面应尽量收窄（安全组只放行
-  Master IP）。
+  Master IP）。通道密钥必须随机生成（pier 的 `RandomPassword`，16 字节 → 22 字符）：
+  rem **不写 `-k` 时用的是它源码内置的公开默认口令**，任何拿到 rem 的人都能连上；而
+  32 字符及以上的密钥 rem 会走另一条派生路径并报 `crypto/aes: invalid key size 48`，
+  所以长度固定在 16 字节。
 - 删除/吊销节点会停止 Master 侧客户端；目标机上的 rem 服务端进程会保留，需要手动停止
   或重启目标机。
 - **隧道由 `pier/tunnel` 的 rem 引擎监督**（2026-12-28 起）：目标机服务端的拉起/复用、
@@ -267,10 +270,15 @@ node:
 
 已知限制：
 
+- **目标机的 relay 端口必须能被平台访问**（云安全组/防火墙放行平台 IP）：出口流量与接入时/监督期的
+  数据面探测都经它进目标机网络；端口不通时接入直接失败，运行中把节点与出口标「不通」。
 - 端口扫描经 SOCKS 只能 connect 探测，不能 SYN；速度与精度都不如直连。
 - 目标机只能主动外连、平台当 `-s` 一侧再开 `-l socks5` 的反向拓扑实测不通，本期不做；平台永远当客户端一侧。
 - rem 缺省在本机开一个监听全部地址的 subscribe 端口（`:29999`），本仓一律加 `--no-sub` 关掉，没有开放
   这个开关。
+- **默认口令**：rem 不写 `-k` 通道密钥、SOCKS 监听不写用户名口令时，用的是它源码内置的公开默认口令——
+  谁拿到 rem 都能连。所以出口型隧道的通道密钥与 SOCKS 用户名/口令都强制随机生成（22 字符通道密钥，
+  32 字符及以上 rem 会报 `crypto/aes: invalid key size 48`），经 secretbox 加密落库，接口与界面只给掩码。
 - SOCKS 凭据在 rem 客户端的进程参数里（平台主机上 `ps` 可见），这是 pier 引擎的既定形态；出口只绑回环，
   别的机器连不上它。
 - 平台侧 rem 二进制需认 `-i`、`-l`、`--no-sub`，且反向数据面依赖含补丁的构建（见上文自动 rem 反连的限制）。
