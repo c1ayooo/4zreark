@@ -1153,10 +1153,6 @@ func buildCollectionConfig(task *models.Task, engineAPI bool, engineSources []st
 	return config
 }
 
-// resolveJSAuditTemplatesDir 已随 nuclei 运行时删除：JS 审计依赖的 file 协议
-// keys 模板在进程内 neutron 引擎中不受支持，模块停止装配（见 executeStreamingPipeline
-// 的 JsAudit 分支），引擎具备 file 能力后按 keys 目录恢复接线。
-
 // executeStreamingPipeline 使用 StreamingPipeline 执行任务
 // applyScanTypes 用任务配置里的模块列表覆盖流水线模块开关。
 // 只描述「扫什么」；模块之间的依赖在这里补齐，模板不用承担链路知识。
@@ -1235,14 +1231,6 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 		learningPaths: make(map[string]struct{}, 64),
 		resultBatch:   make([]*models.ScanResult, 0, 64),
 		prevStatus:    map[string]string{},
-	}
-
-	// JS 产物审计依赖 nuclei file 协议模板（keys 规则目录）；进程内 neutron
-	// 引擎不支持 file 协议，该模块整体停用，不再传递模板目录参数。
-	if config.JsAudit {
-		log.Printf("[TaskExecutor] JS 审计已停用：进程内引擎不支持其依赖的 file 协议模板")
-		e.logAction(task, "JSAudit", "warn", "JS 审计已停用：进程内引擎不支持其依赖的 file 协议模板")
-		config.JsAudit = false
 	}
 
 	progressCallback := func(report *pipeline.ProgressReport) {
@@ -1422,7 +1410,60 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 		e.failTask(task, jobID, "扫描结果上传失败: "+err.Error())
 		return
 	}
+	// 风险评分写时重算：任务见过的主机批量重算落库，sort=risk 与资产页
+	// 读存储列（repo/assets_risk.go）。异步执行不阻塞完成上报；失败只记
+	// 日志，下次任务或读时惰性补算再补。
+	if hosts := run.riskHosts(); len(hosts) > 0 {
+		GoSafe("risk-recompute", func() {
+			bctx, bcancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer bcancel()
+			n, err := repo.NewAssetRepo().RecomputeSiteRiskByHosts(bctx, hosts)
+			if err != nil {
+				log.Printf("[TaskExecutor] 风险重算失败（%d 主机）: %v", len(hosts), err)
+				return
+			}
+			log.Printf("[TaskExecutor] 风险重算完成：%d 站点 / %d 主机", n, len(hosts))
+		})
+	}
 	e.completeTask(task, jobID, run.resultCount)
+}
+
+// riskHosts 任务见过的主机集合（任务目标 + 爬虫 URL + 原始记录），
+// 供风险评分写时重算圈定范围。host 统一小写；URL 取 hostname；
+// 带端口的目标剥掉端口。解析不出主机形态的原始串原样小写保留
+// （查询按 lower(host) 匹配，未命中自然跳过，无害）。
+func (s *streamRun) riskHosts() []string {
+	set := make(map[string]struct{}, 64)
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		h := strings.ToLower(raw)
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			h = strings.ToLower(u.Hostname())
+		} else if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+			h = strings.ToLower(host)
+		}
+		if h == "" {
+			return
+		}
+		set[h] = struct{}{}
+	}
+	for _, t := range s.task.Targets {
+		add(t)
+	}
+	for _, r := range s.crawledRoutes {
+		add(r.URL)
+	}
+	for _, r := range s.assetRecords {
+		add(r.Host)
+	}
+	out := make([]string, 0, len(set))
+	for h := range set {
+		out = append(out, h)
+	}
+	return out
 }
 
 // prepareStreamConfig 归一化任务配置并构造执行 ctx（P1-1 拆分：原
@@ -1764,6 +1805,15 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			tracker.IncrementModuleOutput("SubdomainScan", 1)
 		}
 		scanResult = subdomainScanResult(s.task, r)
+		// 历史解析记录：随结果行上传（节点网关回放进 dns_history），有库的
+		// 角色（all-in-one）当场直写。带超时，库慢不拖流水线。
+		if recs := dnsHistoryInputsFromData(scanResult.Data); len(recs) > 0 {
+			ictx, icancel := context.WithTimeout(s.ctx, 15*time.Second)
+			if _, err := IngestDNSHistory(ictx, s.task.ProjectID, recs); err != nil {
+				log.Printf("[TaskExecutor] 历史解析入库失败（留给网关回放）: %v", err)
+			}
+			icancel()
+		}
 
 	case pipeline.DomainSkip:
 		// 记录 CDN 信息，稍后更新子域名结果
@@ -2313,27 +2363,33 @@ func normalizeURL(rawURL string) string {
 // subdomainScanResult 把流水线子域结果映射成结果行。
 // 原始发现和 HTTP 探测后的增强回写共用同一份结构，去重键都是 subdomain。
 func subdomainScanResult(task *models.Task, r pipeline.SubdomainResult) *models.ScanResult {
+	data := map[string]interface{}{
+		"subdomain":    r.Host,
+		"domain":       r.Domain,
+		"root_domain":  r.RootDomain,
+		"ips":          r.IPs,
+		"cnames":       r.CNAMEs,
+		"title":        r.Title,
+		"status_code":  r.StatusCode,
+		"web_server":   r.WebServer,
+		"technologies": r.Technologies,
+		"cdn":          r.CDN,
+		"cdn_name":     r.CDNName,
+		"url":          r.URL,
+		"alive":        r.StatusCode > 0,
+	}
+	// 被动源附带的历史解析：worker 不连库，记录只能搭结果上传这条路
+	// 到 master，由节点网关回放进 dns_history（service/dns_history_ingest.go）。
+	if h := dnsHistoryData(r.History); len(h) > 0 {
+		data[dnsHistoryKey] = h
+	}
 	return &models.ScanResult{
 		TaskID:      task.ID,
 		WorkspaceID: task.WorkspaceID,
 		Type:        models.ResultTypeSubdomain,
 		Source:      r.Source,
-		Data: map[string]interface{}{
-			"subdomain":    r.Host,
-			"domain":       r.Domain,
-			"root_domain":  r.RootDomain,
-			"ips":          r.IPs,
-			"cnames":       r.CNAMEs,
-			"title":        r.Title,
-			"status_code":  r.StatusCode,
-			"web_server":   r.WebServer,
-			"technologies": r.Technologies,
-			"cdn":          r.CDN,
-			"cdn_name":     r.CDNName,
-			"url":          r.URL,
-			"alive":        r.StatusCode > 0,
-		},
-		CreatedAt: time.Now(),
+		Data:        data,
+		CreatedAt:   time.Now(),
 	}
 }
 

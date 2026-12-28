@@ -129,11 +129,19 @@ func (s *ActiveScanner) runSubfinder(ctx context.Context, domain string) {
 	if err != nil {
 		log.Printf("[ActiveScanner] Passive enumeration error: %v", err)
 	} else if res != nil {
-		for _, hit := range res.Hits {
-			s.addResult(hit.Name, nil, "passive:"+hit.Source)
+		// 历史解析记录按主机归并，随首个发现该主机的命中一起下发——
+		// 数据来自 OTX passive_dns，此前只取了 hostname。
+		historyByHost := make(map[string][]reconsub.HistoryRecord, len(res.History))
+		for _, h := range res.History {
+			if len(historyByHost[h.Host]) < subdomainHistoryCap {
+				historyByHost[h.Host] = append(historyByHost[h.Host], h)
+			}
 		}
-		log.Printf("[ActiveScanner] Passive enumeration found %d subdomains (per_source=%v, errors=%v)",
-			len(res.Hits), res.PerSrc, res.Errors)
+		for _, hit := range res.Hits {
+			s.addResultWithHistory(hit.Name, nil, "passive:"+hit.Source, historyByHost[hit.Name])
+		}
+		log.Printf("[ActiveScanner] Passive enumeration found %d subdomains, %d history records (per_source=%v, errors=%v)",
+			len(res.Hits), len(res.History), res.PerSrc, res.Errors)
 	}
 
 	art := reconsub.CollectFromArtifacts(ctx, domain, nil, 500)
@@ -342,15 +350,28 @@ func (s *ActiveScanner) detectWildcard(domain string) []string {
 	return wildcardIPs
 }
 
+// subdomainHistoryCap 单个子域随结果携带的历史记录上限（结果行要落
+// scan_results，大站一个主机可能有上百条历史 IP，截断防行膨胀）。
+const subdomainHistoryCap = 20
+
 // addResult 添加结果。source 必须带上引擎/数据源名（如 spacemap:fofa），
 // 落库时靠它回答「这个子域名是谁发现的」。
 func (s *ActiveScanner) addResult(subdomain string, ips []string, source string) {
+	s.addResultWithHistory(subdomain, ips, source, nil)
+}
+
+// addResultWithHistory 同 addResult，附带该主机的历史解析记录（被动源提供）。
+func (s *ActiveScanner) addResultWithHistory(subdomain string, ips []string, source string, history []reconsub.HistoryRecord) {
+	if len(history) > subdomainHistoryCap {
+		history = history[:subdomainHistoryCap]
+	}
 	// 提取域名部分
 	result := &SubdomainResult{
 		Subdomain:  subdomain,
 		FullDomain: subdomain,
 		Source:     source,
 		IPs:        ips,
+		History:    history,
 		Alive:      true,
 	}
 

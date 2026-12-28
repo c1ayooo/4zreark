@@ -101,11 +101,8 @@ type PipelineConfig struct {
 	// WIH 接口候选探测：从页面/JS 词法提取接口候选，同源受控探测后落档
 	ApiProbe bool `json:"api_probe"`
 
-	// JS 产物审计：爬虫拿到的 JS 下载落盘后，用 nuclei file 模板查密钥泄露。
-	// 进程内引擎（neutron）不支持 file 协议模板，任务执行器已停止注入
-	// NucleiCustomTemplatesDir，本模块当前不会被装配（见 task_executor）。
-	JsAudit                  bool   `json:"js_audit"`
-	NucleiCustomTemplatesDir string `json:"-"`
+	// JS 产物审计：爬虫拿到的 JS 下载落盘后，用进程内规则检测器查密钥泄露。
+	JsAudit bool `json:"js_audit"`
 
 	// 节奏控制：除漏洞扫描外，所有会主动发请求的模块都受这两个参数约束。
 	// 默认值刻意保守，宁可慢，也不要因为高频请求把出口 IP 打进黑名单。
@@ -516,6 +513,11 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// out 直接指向下游输入；nextModule 仅用于链式拉起下游 ModuleRun。
 	if p.config.ApiProbe {
 		wihCfg := DefaultWihConfig()
+		// 链上游有 JS 审计（同一次下载已在它那边完成）时，JS 正文的接口
+		// 候选走 JSEndpoints 事件送达，瀑布展开关闭，同一文件不抓第二遍。
+		// JS 审计降级（worker 无签名密钥透传）时接口面只剩 HTML 候选，
+		// 属可接受的降级；不为此在两模块间做运行期协商。
+		wihCfg.FetchChunks = !p.config.JsAudit
 		p.wihModule = NewWihProbeModule(p.ctx, make(chan interface{}, 500), lastModule.GetInput(), wihCfg)
 		p.wihModule.SetProgressTracker(p.progressTracker)
 		p.wihModule.nextModule = lastModule
@@ -524,8 +526,13 @@ func (p *StreamingPipeline) buildModuleChain() error {
 
 	// JS 产物审计：接在爬虫下游，爬虫产出的 JS URL 直接落盘做密钥检查。
 	// 放在接口探测之前——密钥是静态内容，不必等接口面刻画完再动手。
-	if p.config.JsAudit && p.config.NucleiCustomTemplatesDir != "" {
-		p.jsAuditModule = NewJSAuditModule(p.ctx, lastModule, p.config.moduleConcurrency(4), p.config.NucleiCustomTemplatesDir)
+	// 检测后端是进程内规则引擎（githubleak 检测器），不依赖外部工具。
+	if p.config.JsAudit {
+		p.jsAuditModule = NewJSAuditModule(p.ctx, lastModule, p.config.moduleConcurrency(4))
+		if p.config.ApiProbe {
+			// 下游 WIH 在等候选：JS 正文词法提取的接口候选随事件送达
+			p.jsAuditModule.SetEmitEndpointCandidates(true)
+		}
 		p.jsAuditModule.SetScope(p.scope)
 		p.jsAuditModule.SetInput(make(chan interface{}, 500))
 		p.jsAuditModule.SetProgressTracker(p.progressTracker)

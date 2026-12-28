@@ -352,13 +352,15 @@ func (h *HttpxScanner) extractTitle(body string) string {
 }
 
 // detectCDN 检测 CDN（T12：CNAME/IP 统一走 reconkit cdnmatch）。
+// 只有 CDN/WAF 置 CDN 位（BlocksScan 口径）：该位会拦端口扫描，云段 IP
+// 是直连，不能拦。多 IP 兜底见函数尾（原行为保留）。
 func (h *HttpxScanner) detectCDN(host string, ips []string) (bool, string) {
 	if cname, err := net.LookupCNAME(host); err == nil && cname != "" {
-		if r := cdnmatch.Classify(cname, nil); r.EdgeType != "" {
+		if r := cdnmatch.Classify(cname, nil); cdnmatch.BlocksScan(r) {
 			return true, r.EdgeName
 		}
 	}
-	if r := cdnmatch.Classify("", ips); r.EdgeType != "" {
+	if r := cdnmatch.Classify("", ips); cdnmatch.BlocksScan(r) {
 		return true, r.EdgeName
 	}
 	// 多 IP 不是 CDN 的充分条件，只作为最后兜底标注（原行为保留）。

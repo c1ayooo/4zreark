@@ -68,6 +68,9 @@ var requiredTables = []string{
 	// 网络出口域（migration_proxy_nodes.sql；与 docs/sql/apply_all.sh
 	// REQUIRED_TABLES 两处同笔）
 	"proxy_nodes",
+	// 域名历史解析（migration_dns_history.sql；由迁移与运行期 Ensure 双通道建；
+	// 与 docs/sql/apply_all.sh REQUIRED_TABLES 两处同笔）
+	"dns_history",
 }
 
 var defaultRepo *Repo

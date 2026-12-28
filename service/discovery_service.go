@@ -117,6 +117,8 @@ type DiscoverySummary struct {
 	FromEngines int   `json:"from_engines"`
 	FromPassive int   `json:"from_passive"`
 	NewCount    int64 `json:"new_count"`
+	// HistoryRecords 本轮写入 dns_history 的历史解析记录数（插入或合并）。
+	HistoryRecords int `json:"history_records"`
 }
 
 // discoveryRootsCap 发现轮每项目最多展开的根域数（与 crt.sh 配额共用，
@@ -286,6 +288,23 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 			if _, seen := discovered[host]; !seen {
 				discovered[host] = repo.AssetCandidate{Kind: "domain", Value: host, Source: "passive", Confidence: 50}
 				summary.FromPassive++
+			}
+		}
+		// 历史解析记录落 dns_history（挂 CDN 之前的 A 记录是源站发现的首选
+		// 证据，此前 OTX 已返回却只取了主机名）。master 本地直写；失败只记
+		// 日志，不影响候选产出。
+		if len(res.History) > 0 {
+			recs := make([]repo.DNSHistoryInput, 0, len(res.History))
+			for _, h := range res.History {
+				recs = append(recs, repo.DNSHistoryInput{
+					Host: h.Host, IP: h.IP, Source: h.Source,
+					FirstSeen: nonZeroTime(h.FirstSeen), LastSeen: nonZeroTime(h.LastSeen),
+				})
+			}
+			if n, err := IngestDNSHistory(ctx, projectID, recs); err != nil {
+				log.Printf("[Discovery] 历史解析入库 %s 失败（跳过）: %v", root, err)
+			} else {
+				summary.HistoryRecords += n
 			}
 		}
 		select {

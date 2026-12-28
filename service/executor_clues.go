@@ -12,6 +12,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/recon/cloudassets"
 	"github.com/c1ayooo/4zreark/internal/recon/legacyhunter"
 	"github.com/c1ayooo/4zreark/internal/recon/saasdetect"
+	"github.com/c1ayooo/4zreark/internal/safehttp"
 	"github.com/c1ayooo/4zreark/models"
 )
 
@@ -60,7 +61,17 @@ func (e *TaskExecutor) runClueHunt(ctx context.Context, task *models.Task) []mod
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	probeClient := &http.Client{Timeout: 10 * time.Second}
+	// 备份后缀探测是对目标的主动请求，走 safehttp 连接级校验（scan 档），
+	// 与 JS 审计 / CDN 头部探测同口径。
+	probeClient := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     60 * time.Second,
+			DialContext:         safehttp.NewDialer(safehttp.ModeScan, 10*time.Second).DialContext,
+		},
+	}
 
 	results := make([]models.ScanResult, 0)
 	total := len(task.Targets)
@@ -117,8 +128,14 @@ func (e *TaskExecutor) collectClues(ctx context.Context, task *models.Task, doma
 		}
 	}
 
-	// ③ CDN 源站候选：crt.sh SAN + DNS 历史，逐 IP 过 cdnmatch
-	if origins, err := cdnorigin.Find(ctx, domain, cdnorigin.Options{Timeout: timeout}); err != nil {
+	// ③ CDN 源站候选：crt.sh SAN + DNS 历史（SecurityTrails，配了 key 才启用），
+	// 逐 IP 过 cdnmatch。key 通道与子域被动源一致：任务盖章值优先，
+	// master 本地执行回源服务（sources 表 / 全局配置）现场解析。
+	stKey := strings.TrimSpace(task.Config.SecurityTrailsKey)
+	if stKey == "" {
+		stKey = strings.TrimSpace(NewSourceService().EngineKeys(ctx)["securitytrails"])
+	}
+	if origins, err := cdnorigin.Find(ctx, domain, cdnorigin.Options{Timeout: timeout, SecurityTrailsKey: stKey}); err != nil {
 		log.Printf("[TaskExecutor] CDN origin lookup failed for %s: %v", domain, err)
 	} else {
 		for _, o := range origins {
@@ -128,9 +145,10 @@ func (e *TaskExecutor) collectClues(ctx context.Context, task *models.Task, doma
 			}
 			out = append(out, clueResult(task, domain, "cdn_origin", o.IP,
 				detail, "crt.sh+dns", map[string]interface{}{
-					"ip":       o.IP,
-					"is_cdn":   o.IsCDN,
-					"evidence": o.Sources,
+					"ip":        o.IP,
+					"is_cdn":    o.IsCDN,
+					"edge_type": o.EdgeType,
+					"evidence":  o.Sources,
 				}))
 		}
 	}

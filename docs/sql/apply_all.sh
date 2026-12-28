@@ -214,6 +214,7 @@ REQUIRED_TABLES=(
     watch_product_groups watch_product_words user_watch_settings
     user_watch_groups watch_hits sub_rules notify_deliveries
     notify_configs notifications notify_cooldowns
+    dns_history
 )
 CHECK_SQL="select t from unnest(array[$(printf "'%s'," "${REQUIRED_TABLES[@]}" | sed 's/,$//')]) as t
             where to_regclass(t) is null"

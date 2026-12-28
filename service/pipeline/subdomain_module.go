@@ -431,6 +431,7 @@ func (m *SubdomainScanModule) scanSubdomains(domain string) {
 			RootDomain: domain,               // 根域名
 			Source:     src,
 			IPs:        subResult.IPs,
+			History:    subResult.History, // 被动源附带的历史解析（执行器落 dns_history）
 		}
 
 		// 如果没有 IP 且需要解析

@@ -30,6 +30,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/kernel"
 	"github.com/c1ayooo/4zreark/internal/outbound"
 	"github.com/c1ayooo/4zreark/internal/pocengine"
+	"github.com/c1ayooo/4zreark/internal/recon/cdnmatch"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/router"
@@ -215,6 +216,14 @@ func main() {
 			}
 			return strings.TrimSpace(v)
 		}
+	}
+
+	// CDN/WAF/云 IP 段外部索引（cdnmatch）加载状态：加载失败会静默退回
+	// 内置精选表（国内 CDN 无段），这里把后果说清。
+	if info := cdnmatch.SourcesInfoOf(); info.Error != "" || !info.Loaded {
+		log.Printf("[WARN] CDN IP 段外部索引不可用（%s），退回内置精选表：国内 CDN 的 IP 判定会大量漏判", info.Error)
+	} else {
+		log.Printf("CDN IP 段外部索引就绪：%d 网段 / %d 厂商", info.Ranges, info.Providers)
 	}
 
 	// 安全审计 M13：存量明文凭据（数据源会话 / Token 池 / 监控 / 通知）启动迁移。
