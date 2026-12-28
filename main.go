@@ -850,7 +850,7 @@ func main() {
 	log.Println("Vuln intel poller started")
 	defer intelService.Stop()
 
-	// 指纹命中后的自动 nuclei 验证（默认关闭；开启前确认项目种子即授权边界）
+	// 指纹命中后的自动 PoC 验证（默认关闭；开启前确认项目种子即授权边界）
 	vulnVerifyService := service.GetVulnVerifyService()
 	vulnVerifyService.Start(context.Background())
 	defer vulnVerifyService.Stop()

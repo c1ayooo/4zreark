@@ -39,7 +39,7 @@ export const MCP_SCOPES: MCPScopeInfo[] = [
   { name: 'governance:write', label: '改治理', group: '治理', description: '维护种子/计划、触发批次、重建关系与回放结果', dangerous: true },
   { name: 'tasks:read', label: '读任务', group: '任务', description: '查看任务、日志、结果、统计与策略（任务模板）', dangerous: false },
   { name: 'tasks:write', label: '改任务', group: '任务', description: '创建/编辑/删除/启停/重试/续扫任务', dangerous: true },
-  { name: 'scans:run', label: '执行扫描', group: '扫描', description: '直接执行端口、子域名、指纹、漏洞、目录、爬虫、弱口令、接管与 nuclei 扫描', dangerous: true },
+  { name: 'scans:run', label: '执行扫描', group: '扫描', description: '直接执行端口、子域名、指纹、漏洞（PoC）、目录、爬虫、弱口令、接管扫描', dangerous: true },
   { name: 'vulns:read', label: '读漏洞', group: '漏洞', description: '查看漏洞列表、详情与统计（仅全资产组 key）', dangerous: false },
   { name: 'vulns:write', label: '改漏洞', group: '漏洞', description: '创建/编辑/删除漏洞、改状态与复核（仅全资产组 key）', dangerous: true },
   { name: 'pocs:read', label: '读 POC', group: 'POC', description: '查看 POC 模板与统计（仅全资产组 key）', dangerous: false },
@@ -48,7 +48,7 @@ export const MCP_SCOPES: MCPScopeInfo[] = [
   { name: 'enterprise:write', label: '企业采集', group: '企业', description: '发起/取消子公司深度采集、调整采集上限（热更新，立即生效）', dangerous: true },
   { name: 'sentinel:read', label: '读代码审计', group: '代码审计', description: '查看哨兵仓库、提交与 diff、判定、发现、复现批次与审计技能（仅全资产组 key）', dangerous: false },
   { name: 'sentinel:write', label: '代码审计', group: '代码审计', description: '纳管仓库、触发采集、提交外部判定、挂产物、请求沙箱复现（仅全资产组 key）', dangerous: true },
-  { name: 'llm:invoke', label: '调用平台模型', group: '模型', description: '调用消耗平台自身 LLM 的工具（内部判定排队、nuclei 模板生成）；默认不授，按密钥单独勾选', dangerous: true },
+  { name: 'llm:invoke', label: '调用平台模型', group: '模型', description: '调用消耗平台自身 LLM 的工具（内部判定排队、PoC 模板生成）；默认不授，按密钥单独勾选', dangerous: true },
 ]
 
 export const MCP_SCOPE_GROUPS = Array.from(new Set(MCP_SCOPES.map((s) => s.group)))

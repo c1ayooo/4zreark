@@ -232,7 +232,7 @@ export interface PocVerifyStatus {
   finding_id: number
   /** 有可用 python-poc（自动模式下 draft 也算） */
   has_poc: boolean
-  /** 有可用 nuclei 模板（同样可发起验证，引擎=nuclei） */
+  /** 有可用 nuclei 模板（同样可发起验证，内置 neutron 引擎执行） */
   has_nuclei: boolean
   /** 自动模式：产物就绪即自动排队验证，一次只跑一个 */
   auto_enqueue: boolean

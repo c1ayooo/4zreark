@@ -28,7 +28,7 @@ const (
 // windows（带 .exe 后缀）与 darwin/arm64 等平台差异，不支持时返回错误。
 type ToolSpec struct {
 	Name        string
-	Repo        string // "chainreactors/gogo"
+	Repo        string // "c1ayooo/gogo"（下载/更新源，见 Specs 各条）
 	Description string
 
 	DefaultVersion string // 首次安装的 pin 版本
@@ -67,11 +67,13 @@ type ToolSpec struct {
 // Specs 是受管工具注册表；顺序即 /api/tools 列表顺序。
 var Specs = []ToolSpec{
 	{
-		Name:        "gogo",
-		Repo:        "chainreactors/gogo",
-		Description: "端口扫描与服务/协议识别",
-		// 与 tools/linux 下 vendored 版本一致（2026-10 校验）
-		DefaultVersion: "2.15.0",
+		Name: "gogo",
+		Repo: "c1ayooo/gogo",
+		// 上游定位「基于端口的全能自动化引擎」；平台用它的端口/协议识别、
+		// 主动指纹与内置 poc 旁路（scanner/portscan/gogo_runner.go）。
+		// 下载/更新走 c1ayooo fork release（基于上游 v2.15.0 ＋ fork 修复）。
+		Description:    "端口扫描与服务/协议识别（含主动指纹与内置 PoC 旁路）",
+		DefaultVersion: "2.15.1",
 
 		AssetName: func(version, goos, goarch string) (string, error) {
 			name := fmt.Sprintf("gogo_%s_%s", goos, goarch)
@@ -88,19 +90,24 @@ var Specs = []ToolSpec{
 		// scanner/portscan/gogo_runner.go ScanPorts
 		RequiredFlags:       []string{"-i", "-p", "-o", "-t", "-d"},
 		AutoUpdateByDefault: true,
-		// 官方 v2.15.0 gogo_checksums.txt（2026-12-25 取值）
+		// fork v2.15.1 release 资产 sha256（2026-12-28 4zreark 构建，与
+		// gogo_checksums.txt 同源同 release；升 DefaultVersion 时同笔更新）
 		PinnedChecksums: map[string]string{
-			"linux/amd64": "3b51080a909023f7d484e2443740b572307ce0054eb9e32d98f0a06bfcd2db90",
-			"linux/arm64": "f34e248bc1d0f8e18101655850082b9f48f5f9f5a102cbac107086f3798c20a9",
+			"linux/amd64": "7bf9aa8d00685efd1fac5593080987dea4abcb9b218867f567337e32f70b05fb",
+			"linux/arm64": "b6eaef9c07536045a738d8d054297fe027d121568e4613f462e508d0ec3a740b",
 		},
 	},
 	{
-		Name:        "spray",
-		Repo:        "chainreactors/spray",
-		Description: "目录爆破（JSON 输出）",
+		Name: "spray",
+		Repo: "c1ayooo/spray",
+		// 上游定位「目录爆破一站式方案」；平台跑 --finger/--crawl/--bak，
+		// 爬虫模块（crawler_module.go）也用它做目录发现。
+		// 下载/更新走 c1ayooo fork release（基于上游 v1.3.2 ＋ fork 修复，
+		// --version 自 fork 起可用）。
+		Description: "目录扫描与备份文件探测（含指纹识别与爬虫增强，JSON 输出）",
 		// 注意：spray 的 release 按 created_at 排序 latest 是 v0.3.2，
-		// semver 最大是 v1.3.2；更新检查按 semver 取最大且默认只升不降。
-		DefaultVersion: "1.3.2",
+		// semver 最大是 v1.3.3；更新检查按 semver 取最大且默认只升不降。
+		DefaultVersion: "1.3.3",
 
 		AssetName: func(version, goos, goarch string) (string, error) {
 			name := fmt.Sprintf("spray_%s_%s", goos, goarch)
@@ -111,7 +118,7 @@ var Specs = []ToolSpec{
 		},
 		ChecksumAsset:    "spray_checksums.txt",
 		Archive:          ArchiveRaw,
-		VersionProbeArgs: nil, // spray v1.3.2 无版本打印参数，版本以 release tag 为准
+		VersionProbeArgs: []string{"--version"}, // fork v1.3.3 起支持版本打印
 		HelpArgs:         []string{"-h"},
 
 		// scanner/webscan/spray.go buildArgs（单目标/批量两条路径）
@@ -119,17 +126,19 @@ var Specs = []ToolSpec{
 			"-d", "-D", "--rate-limit", "--depth", "--finger", "--crawl", "--bak",
 			"--common"},
 		AutoUpdateByDefault: true,
-		// 官方 v1.3.2 spray_checksums.txt（2026-12-25 取值）
+		// fork v1.3.3 release 资产 sha256（2026-12-28 4zreark 构建，与
+		// spray_checksums.txt 同源同 release；升 DefaultVersion 时同笔更新）
 		PinnedChecksums: map[string]string{
-			"linux/amd64": "ca9fa3b885a52fe28321dc6aad8a68cb2fc028cd45cff5abf9822fdf3af179ef",
-			"linux/arm64": "3f050d1d3daf4866010f5bb6779e79dfe50ab7b77bbba6a4961b47fb3b4d6c38",
+			"linux/amd64": "c90dc54bce02ff256b58b7ad73a62fa916837e30d5e6ad274bd2d2ef9deb1bbc",
+			"linux/arm64": "182136c26275003f1f34af80549d950e852a881079319d23fbb0e2b9a87bdd3a",
 		},
 	},
 	{
 		Name:           "katana",
-		Repo:           "projectdiscovery/katana",
+		Repo:           "c1ayooo/katana",
 		Description:    "Web 爬虫（JSONL 输出）",
 		DefaultVersion: "1.8.0",
+		// fork 的 v1.8.0 tag 打在上游官方 v1.8.0 commit 上（内容无分叉）。
 
 		AssetName: func(version, goos, goarch string) (string, error) {
 			if goos == "darwin" && (goarch == "386" || goarch == "arm") {
@@ -137,7 +146,7 @@ var Specs = []ToolSpec{
 			}
 			return fmt.Sprintf("katana_%s_%s_%s.zip", trimV(version), goos, goarch), nil
 		},
-		ChecksumAsset:    "", // v1.8.0 实测无 checksums 清单资产，靠 PinnedChecksums 校验
+		ChecksumAsset:    "", // checksumAssetName 动态拼 katana-1.8.0-checksums.txt（fork release 已提供）
 		Archive:          ArchiveZip,
 		VersionProbeArgs: []string{"-version"},
 		HelpArgs:         []string{"-h"},
@@ -149,11 +158,11 @@ var Specs = []ToolSpec{
 			"-jsonl", "-ob", "-or", "-ef", "-jc", "-jsl", "-kf", "-o", "-u", "-list",
 			"-headless", "-no-sandbox", "-xhr", "-sc"},
 		AutoUpdateByDefault: true,
-		// 官方 v1.8.0 release 资产本体 sha256（2026-12-25 取值；该版本无清单，
-		// 不 pin 就只能走 ALLOW_UNCHECKED 放行——首次安装必被拒）。
+		// fork v1.8.0 release zip sha256（2026-12-28 4zreark 构建，与
+		// katana-1.8.0-checksums.txt 同源同 release；升 DefaultVersion 时同笔更新）
 		PinnedChecksums: map[string]string{
-			"linux/amd64": "cb027ae99d0757061b70c07a15c7a80f62c5a535ab52c4a329f80c4b0a7309d2",
-			"linux/arm64": "80e269210727a855511ffac8dfb01297b2344742acec71a35e8ba4a67a90f0f2",
+			"linux/amd64": "c47efc450b85a4c05a9e696a7f5d670d1c21ed38cdbfdc23bd5562b0a2718581",
+			"linux/arm64": "252378cf5088812d8d455cf5332503d730cbc93d1631ffe7688d595a2b1d204c",
 		},
 	},
 	{
@@ -186,9 +195,9 @@ var Specs = []ToolSpec{
 	},
 	{
 		Name:           "rem",
-		Repo:           "chainreactors/rem",
+		Repo:           "c1ayooo/rem",
 		Description:    "节点部署反向隧道（gost 替代）",
-		DefaultVersion: "0.3.0",
+		DefaultVersion: "0.3.1",
 
 		AssetName: func(version, goos, goarch string) (string, error) {
 			name := fmt.Sprintf("rem_%s_%s", goos, goarch)
@@ -203,14 +212,15 @@ var Specs = []ToolSpec{
 		HelpArgs:         []string{"-h"},
 
 		// api/node_tunnel.go：目标侧 -s -k，master 侧 -c -r port://监听/目标。
-		// 重要：反向转发依赖 fork 补丁（~/rem 仓 4f21541，官方 v0.3.0 数据面不通）；
-		// 官方发布修复后可直接换回官方 release。
+		// 反向转发依赖 fork 补丁（commit 2ea8bcf「fix: 反向端口转发数据面不通」，
+		// 官方 v0.3.0 数据面不通）；fork release 现已携带全部补丁，
+		// 自动更新仍默认关——节点隧道升错版本影响面大，验证通过后再在界面开启。
 		RequiredFlags: []string{"-s", "-c", "-r", "-k"},
-		// 官方 v0.3.0 rem_checksums.txt（2026-12-25 取值）。
-		// 注意 pin 的是「官方 release」：vendored 的 fork 二进制不经过 toolruntime 校验。
+		// fork v0.3.1 release 资产 sha256（2026-12-28 4zreark 构建，与
+		// rem_checksums.txt 同源同 release；升 DefaultVersion 时同笔更新）。
 		PinnedChecksums: map[string]string{
-			"linux/amd64": "25250865bd719fd31e637f60a13419a1774111e3738a2feb5edd53aa2faed3ae",
-			"linux/arm64": "7b973c71905d8dd5c80c9d0ee5d560a2f55198b7289c41d9399b77226fd5554d",
+			"linux/amd64": "8c1c4b90f7e37ee84891c0bc5890c7713546fcad5d6431ad1d3eacf1280a00ae",
+			"linux/arm64": "ccaf544a85415478c9d16da812624ba3a41b6ce09d2637cf344397bb72ff4e60",
 		},
 	},
 }

@@ -8,13 +8,13 @@ import {
   type InstalledToolsResult,
 } from '@/api/tools'
 
-// 平台自身工具只认项目内部目录（data/bin/tools、data/bin/nuclei、data/bin/browser、
-// tools/<os>）。系统 PATH 上的同名工具是「环境外部候选」，不算平台安装。
+// 平台自身工具只认项目内部目录（data/bin/tools、tools/<os>、自带浏览器）。
+// 系统 PATH 上的同名工具是「环境外部候选」，不算平台安装。
+// PoC 执行全部走内置 neutron 进程内引擎（无二进制），不在工具清单里。
 
 const SOURCE_META: Record<string, { label: string; color: string }> = {
   managed: { label: '托管安装', color: 'blue' },
   vendored: { label: '平台内置（vendored）', color: 'geekblue' },
-  nuclei: { label: 'nuclei 运行时', color: 'purple' },
   browser: { label: '自带浏览器', color: 'cyan' },
   override: { label: '环境变量覆盖', color: 'orange' },
   system: { label: '系统 PATH', color: 'orange' },

@@ -52,9 +52,8 @@ func (s *VulnVerifyService) init() {
 	if r == nil {
 		return
 	}
-	// 模板物化根：跟随 nuclei 运行时根（data/bin/nuclei/poc-cache），不再写死
-	// 旧位置 data/nuclei/poc-cache——那会让已收编的 bin 树旁边重新长出散目录。
-	// 执行载体是进程内引擎（pocengine），本目录就是引擎加载的物化产物。
+	// 模板物化根：data/bin/nuclei/poc-cache（沿用收编后的 bin 树路径，避免
+	// 迁移存量）。执行载体是进程内引擎（pocengine），本目录是引擎加载的物化产物。
 	cacheDir := filepath.Join(datadir.BinRoot(), "nuclei", "poc-cache")
 	_ = os.MkdirAll(cacheDir, 0o750)
 

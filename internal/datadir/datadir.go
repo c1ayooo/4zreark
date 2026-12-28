@@ -1,12 +1,12 @@
 // Package datadir 平台运行时可执行资产（bin）的统一目录约定：
-// 扫描工具、nuclei 运行时、自带浏览器等全部收敛到 <工作目录>/data/bin/
+// 扫描工具、PoC 引擎工作目录、自带浏览器等全部收敛到 <工作目录>/data/bin/
 // 之下（ZRE_BIN_DIR 覆盖根），并负责把历史散落的旧目录一次性迁移进来。
 //
 // 布局（详见 docs/目录管理-运行时资产-bin布局-*.md）：
 //
 //	data/bin/
 //	├── tools/<os>/…        扫描工具（gogo/katana/spray/rem）
-//	├── nuclei/…            nuclei 运行时（bin/templates/custom-templates/home）
+//	├── nuclei/…            PoC 引擎工作目录（poc-cache：自动验证的模板物化缓存）
 //	└── browser/chromium-<rev>/chrome  自带浏览器
 package datadir
 
@@ -164,7 +164,7 @@ var (
 )
 
 // TmpDir 返回平台统一临时目录（data/tmp，ZRE_TMPDIR 覆盖）：所有
-// MkdirTemp/临时文件（nuclei 物化、JS 审计、备份、katana/spray 输出、
+// MkdirTemp/临时文件（PoC 模板物化、JS 审计、备份、katana/spray 输出、
 // tunnel 记录、OOB cookie）都约束在这里，不再散落系统 /tmp 或工作目录根。
 // 首次调用时清理 48 小时前的残留。
 func TmpDir() string {

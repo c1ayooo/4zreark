@@ -16,7 +16,8 @@ export interface ProxyOverride {
 }
 
 // 平台出网代理配置（后端 app_settings network.proxy）：
-// 指纹同步 / nuclei / 工具下载 / 情报 / 被动收集 / 通知可分别指定代理；
+// 指纹同步 / PoC 引擎 / 工具下载 / 情报 / 被动收集 / 通知可分别指定代理
+// （前两者为存量兼容 key，同步流量实际并入情报通道、引擎已内置进程内执行）；
 // 对扫描目标的流量不走全局代理（扫描任务有自己的按任务代理参数）。
 export interface ProxyConfig {
   global: ProxyEntry

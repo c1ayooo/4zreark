@@ -15,16 +15,18 @@ import {
 } from '@/api/proxy'
 
 // 模块清单与后端 outbound.Modules() 对齐；说明文案给用户解释各模块覆盖哪些出网。
+// fingerprint_sync / nuclei 两个 key 是存量兼容：同步流量已并入 intel 通道、
+// PoC 引擎已内置（neutron 进程内执行），白名单保留只为读得回历史配置。
 const MODULE_META: { key: string; label: string; desc: string }[] = [
   {
     key: 'fingerprint_sync',
-    label: '指纹规则库同步',
-    desc: '模板仓指纹/PoC 同步与内置规则基线落库',
+    label: '指纹规则库同步（存量）',
+    desc: '模板仓与指纹基线同步已并入「漏洞情报」通道出网；此模块保留仅为兼容历史配置，当前无独立流量',
   },
   {
     key: 'nuclei',
-    label: 'Nuclei 引擎与模板',
-    desc: 'nuclei 二进制下载与模板快照同步（含子进程）',
+    label: 'PoC 引擎（存量）',
+    desc: 'PoC 引擎已内置（neutron 进程内执行，不下载二进制）；模板同步并入「漏洞情报」通道，当前无独立流量',
   },
   {
     key: 'tool_download',
@@ -222,7 +224,7 @@ export function ProxyPanel({ onDirty }: ProxyPanelProps) {
           </div>
           <div className="text-xs text-muted-foreground">
             协议支持 http / https / socks5 / socks5h，凭据可直接写进 URL。全局「测试代理」探测 api.github.com；
-            工具下载 / Nuclei 请用「测试下载链路」——它按当前生效配置探测真实 GitHub release 资产
+            工具下载请用「测试下载链路」——它按当前生效配置探测真实 GitHub release 资产
             （含 302 到资产 CDN），结果会显示实际出口。
           </div>
         </div>
@@ -267,7 +269,7 @@ export function ProxyPanel({ onDirty }: ProxyPanelProps) {
                       </Button>
                     </>
                   )}
-                  {(m.key === 'nuclei' || m.key === 'tool_download') && (
+                  {m.key === 'tool_download' && (
                     <Button
                       icon={<FlaskConical className="h-4 w-4" />}
                       loading={testingKey === `${m.key}:download`}
