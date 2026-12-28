@@ -23,12 +23,14 @@ import (
 // 本层不做二次截断；工具参数设计上不含凭据（硬规则 6），若未来引入含
 // 敏感参数的工具，应在该工具适配器处掩码后再落台账。
 
-// ChatToolCall 状态取值。denied ＝ scope/开关拦截，pending_confirm ＝ 等用户确认。
+// ChatToolCall 状态取值。denied ＝ scope/开关拦截，pending_confirm ＝ 等用户确认，
+// executing ＝ 确认已原子认领、Dispatch 执行中的瞬态（认领与回填之间）。
 const (
 	ChatToolCallRunning         = "running"
 	ChatToolCallOK              = "ok"
 	ChatToolCallError           = "error"
 	ChatToolCallPendingConfirm  = "pending_confirm"
+	ChatToolCallExecuting       = "executing"
 	ChatToolCallDenied          = "denied"
 	chatToolCallDefaultListSize = 100
 )
@@ -56,9 +58,18 @@ type ChatToolCallRepo interface {
 	InsertRunning(ctx context.Context, c *ChatToolCall) error
 	// Finish 回填执行结果；status 为空时按 finished 语义落 ok。
 	Finish(ctx context.Context, c *ChatToolCall) error
-	// Confirm 定位并回填确认执行的结果（confirm 端点按行 id + 会话 + 用户三键定位，
-	// 任何一键不符都是 ErrNotFound——跨用户读写一律 404 的口径在台账上同样成立）。
+	// Confirm 定位并回填确认执行的结果（只对 executing 行生效——认领后的回填收尾；
+	// 行 id + 会话 + 用户三键定位，任何一键不符都是 ErrNotFound——跨用户读写一律
+	// 404 的口径在台账上同样成立）。
 	Confirm(ctx context.Context, id int64, conversationID, userID, status, resultText string) error
+	// ClaimForConfirm 原子认领一个待确认行：pending_confirm → executing。单条
+	// UPDATE 带 status 条件，并发 confirm 只有先到者改得到行（输家 ErrNotFound，
+	// 调用方用 Get 区分「行不存在」与「不在待确认状态」）——这是确认流 TOCTOU
+	// 双执行的根治点：执行（Dispatch）发生在认领之后。
+	ClaimForConfirm(ctx context.Context, id int64, conversationID, userID string) (*ChatToolCall, error)
+	// Deny 原子拒绝：pending_confirm → denied，同一 status 条件与 ClaimForConfirm
+	// 互斥（谁先改到行谁赢）。reason 随工具回执消息落库。
+	Deny(ctx context.Context, id int64, conversationID, userID, reason string) error
 	// Get 按 (id, conversationID, userID) 定位，confirm 前读取台账行参数用。
 	Get(ctx context.Context, id int64, conversationID, userID string) (*ChatToolCall, error)
 	// AttachMessages 在 persist 拿到 assistant 消息行 id 后，把本轮台账行回填到该消息。
@@ -111,13 +122,59 @@ update chat_tool_calls
 }
 
 func (r *chatToolCallRepo) Confirm(ctx context.Context, id int64, conversationID, userID, status, resultText string) error {
+	// 只从 executing 收尾：防止任何遗漏认领的路径把终态行（ok/error/denied）改写。
 	ct, err := r.r.pool.Exec(ctx, `
 update chat_tool_calls
    set status = $4,
        result_text = $5,
        confirmed_at = now()
- where id = $1 and conversation_id = $2 and user_id = $3`,
-		id, conversationID, userID, status, resultText)
+ where id = $1 and conversation_id = $2 and user_id = $3 and status = $6`,
+		id, conversationID, userID, status, resultText, ChatToolCallExecuting)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClaimForConfirm 原子认领：pending_confirm → executing（单条 UPDATE 带 status
+// 条件）。抢到行的返回整行（status 已是 executing）；没抢到（含行不存在、跨用户、
+// 状态已变）一律 ErrNotFound，调用方用 Get 细分 404 与「不在待确认状态」。
+// 认领与回填之间进程崩溃时该行停留 executing——按非终态渲染、不可再确认，
+// 不会回到 pending_confirm 重新打开确认窗口。
+func (r *chatToolCallRepo) ClaimForConfirm(ctx context.Context, id int64, conversationID, userID string) (*ChatToolCall, error) {
+	var c ChatToolCall
+	err := r.r.pool.QueryRow(ctx, `
+update chat_tool_calls
+   set status = $4, confirmed_at = now()
+ where id = $1 and conversation_id = $2 and user_id = $3 and status = $5
+returning id, conversation_id, message_id, user_id, tool_name, module, args, status,
+          result_text, error, duration_ms, confirmed_at, created_at`,
+		id, conversationID, userID, ChatToolCallExecuting, ChatToolCallPendingConfirm,
+	).Scan(&c.ID, &c.ConversationID, &c.MessageID, &c.UserID, &c.ToolName, &c.Module,
+		&c.Args, &c.Status, &c.ResultText, &c.Error, &c.DurationMS, &c.ConfirmedAt, &c.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// Deny 原子拒绝：pending_confirm → denied，与 ClaimForConfirm 同一 status 条件
+// （互斥：并发确认与拒绝只有先到者生效）。reason 落 result_text，随工具回执消息
+// 一起回放。
+func (r *chatToolCallRepo) Deny(ctx context.Context, id int64, conversationID, userID, reason string) error {
+	ct, err := r.r.pool.Exec(ctx, `
+update chat_tool_calls
+   set status = $4,
+       result_text = $5,
+       confirmed_at = now()
+ where id = $1 and conversation_id = $2 and user_id = $3 and status = $6`,
+		id, conversationID, userID, ChatToolCallDenied, reason, ChatToolCallPendingConfirm)
 	if err != nil {
 		return err
 	}

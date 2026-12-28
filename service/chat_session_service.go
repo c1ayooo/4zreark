@@ -153,7 +153,12 @@ var ErrChatConfirmDenied = errors.New("确认被拒绝")
 // 需要按行定位与回填两个方法，单独定义避免牵动循环侧接口与既有假实现。
 type chatConfirmLedgerStore interface {
 	Get(ctx context.Context, id int64, conversationID, userID string) (*repo.ChatToolCall, error)
+	// ClaimForConfirm 原子认领（pending_confirm → executing）：执行前置认领，
+	// 并发 confirm 只有一个能走到 Dispatch（repo 层带 status 条件的 UPDATE）。
+	ClaimForConfirm(ctx context.Context, id int64, conversationID, userID string) (*repo.ChatToolCall, error)
 	Confirm(ctx context.Context, id int64, conversationID, userID, status, resultText string) error
+	// Deny 原子拒绝（pending_confirm → denied），与认领互斥。
+	Deny(ctx context.Context, id int64, conversationID, userID, reason string) error
 }
 
 // chatConfirmLedgerStoreOf 是 confirm 台账的数据接缝：默认连真实仓储，无库返回 nil
@@ -167,9 +172,10 @@ var chatConfirmLedgerStoreOf = func() chatConfirmLedgerStore {
 
 // ConfirmToolCall 确认执行一个待确认的写工具调用（对话模块方案 §2.11）：
 //
-//  1. 按台账行 id ＋ 会话 ＋ 用户三键定位（repo.Get 的 WHERE 口径，任何一键不符
-//     都是 ErrNotFound——跨用户读写一律 404 在台账上同样成立）；
-//  2. 行必须仍处 pending_confirm（重复确认 / 已执行 / 已拒绝一律拒绝）；
+//  1. 原子认领：行 id ＋ 会话 ＋ 用户三键 + status='pending_confirm' 单条 UPDATE
+//     （repo.ClaimForConfirm，pending_confirm → executing）——三键不符 / 跨用户与
+//     「已不在待确认状态」都在这一步拦下（分别 404 / 400，见下方并发纪律）；
+//  2. 认领成功的行即是待确认行（重复确认 / 已执行 / 已拒绝在认领处即被拒绝）；
 //  3. 重新复核：角色 scope → 写工具总闸 → 独立开关（scans:run / llm:invoke）→
 //     治理面逐工具总闸（chatWriteGateCheck，与循环附加同一口径）→ 项目边界
 //     （chatConfirmProjectBoundary：虚拟 key 下项目维度工具的台账 args 必须带合法
@@ -184,16 +190,25 @@ var chatConfirmLedgerStoreOf = func() chatConfirmLedgerStore {
 // ErrChatConfirmDenied（复核被拒，handler → 403）；其他中文错误（不在待确认状态等，
 // handler → 400）。工具执行本身失败不算本方法的错误：行记 error、回执照常追加、
 // 原样返回行，由前端按状态渲染。
+//
+// 并发纪律：执行前先原子认领（pending_confirm → executing，repo 层带 status 条件
+// 的单条 UPDATE）。没有这一步，两个并发 confirm 都能通过「读状态 → 执行」的检查，
+// 同一写工具被 Dispatch 两次（TOCTOU 双执行）；认领后输家拿 ErrNotFound，按 Get
+// 细分 404 与 400。
 func (s *ChatSessionService) ConfirmToolCall(ctx context.Context, convID, userID string, callID int64, role, username string) (*repo.ChatToolCall, error) {
 	ledger := chatConfirmLedgerStoreOf()
 	if ledger == nil {
 		return nil, errors.New("数据层未初始化，无法确认执行")
 	}
-	row, err := ledger.Get(ctx, callID, convID, userID)
+	row, err := ledger.ClaimForConfirm(ctx, callID, convID, userID)
 	if err != nil {
-		return nil, err
-	}
-	if row.Status != repo.ChatToolCallPendingConfirm {
+		if !errors.Is(err, repo.ErrNotFound) {
+			return nil, err
+		}
+		// 没抢到行：用 Get 细分「行不存在/跨用户」（404）与「不在待确认状态」（400）。
+		if _, gErr := ledger.Get(ctx, callID, convID, userID); gErr != nil {
+			return nil, gErr
+		}
 		return nil, errors.New("该工具调用不在待确认状态（可能已执行、已拒绝或仍在执行中）")
 	}
 
@@ -247,7 +262,10 @@ func (s *ChatSessionService) ConfirmToolCall(ctx context.Context, convID, userID
 //
 //  1. 按台账行 id ＋ 会话 ＋ 用户三键定位（repo.Get 口径，任何一键不符都是
 //     ErrNotFound——跨用户 404 在拒绝路径上同样成立）；
-//  2. 行必须仍处 pending_confirm（已执行 / 已拒绝 / 仍在执行中一律拒绝）；
+//  2. 行必须仍处 pending_confirm（已执行 / 已拒绝 / 仍在执行中一律拒绝）；拒绝本身
+//     也走原子条件更新（pending_confirm → denied 单条 UPDATE），与并发 confirm 的
+//     认领互斥——确认与拒绝同时到达时谁先改到行谁生效，输家按「不在待确认状态」
+//     收敛（不会出现「行已执行、台账却记 denied」的错序审计）；
 //  3. 行记 denied、拒绝原因随工具回执消息落库（appendToolReceiptMessage，刷新回放一致）。
 //
 // 拒绝不复核闸门与边界：把「不想执行」的操作拦下来永远安全，会话主人对自己会话
@@ -266,12 +284,16 @@ func (s *ChatSessionService) DenyToolCall(ctx context.Context, convID, userID st
 		return nil, errors.New("该工具调用不在待确认状态（可能已执行、已拒绝或仍在执行中）")
 	}
 	const reason = "用户在确认卡选择拒绝执行"
-	if err := ledger.Confirm(ctx, callID, convID, userID, repo.ChatToolCallDenied, reason); err != nil {
+	if err := ledger.Deny(ctx, callID, convID, userID, reason); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			// 并发输家：Get 时还是 pending_confirm，条件更新时已被确认/拒绝抢先。
+			return nil, errors.New("该工具调用不在待确认状态（可能已执行、已拒绝或仍在执行中）")
+		}
 		return nil, err
 	}
 	row.Status = repo.ChatToolCallDenied
 	row.ResultText = reason
-	// repo.Confirm 已在库内落 confirmed_at=now()；返回副本是 Get 的拷贝，这里补齐，
+	// repo.Deny 已在库内落 confirmed_at=now()；返回副本是 Get 的拷贝，这里补齐，
 	// 与 confirm 成功路径的返回口径一致（handler 原样序列化给前端）。
 	now := time.Now()
 	row.ConfirmedAt = &now

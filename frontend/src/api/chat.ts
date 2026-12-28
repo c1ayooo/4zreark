@@ -80,8 +80,9 @@ export interface UploadResult {
 
 /* ---------------- SSE 事件载荷（方案 §2.7 契约；落库回放与实时流同一形状） ---------------- */
 
-/** 工具调用台账状态：running=执行中；ok/error=终态；pending_confirm/denied=写操作确认流（批次 5） */
-export type ChatToolStatus = 'running' | 'ok' | 'error' | 'pending_confirm' | 'denied'
+/** 工具调用台账状态：running=流式执行中；ok/error=终态；pending_confirm/denied=写操作确认流（批次 5）；
+ * executing=确认已认领、服务端执行中的瞬态（confirm 与 deny 竞争的互斥产物，刷新后按运行中样式渲染） */
+export type ChatToolStatus = 'running' | 'ok' | 'error' | 'pending_confirm' | 'executing' | 'denied'
 
 /** call_id ＝ chat_tool_calls 台账行 id 的字符串形式（方案 §2.7 定案） */
 export interface ToolPendingPayload {

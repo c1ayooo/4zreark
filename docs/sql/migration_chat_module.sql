@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS chat_tool_calls (
     tool_name       text        NOT NULL DEFAULT '',
     module          text        NOT NULL DEFAULT '',  -- 信息收集/代码审计/威胁情报/助手
     args            jsonb       NOT NULL DEFAULT '{}'::jsonb,
-    status          text        NOT NULL DEFAULT 'running', -- running|ok|error|pending_confirm|denied
+    status          text        NOT NULL DEFAULT 'running', -- running|ok|error|pending_confirm|executing（确认认领瞬态）|denied
     result_text     text        NOT NULL DEFAULT '',        -- 12KB 截断，与模型上下文一致
     error           text        NOT NULL DEFAULT '',
     duration_ms     bigint      NOT NULL DEFAULT 0,

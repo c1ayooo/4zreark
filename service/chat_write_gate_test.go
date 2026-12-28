@@ -89,11 +89,53 @@ func (f *writeGateFakeLedger) Get(_ context.Context, id int64, conversationID, u
 	return nil, repo.ErrNotFound
 }
 
+func (f *writeGateFakeLedger) ClaimForConfirm(_ context.Context, id int64, conversationID, userID string) (*repo.ChatToolCall, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.rows {
+		if f.rows[i].ID == id && f.rows[i].ConversationID == conversationID && f.rows[i].UserID == userID {
+			// 与真仓储同语义：status 条件不满足（含行不存在、跨用户、状态已变）
+			// 一律 ErrNotFound，由调用方用 Get 细分。
+			if f.rows[i].Status != repo.ChatToolCallPendingConfirm {
+				return nil, repo.ErrNotFound
+			}
+			f.rows[i].Status = repo.ChatToolCallExecuting
+			now := time.Now()
+			f.rows[i].ConfirmedAt = &now
+			out := f.rows[i]
+			return &out, nil
+		}
+	}
+	return nil, repo.ErrNotFound
+}
+
+func (f *writeGateFakeLedger) Deny(_ context.Context, id int64, conversationID, userID, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.rows {
+		if f.rows[i].ID == id && f.rows[i].ConversationID == conversationID && f.rows[i].UserID == userID {
+			if f.rows[i].Status != repo.ChatToolCallPendingConfirm {
+				return repo.ErrNotFound
+			}
+			f.rows[i].Status = repo.ChatToolCallDenied
+			f.rows[i].ResultText = reason
+			now := time.Now()
+			f.rows[i].ConfirmedAt = &now
+			return nil
+		}
+	}
+	return repo.ErrNotFound
+}
+
 func (f *writeGateFakeLedger) Confirm(_ context.Context, id int64, conversationID, userID, status, resultText string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i := range f.rows {
 		if f.rows[i].ID == id && f.rows[i].ConversationID == conversationID && f.rows[i].UserID == userID {
+			// 真仓储只从 executing 收尾（认领后的回填），假实现保持同一契约。
+			if f.rows[i].Status != repo.ChatToolCallExecuting {
+				return repo.ErrNotFound
+			}
 			f.rows[i].Status = status
 			f.rows[i].ResultText = resultText
 			now := time.Now()
@@ -1066,6 +1108,96 @@ func TestDenyToolCall(t *testing.T) {
 		// 会话号不符同样 404（三键定位）
 		if _, err := svc.DenyToolCall(ctx, "conv-other", "user-1", id); !errors.Is(err, repo.ErrNotFound) {
 			t.Fatalf("会话号不符应 ErrNotFound，got %v", err)
+		}
+	})
+}
+
+// TestConfirmDenyClaimMutualExclusion（终审并发加固）：认领（pending_confirm →
+// executing 的原子条件更新）是 confirm 路径的互斥点——旧实现「读状态 → 执行」
+// 两个并发请求都能通过，同一写工具被 Dispatch 两次（TOCTOU 双执行）。这里按
+// 假台账的 claim 语义模拟三个交错：
+//
+//	(a) 一个请求已认领（执行中）时第二个 confirm 到达 → 400、Dispatch 零调用；
+//	(b) 执行中的行被 deny → 400（拒绝抢不过已认领的确认，台账不错序）；
+//	(c) deny 先到（行 denied）后 confirm 到达 → 400、Dispatch 零调用。
+func TestConfirmDenyClaimMutualExclusion(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("认领后第二个confirm被拒且不执行", func(t *testing.T) {
+		led := newWriteGateLedger()
+		store := newFakeChatStore()
+		store.addConv("convR1", "user-1")
+		installWriteGateLedger(t, store, led)
+		setChatSwitches(t, true, false, false)
+		fake := installDispatchCounter(t, toolOK(map[string]any{"ok": true}))
+		svc := NewChatSessionService(chatTestLLMCfg("http://127.0.0.1:1"))
+		id := seedPendingRow(t, led, "convR1", "user-1", "update_project", `{"project_id":3}`)
+
+		// 请求 A 原子认领成功（行进 executing，模拟它正在 Dispatch 执行中）
+		if _, err := led.ClaimForConfirm(ctx, id, "convR1", "user-1"); err != nil {
+			t.Fatalf("请求 A 认领失败: %v", err)
+		}
+		// 请求 B 的 confirm：认领抢不到行 → 「不在待确认状态」（400 语义），不执行
+		_, err := svc.ConfirmToolCall(ctx, "convR1", "user-1", id, "admin", "tester")
+		if err == nil || !strings.Contains(err.Error(), "不在待确认状态") {
+			t.Fatalf("认领后第二个 confirm 应被拒，got %v", err)
+		}
+		if errors.Is(err, ErrChatConfirmDenied) {
+			t.Errorf("并发输家是状态错误（400），不应记 denied")
+		}
+		if fake.count() != 0 {
+			t.Errorf("并发输家不应触发 Dispatch，实际 %d 次", fake.count())
+		}
+		// 请求 A 正常收尾（executing → ok），台账只有这一次执行
+		if err := led.Confirm(ctx, id, "convR1", "user-1", repo.ChatToolCallOK, `{"ok":true}`); err != nil {
+			t.Fatalf("请求 A 收尾失败: %v", err)
+		}
+		if row, _ := led.rowByID(id); row.Status != repo.ChatToolCallOK {
+			t.Errorf("台账最终应为 ok: %s", row.Status)
+		}
+	})
+
+	t.Run("执行中的行拒绝被拒", func(t *testing.T) {
+		led := newWriteGateLedger()
+		store := newFakeChatStore()
+		store.addConv("convR2", "user-1")
+		installWriteGateLedger(t, store, led)
+		installDispatchCounter(t, toolOK(map[string]any{"ok": true}))
+		svc := NewChatSessionService(chatTestLLMCfg("http://127.0.0.1:1"))
+		id := seedPendingRow(t, led, "convR2", "user-1", "update_project", `{"project_id":3}`)
+
+		// confirm 已认领（executing），deny 后到：抢不到行 → 400，台账不被改写
+		if _, err := led.ClaimForConfirm(ctx, id, "convR2", "user-1"); err != nil {
+			t.Fatalf("认领失败: %v", err)
+		}
+		_, err := svc.DenyToolCall(ctx, "convR2", "user-1", id)
+		if err == nil || !strings.Contains(err.Error(), "不在待确认状态") {
+			t.Fatalf("已认领行的拒绝应被拒，got %v", err)
+		}
+		if row, _ := led.rowByID(id); row.Status != repo.ChatToolCallExecuting {
+			t.Errorf("台账不应被失败的拒绝改写: %s", row.Status)
+		}
+	})
+
+	t.Run("拒绝先到则后续confirm不执行", func(t *testing.T) {
+		led := newWriteGateLedger()
+		store := newFakeChatStore()
+		store.addConv("convR3", "user-1")
+		installWriteGateLedger(t, store, led)
+		setChatSwitches(t, true, false, false)
+		fake := installDispatchCounter(t, toolOK(map[string]any{"ok": true}))
+		svc := NewChatSessionService(chatTestLLMCfg("http://127.0.0.1:1"))
+		id := seedPendingRow(t, led, "convR3", "user-1", "update_project", `{"project_id":3}`)
+
+		if _, err := svc.DenyToolCall(ctx, "convR3", "user-1", id); err != nil {
+			t.Fatalf("拒绝失败: %v", err)
+		}
+		_, err := svc.ConfirmToolCall(ctx, "convR3", "user-1", id, "admin", "tester")
+		if err == nil || !strings.Contains(err.Error(), "不在待确认状态") {
+			t.Fatalf("已拒绝行的确认应被拒，got %v", err)
+		}
+		if fake.count() != 0 {
+			t.Errorf("已拒绝行的确认不应触发 Dispatch，实际 %d 次", fake.count())
 		}
 	})
 }

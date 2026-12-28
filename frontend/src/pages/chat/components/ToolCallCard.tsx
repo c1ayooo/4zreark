@@ -185,6 +185,8 @@ function StatusTag({ status, done }: { status: ToolCallItem['status']; done: boo
       return <span className="rounded-sm bg-emerald-600 px-1 py-px text-[10px] text-white">完成</span>
     case 'error':
       return <span className="rounded-sm bg-red-600 px-1 py-px text-[10px] text-white">失败</span>
+    case 'executing': // 确认认领后的服务端执行瞬态：与 running 同观感
+      return <span className="rounded-sm bg-sky-600 px-1 py-px text-[10px] text-white">执行中</span>
     case 'pending_confirm':
       return <span className="rounded-sm bg-warn px-1 py-px text-[10px] text-ink-1">待确认</span>
     case 'denied':

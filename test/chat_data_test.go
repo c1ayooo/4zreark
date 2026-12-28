@@ -393,17 +393,37 @@ func TestChatToolCallLedger(t *testing.T) {
 		t.Fatalf("回填执行结果失败: %v", err)
 	}
 
-	// confirm：跨用户/跨会话拒绝，本人成功且 confirmed_at 落值
-	if err := ledger.Confirm(ctx, row2.ID, convA.ID, userB, repo.ChatToolCallOK, "x"); !errors.Is(err, repo.ErrNotFound) {
-		t.Fatalf("跨用户 confirm 应 404，得到 %v", err)
+	// confirm（终审并发加固后的契约）：Confirm 只从 executing 收尾——必须先原子
+	// 认领（pending_confirm → executing）；跨用户/跨会话在认领处即 404
+	if err := ledger.Confirm(ctx, row2.ID, convA.ID, userA, repo.ChatToolCallOK, "未认领直接收尾"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("未认领的行不可直接 Confirm，得到 %v", err)
 	}
-	if err := ledger.Confirm(ctx, row2.ID, convOther.ID, userA, repo.ChatToolCallOK, "x"); !errors.Is(err, repo.ErrNotFound) {
-		t.Fatalf("跨会话 confirm 应 404，得到 %v", err)
+	if _, err := ledger.ClaimForConfirm(ctx, row2.ID, convA.ID, userB); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("跨用户认领应 404，得到 %v", err)
 	}
-	if err := ledger.Confirm(ctx, row2.ID, convA.ID, userA, repo.ChatToolCallOK, "已执行"); err != nil {
+	if _, err := ledger.ClaimForConfirm(ctx, row2.ID, convOther.ID, userA); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("跨会话认领应 404，得到 %v", err)
+	}
+	// row2 还是 running（非 pending_confirm）：认领同样拒绝——认领只对待确认行开放
+	if _, err := ledger.ClaimForConfirm(ctx, row2.ID, convA.ID, userA); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("running 行不可认领（只认 pending_confirm），得到 %v", err)
+	}
+	// 造一条待确认行走完整链：认领 → Confirm 收尾
+	rowP := insert(convA.ID, "update_project", "信息收集")
+	if err := ledger.Finish(ctx, &repo.ChatToolCall{ID: rowP.ID, Status: repo.ChatToolCallPendingConfirm}); err != nil {
+		t.Fatalf("落待确认状态失败: %v", err)
+	}
+	claimed, err := ledger.ClaimForConfirm(ctx, rowP.ID, convA.ID, userA)
+	if err != nil {
+		t.Fatalf("认领失败: %v", err)
+	}
+	if claimed.Status != repo.ChatToolCallExecuting {
+		t.Fatalf("认领后应 executing，得到 %q", claimed.Status)
+	}
+	if err := ledger.Confirm(ctx, rowP.ID, convA.ID, userA, repo.ChatToolCallOK, "已执行"); err != nil {
 		t.Fatalf("confirm 失败: %v", err)
 	}
-	got2, err := ledger.Get(ctx, row2.ID, convA.ID, userA)
+	got2, err := ledger.Get(ctx, rowP.ID, convA.ID, userA)
 	if err != nil {
 		t.Fatalf("confirm 后回读失败: %v", err)
 	}
@@ -416,7 +436,7 @@ func TestChatToolCallLedger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("按会话查询失败: %v", err)
 	}
-	if len(convRows) != 2 || convRows[0].ID != row1.ID || convRows[1].ID != row2.ID {
+	if len(convRows) != 3 || convRows[0].ID != row1.ID || convRows[1].ID != row2.ID || convRows[2].ID != rowP.ID {
 		t.Fatalf("按会话查询不符: %+v", convRows)
 	}
 	if rows, err := ledger.ListByConversation(ctx, convOther.ID); err != nil || len(rows) != 0 {
@@ -426,7 +446,7 @@ func TestChatToolCallLedger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("按用户查询失败: %v", err)
 	}
-	if len(userRows) != 2 {
+	if len(userRows) != 3 {
 		t.Fatalf("按用户查询不符: %d", len(userRows))
 	}
 	if rows, err := ledger.ListByUser(ctx, userB, 100); err != nil || len(rows) != 0 {
@@ -434,10 +454,10 @@ func TestChatToolCallLedger(t *testing.T) {
 	}
 
 	// persist 后 message_id 回填；只回填一次，重复调用不覆盖
-	if err := ledger.AttachMessages(ctx, 777, []int64{row1.ID, row2.ID}); err != nil {
+	if err := ledger.AttachMessages(ctx, 777, []int64{row1.ID, row2.ID, rowP.ID}); err != nil {
 		t.Fatalf("message_id 回填失败: %v", err)
 	}
-	if err := ledger.AttachMessages(ctx, 888, []int64{row1.ID, row2.ID}); err != nil {
+	if err := ledger.AttachMessages(ctx, 888, []int64{row1.ID, row2.ID, rowP.ID}); err != nil {
 		t.Fatalf("重复回填失败: %v", err)
 	}
 	convRows, _ = ledger.ListByConversation(ctx, convA.ID)
@@ -715,5 +735,81 @@ func TestChatToolCallsTableRegisteredEverywhere(t *testing.T) {
 		if !goTables[name] {
 			t.Errorf("REQUIRED_TABLES 有 %s 但 requiredTables 没有（两处同笔）", name)
 		}
+	}
+}
+
+// TestChatToolCallClaimAtomicity（终审并发加固，repo 层带库验证）：confirm 路径的
+// 原子认领——pending_confirm → executing 是带 status 条件的单条 UPDATE，并发确认 /
+// 拒绝只有先到者改得到行；Confirm 只从 executing 收尾，终态行不可再改写。
+func TestChatToolCallClaimAtomicity(t *testing.T) {
+	r := chatTestDataRepo(t)
+	ctx, cancel := chatTestCtx(t)
+	defer cancel()
+
+	ledger := r.ChatToolCalls()
+	userID := chatTestID("rt8own")
+	userOther := chatTestID("rt8atk")
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = r.Pool().Exec(bg, `delete from chat_tool_calls where user_id in ($1,$2)`, userID, userOther)
+	})
+
+	mkPending := func(convID string) *repo.ChatToolCall {
+		row := &repo.ChatToolCall{
+			ConversationID: convID, UserID: userID, ToolName: "update_project", Module: "信息收集",
+			Args: json.RawMessage(`{"project_id":3,"name":"x"}`),
+		}
+		if err := ledger.InsertRunning(ctx, row); err != nil {
+			t.Fatalf("写入台账失败: %v", err)
+		}
+		// 与循环内 runPendingConfirmCall 同路径：Finish 带 pending_confirm 状态落待确认行
+		if err := ledger.Finish(ctx, &repo.ChatToolCall{ID: row.ID, Status: repo.ChatToolCallPendingConfirm}); err != nil {
+			t.Fatalf("落待确认状态失败: %v", err)
+		}
+		return row
+	}
+
+	conv := chatTestID("rt8cnv")
+	row := mkPending(conv)
+
+	// 认领一次：返回整行、状态 executing、confirmed_at 已落
+	claimed, err := ledger.ClaimForConfirm(ctx, row.ID, conv, userID)
+	if err != nil {
+		t.Fatalf("首次认领失败: %v", err)
+	}
+	if claimed.Status != repo.ChatToolCallExecuting || claimed.ConfirmedAt == nil {
+		t.Fatalf("认领行应 executing 且带 confirmed_at: %+v", claimed)
+	}
+	// 并发输家：第二次认领 / executing 上的拒绝 / 跨用户认领，全是 ErrNotFound
+	if _, err := ledger.ClaimForConfirm(ctx, row.ID, conv, userID); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("第二次认领应 ErrNotFound（并发输家），got %v", err)
+	}
+	if err := ledger.Deny(ctx, row.ID, conv, userID, "迟到拒绝"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("executing 行的拒绝应 ErrNotFound（抢不过已认领的确认），got %v", err)
+	}
+	if _, err := ledger.ClaimForConfirm(ctx, row.ID, conv, userOther); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("跨用户认领应 ErrNotFound，got %v", err)
+	}
+	// 认领者收尾：executing → ok；终态行不可再被 Confirm / Deny 改写
+	if err := ledger.Confirm(ctx, row.ID, conv, userID, repo.ChatToolCallOK, `{"ok":true}`); err != nil {
+		t.Fatalf("认领后收尾失败: %v", err)
+	}
+	if err := ledger.Confirm(ctx, row.ID, conv, userID, repo.ChatToolCallDenied, "改写终态"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("终态行不可再改写，got %v", err)
+	}
+	if err := ledger.Deny(ctx, row.ID, conv, userID, "改写终态"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("终态行不可再拒绝，got %v", err)
+	}
+
+	// 拒绝路径同一互斥：pending → denied 成功一次后，重复拒绝与认领都拿 ErrNotFound
+	row2 := mkPending(chatTestID("rt8cnv"))
+	if err := ledger.Deny(ctx, row2.ID, row2.ConversationID, userID, "用户在确认卡选择拒绝执行"); err != nil {
+		t.Fatalf("拒绝失败: %v", err)
+	}
+	if err := ledger.Deny(ctx, row2.ID, row2.ConversationID, userID, "重复拒绝"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("重复拒绝应 ErrNotFound，got %v", err)
+	}
+	if _, err := ledger.ClaimForConfirm(ctx, row2.ID, row2.ConversationID, userID); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("已拒绝行不可再认领，got %v", err)
 	}
 }
