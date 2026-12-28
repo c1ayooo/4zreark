@@ -216,6 +216,9 @@ type TaskExecutor struct {
 	// noNodeFailures 记录各任务连续「无可用节点派单」的轮数（master 派单模式），
 	// 用于首轮可见化与放慢重试；派单成功/本地兜底即清除。
 	noNodeFailures sync.Map
+	// taskEgress 是派发指令下发的任务出口（task_id → 出口 URL，含凭据，只在内存里；
+	// 见 task_egress.go），任务结束即清。
+	taskEgress sync.Map
 	// 正在运行的任务，用于取消
 	runningTasks map[string]*runningTask
 	runningMutex sync.RWMutex
@@ -837,6 +840,10 @@ func (e *TaskExecutor) runDispatch(ctx context.Context, taskID string, riverJobI
 	if err := e.dispatcher.Dispatch(ctx, taskID); err != nil {
 		if errors.Is(err, ErrNoNodeAvailable) {
 			return ErrNoNodeAvailable
+		}
+		// 任务出口不可用：任务已落成失败，作业取消而不是反复重试（见 task_egress.go）
+		if errors.Is(err, ErrTaskEgressUnavailable) {
+			return river.JobCancel(err)
 		}
 		return fmt.Errorf("分发任务失败: %w", err)
 	}
@@ -1567,6 +1574,12 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 	// 任务级 UA seed：下游所有 HTTP 请求按 URL host 自动派生同站一致的 UA。
 	// worker 不持库，seed 已由 master 物化在 task.Config 里随任务下发。
 	ctx = useragent.WithSeed(ctx, task.Config.UASeed)
+	// 任务出口（c 代理型节点）：任务带 egress_id 时端口扫描 / 目录扫描 / 爬虫经该出口
+	// 出网。出口 URL 只放进 ctx（内存态）；指定了却解析不到就带着明确原因失败。
+	ctx, egressErr := e.applyTaskEgress(ctx, task)
+	if egressErr != nil {
+		return nil, cancel, func() {}, egressErr
+	}
 
 	// 任务级节奏控制：调用方给的模块配置只决定「扫什么」，
 	// 「扫多快」统一由任务配置决定，避免各类型任务里散落硬编码速率。

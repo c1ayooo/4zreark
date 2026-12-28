@@ -15,6 +15,9 @@ const (
 	NodeTypeGeneral  NodeType = "general"  // 通用扫描节点（历史值）
 	NodeTypeSpecial  NodeType = "special"  // 专项扫描节点（历史值）
 	NodeTypeInternal NodeType = "internal" // 内网节点（历史值）
+	// NodeTypeProxy 是代理型出口节点（c 代理型节点）：目标机只跑 rem 服务端、不装
+	// worker，平台侧起带凭据的 SOCKS5 出口。max_tasks=0、永不接任务，状态跟随隧道探测。
+	NodeTypeProxy NodeType = "proxy"
 )
 
 // NodeStatus represents node status

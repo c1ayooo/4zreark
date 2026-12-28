@@ -107,6 +107,10 @@ type ProxyNodeView struct {
 	LastProbeResult json.RawMessage `json:"last_probe_result,omitempty"`
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
+	// Source 是行的来源：manual 手工录入｜tunnel 代理型节点的隧道出口（c 代理型
+	// 节点：只绑 127.0.0.1，地址与凭据由隧道维护，不可编辑、不可从代理池删除）。
+	Source   string `json:"source"`
+	TunnelID int64  `json:"tunnel_id,omitempty"`
 }
 
 // ProxyNodeBrief 策略页的节点轻量清单（把 node_ids 翻成名字用）。
@@ -117,6 +121,7 @@ type ProxyNodeBrief struct {
 	Host    string `json:"host"`
 	Port    int    `json:"port"`
 	Enabled bool   `json:"enabled"`
+	Source  string `json:"source"`
 }
 
 // ProxyNodeInput 创建/更新入参。Username / Password 用指针表达三态：
@@ -180,6 +185,11 @@ func (s *ProxyPoolService) view(n *repo.ProxyNode) *ProxyNodeView {
 		LastProbeResult: n.LastProbeResult,
 		CreatedAt:       n.CreatedAt,
 		UpdatedAt:       n.UpdatedAt,
+		Source:          n.Source,
+		TunnelID:        n.TunnelID,
+	}
+	if v.Source == "" {
+		v.Source = repo.ProxyNodeSourceManual
 	}
 	HasPassword := len(n.PasswordCipher) > 0
 	if len(n.UsernameCipher) > 0 {
@@ -196,7 +206,16 @@ func (s *ProxyPoolService) view(n *repo.ProxyNode) *ProxyNodeView {
 }
 
 func brief(n *repo.ProxyNode) *ProxyNodeBrief {
-	return &ProxyNodeBrief{ID: n.ID, Name: n.Name, Type: n.Type, Host: n.Host, Port: n.Port, Enabled: n.Enabled}
+	source := n.Source
+	if source == "" {
+		source = repo.ProxyNodeSourceManual
+	}
+	return &ProxyNodeBrief{ID: n.ID, Name: n.Name, Type: n.Type, Host: n.Host, Port: n.Port, Enabled: n.Enabled, Source: source}
+}
+
+// isTunnelNode 报告代理池行是否为代理型节点的隧道出口。
+func isTunnelNode(n *repo.ProxyNode) bool {
+	return n != nil && n.Source == repo.ProxyNodeSourceTunnel
 }
 
 // ---------------------------------------------------------------- 校验与 SSRF 守卫
@@ -236,6 +255,13 @@ func checkNodeHost(host string) error {
 
 // validateNodeInput 校验并归一创建/更新共用的非凭据字段。
 func validateNodeInput(in *ProxyNodeInput) (name, typ, host, region, remark string, port int, err error) {
+	return validateNodeInputWith(in, false)
+}
+
+// validateNodeInputWith 同 validateNodeInput；skipHostGuard 为真时跳过保存时的 SSRF 守卫；
+// 只给隧道出口行的更新用——那一行的 host 是 127.0.0.1（平台自己监督的本机出口，
+// 由隧道服务写入），地址必须与原行完全一致，守卫针对的用户录入环回代理另有路径拦。
+func validateNodeInputWith(in *ProxyNodeInput, skipHostGuard bool) (name, typ, host, region, remark string, port int, err error) {
 	name = strings.TrimSpace(in.Name)
 	if name == "" {
 		return "", "", "", "", "", 0, fmt.Errorf("%w：节点名称不能为空", ErrProxyNodeInput)
@@ -257,8 +283,10 @@ func validateNodeInput(in *ProxyNodeInput) (name, typ, host, region, remark stri
 	if in.Port < 1 || in.Port > 65535 {
 		return "", "", "", "", "", 0, fmt.Errorf("%w：端口须在 1–65535", ErrProxyNodeInput)
 	}
-	if err := checkNodeHost(host); err != nil {
-		return "", "", "", "", "", 0, err
+	if !skipHostGuard {
+		if err := checkNodeHost(host); err != nil {
+			return "", "", "", "", "", 0, err
+		}
 	}
 	region = strings.TrimSpace(in.Region)
 	if len([]rune(region)) > proxyNodeRegionMaxLen {
@@ -355,10 +383,6 @@ func (s *ProxyPoolService) Update(ctx context.Context, workspaceID string, id in
 	if err != nil {
 		return nil, err
 	}
-	name, typ, host, region, remark, port, err := validateNodeInput(in)
-	if err != nil {
-		return nil, err
-	}
 	r, err := s.nodeRepo()
 	if err != nil {
 		return nil, err
@@ -369,6 +393,21 @@ func (s *ProxyPoolService) Update(ctx context.Context, workspaceID string, id in
 			return nil, ErrProxyNodeNotFound // 跨工作区与不存在同形 404，不泄露存在性
 		}
 		return nil, fmt.Errorf("查询代理节点失败: %w", err)
+	}
+	// 先取行再校验：隧道出口行的 host 是回环，保存时的 SSRF 守卫要跳过——但地址、类型
+	// 与凭据由隧道维护（受控豁免只认引擎登记的那个 ip:port，改了地址就不再是它），
+	// 必须与原行完全一致；只允许改名称 / 地区 / 备注与启用开关。
+	name, typ, host, region, remark, port, err := validateNodeInputWith(in, isTunnelNode(cur))
+	if err != nil {
+		return nil, err
+	}
+	if isTunnelNode(cur) {
+		if in.Username != nil || in.Password != nil {
+			return nil, fmt.Errorf("%w：出口凭据随隧道自动生成，不可修改", ErrProxyNodeManaged)
+		}
+		if host != cur.Host || port != cur.Port || typ != cur.Type {
+			return nil, fmt.Errorf("%w：地址与类型不可修改（如需换目标机请重新接入代理型节点）", ErrProxyNodeManaged)
+		}
 	}
 	// 凭据合并（指针三态）：nil = 保留原密文；空串 = 清除（空 bytea 覆写，
 	// 仓储 coalesce($n, …) 对非 NULL 的空 bytea 会落空值）；非空 = 重新加密。
@@ -434,6 +473,11 @@ func (s *ProxyPoolService) Delete(ctx context.Context, workspaceID string, id in
 			return ErrProxyNodeNotFound
 		}
 		return fmt.Errorf("查询代理节点失败: %w", err)
+	}
+	// 隧道出口行随代理型节点走：在节点页删除对应节点会一并停掉隧道并删掉这一行。
+	// 从代理池直接删会留下一条没有出口的隧道记录与一个「在线」的假节点，所以拒绝。
+	if isTunnelNode(cur) {
+		return fmt.Errorf("%w：请在节点页删除对应的代理型节点", ErrProxyNodeManaged)
 	}
 	if err := r.Delete(ctx, ws, id); err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
@@ -536,6 +580,12 @@ func (s *ProxyPoolService) ProbeNode(ctx context.Context, workspaceID string, id
 // probeOne 对已取出的节点执行探活（ProbeNode 与批跑共用；不落库）。
 func probeOne(ctx context.Context, n *repo.ProxyNode) *ProxyProbeResult {
 	res := &ProxyProbeResult{ProbedAt: time.Now()}
+	// 隧道出口行：地址是平台自己的环回监听，上面的 SSRF 判定会把它当回环目标拒掉。
+	// 改走隧道探测——经本机 SOCKS5 连一次目标机，地址来自隧道记录而不是用户输入。
+	if isTunnelNode(n) {
+		probeTunnelNode(ctx, n, res)
+		return res
+	}
 	// 1) 使用时的 SSRF 判定（保存时判过不算数——DNS 会变）。
 	if err := guardHost(safehttp.ModeScan, n.Host); err != nil {
 		res.Error = err.Error()
@@ -594,6 +644,67 @@ func probeOne(ctx context.Context, n *repo.ProxyNode) *ProxyProbeResult {
 	res.Error = "经代理的回显请求失败（可达性未证实，出口 IP 为 best-effort）: " + errString(lastErr)
 	res.ExitIPNote = "best-effort：回显失败不代表节点不可用，但本次未能证实经代理可达"
 	return res
+}
+
+// probeTunnelNode 是隧道出口行的探活：先过隧道的 SOCKS5 握手穿到目标机（可达性
+// 的硬指标），再尽力经出口访问回显服务取出口 IP。地址 127.0.0.1 是平台自己监督的
+// 本机 rem 客户端，不是用户录入的代理——这条路径是 SSRF 守卫对回环的唯一例外，
+// 前提是这一行确实由隧道服务写入（source=tunnel 且能找到隧道记录）。
+func probeTunnelNode(ctx context.Context, n *repo.ProxyNode, res *ProxyProbeResult) {
+	r := repo.Default()
+	if r == nil {
+		res.Error = "数据层未初始化"
+		return
+	}
+	tun, err := r.NodeTunnels().GetByProxyNodeID(ctx, n.ID)
+	if err != nil {
+		res.Error = "找不到这一行对应的隧道记录（请在节点页重新接入代理型节点）"
+		return
+	}
+	spec, err := openTunnelRecord(tun)
+	if err != nil {
+		res.Error = err.Error()
+		return
+	}
+	if !n.Enabled {
+		res.Error = "出口已停用"
+		return
+	}
+	ok, latency, detail := probeTunnel(ctx, spec)
+	res.TCPMS, res.LatencyMS = latency, latency
+	if !ok {
+		res.Error = "隧道数据面不通：" + detail
+		return
+	}
+	// 回显取出口 IP：best-effort，失败不改可达性结论。
+	raw, err := exitURL(n)
+	if err != nil {
+		res.Error = err.Error()
+		return
+	}
+	pu, err := outbound.ParseProxyURL(raw)
+	if err != nil {
+		res.Error = "代理地址无效: " + err.Error()
+		return
+	}
+	for _, echo := range probeEchoHosts {
+		if err := whitelistedEchoGuard(echo.Host); err != nil {
+			continue
+		}
+		status, body, lerr := echoViaProxy(ctx, pu, "https://"+echo.Host+echo.Path)
+		if lerr != nil || status != http.StatusOK {
+			continue
+		}
+		if ip := net.ParseIP(strings.TrimSpace(body)); ip != nil {
+			res.ExitIP, res.ExitIPSource = ip.String(), echo.Host
+			res.Status = status
+			break
+		}
+	}
+	res.OK = true
+	if res.ExitIP == "" {
+		res.ExitIPNote = "隧道可达，但回显服务未返回出口 IP"
+	}
 }
 
 // echoViaProxy 经给定代理发起一次 GET（目标先过白名单 + safehttp 判定，
@@ -802,6 +913,57 @@ func (s *ProxyPoolService) ExitURLs(ctx context.Context, ids []int64) ([]string,
 		out[i] = raw
 	}
 	return out, nil
+}
+
+// ExitInfo 按单个 id 解析任务出口（c 代理型节点·任务出口）：返回出口 URL（含解密
+// 凭据，只经派发指令下发、不进日志）与这一行的来源信息，供派发侧判断「隧道出口
+// 此刻是否真的在跑」。缺失 / 禁用 / 解密失败的节点返回 ErrProxyNodeNotFound。
+func (s *ProxyPoolService) ExitInfo(ctx context.Context, id int64) (raw string, node *repo.ProxyNode, err error) {
+	if id <= 0 {
+		return "", nil, ErrProxyNodeNotFound
+	}
+	nodes, err := s.nodeRepo()
+	if err != nil {
+		return "", nil, err
+	}
+	items, err := nodes.ListByIDs(ctx, []int64{id})
+	if err != nil {
+		return "", nil, err
+	}
+	if len(items) == 0 || !items[0].Enabled {
+		return "", nil, ErrProxyNodeNotFound
+	}
+	raw, err = exitURL(items[0])
+	if err != nil {
+		return "", nil, err
+	}
+	return raw, items[0], nil
+}
+
+// ValidateTaskEgress 是任务带 egress_id 时的创建校验：节点必须存在且是 socks5——
+// 三个外挂工具（gogo / spray / katana）经任务出口出网，gogo 只收 socks5 代理；
+// 引用别的协议会让端口扫描从平台本地发出而不是指定出口。返回节点名供日志。
+// 禁用的节点允许引用（派发时再判可用，与三域策略引用禁用节点的口径一致）。
+func (s *ProxyPoolService) ValidateTaskEgress(ctx context.Context, id int64) (string, error) {
+	if id <= 0 {
+		return "", nil
+	}
+	nodes, err := s.nodeRepo()
+	if err != nil {
+		return "", err
+	}
+	items, err := nodes.ListByIDs(ctx, []int64{id})
+	if err != nil {
+		return "", fmt.Errorf("校验任务出口失败: %w", err)
+	}
+	if len(items) == 0 {
+		return "", fmt.Errorf("任务指定的出口节点 #%d 不存在", id)
+	}
+	n := items[0]
+	if !strings.EqualFold(n.Type, "socks5") {
+		return "", fmt.Errorf("任务出口 #%d 不是 socks5 节点（%s）：端口扫描、目录扫描与爬虫经任务出口出网只支持 socks5", id, n.Type)
+	}
+	return n.Name, nil
 }
 
 // ---------------------------------------------------------------- 小工具

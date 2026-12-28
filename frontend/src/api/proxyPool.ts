@@ -74,7 +74,14 @@ export interface ProxyNode {
   last_probe_result?: ProxyProbeResult | null
   created_at: string
   updated_at: string
+  /** 来源：manual 手工录入｜tunnel 代理型节点的隧道出口（地址与凭据由隧道维护，只绑 127.0.0.1） */
+  source: ProxyNodeSource
+  /** source=tunnel 时指向的隧道记录 id */
+  tunnel_id?: number
 }
+
+/** 代理池行的来源，与后端 proxy_nodes.source 一致。 */
+export type ProxyNodeSource = 'manual' | 'tunnel'
 
 /** 策略页节点轻量清单（把 node_ids 翻成名字用）。 */
 export interface ProxyNodeBrief {
@@ -84,6 +91,7 @@ export interface ProxyNodeBrief {
   host: string
   port: number
   enabled: boolean
+  source: ProxyNodeSource
 }
 
 /** GET/PUT /network/proxy/policies 的载荷。未配置时 policies 为全空结构。 */

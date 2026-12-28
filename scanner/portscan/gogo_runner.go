@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/c1ayooo/4zreark/internal/scanegress"
 	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/scanner/core"
 	"log"
@@ -168,6 +169,23 @@ func (g *GoGoScanner) IsAvailable() bool {
 	return g.resolveTool() != ""
 }
 
+// gogoArgs 组装 gogo 的命令行。proxy 非空时带 --proxy=（任务出口，c 代理型节点）：
+// gogo 只收 socks5 代理，经代理只能 connect 探测（不能 SYN）。flag 写成 --proxy=值
+// 的形态与 gogo 帮助文本一致（toolruntime 的换版 flag 门禁按 --proxy 匹配）。
+func gogoArgs(target, ports string, threads, timeout int, proxy string) []string {
+	args := []string{
+		"-i", target,
+		"-p", ports,
+		"-o", "jl", // jsonlines 输出
+		"-t", strconv.Itoa(threads),
+		"-d", strconv.Itoa(timeout), // 超时时间
+	}
+	if scanegress.IsSOCKS5(proxy) {
+		args = append(args, "--proxy="+proxy)
+	}
+	return args
+}
+
 // ScanPorts 扫描端口，超时用扫描器默认值（Timeout，10 秒）。
 // target: 目标 IP 或域名
 // ports: 端口配置，如 "80,443,8080" 或 "1-1000" 或 "top1000"
@@ -194,11 +212,17 @@ func (g *GoGoScanner) ScanPortsTimeout(ctx context.Context, target string, ports
 		Ports:     make([]core.PortResult, 0),
 	}
 
-	log.Printf("[GoGoScanner] Scanning %s with ports: %s", target, ports)
+	// 任务出口：ctx 里的代理 URL 含凭据，只交给子进程；日志里只写去凭据的 host:port。
+	proxy := scanegress.Proxy(ctx)
+	if scanegress.IsSOCKS5(proxy) {
+		log.Printf("[GoGoScanner] Scanning %s with ports: %s（经出口 %s，connect 探测）", target, ports, scanegress.HostPort(proxy))
+	} else {
+		log.Printf("[GoGoScanner] Scanning %s with ports: %s", target, ports)
+	}
 
 	// 构建命令参数
 	threads, _ := g.snapshot()
-	args := g.gogoArgs(target, ports, threads, timeoutSec)
+	args := g.gogoArgs(target, ports, threads, timeoutSec, proxy)
 
 	// 创建命令
 	cmd := exec.CommandContext(ctx, toolPath, args...)
@@ -288,8 +312,9 @@ func (g *GoGoScanner) ScanPortsTimeout(ctx context.Context, target string, ports
 	return result, nil
 }
 
-// gogoArgs 拼 gogo 命令行。threads / timeoutSec <=0 时回落扫描器当前值。
-func (g *GoGoScanner) gogoArgs(target, ports string, threads, timeoutSec int) []string {
+// gogoArgs 拼 gogo 命令行。threads / timeoutSec <=0 时回落扫描器当前值；proxy 是任务出口
+// （ctx 里的代理 URL，空＝直连），带不带 --proxy= 由包级 gogoArgs 判定。
+func (g *GoGoScanner) gogoArgs(target, ports string, threads, timeoutSec int, proxy string) []string {
 	curThreads, curTimeout := g.snapshot()
 	if threads <= 0 {
 		threads = curThreads
@@ -297,13 +322,7 @@ func (g *GoGoScanner) gogoArgs(target, ports string, threads, timeoutSec int) []
 	if timeoutSec <= 0 {
 		timeoutSec = curTimeout
 	}
-	return []string{
-		"-i", target,
-		"-p", ports,
-		"-o", "jl", // jsonlines 输出
-		"-t", strconv.Itoa(threads),
-		"-d", strconv.Itoa(timeoutSec), // socket/HTTP 超时（秒）
-	}
+	return gogoArgs(target, ports, threads, timeoutSec, proxy)
 }
 
 // gogoVersion 返回 toolruntime 记录的 gogo 版本（可能为空），用于结果归因。

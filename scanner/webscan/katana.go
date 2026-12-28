@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/internal/datadir"
+	"github.com/c1ayooo/4zreark/internal/scanegress"
 	"github.com/c1ayooo/4zreark/internal/toolruntime"
 	"github.com/c1ayooo/4zreark/internal/useragent"
 	"github.com/c1ayooo/4zreark/scanner/core"
@@ -160,7 +161,9 @@ const headlessMinTimeoutSeconds = 60
 // commonArgs 是单目标与列表模式共用的参数。
 // -fs rdn 把 katana 的爬取范围显式限制在注册域内，避免工具自身跟随站外链接；
 // 结果层还有一次 scope 过滤，这里是工具层的第一道边界。
-func (k *KatanaScanner) commonArgs(target, outputPath string) []string {
+// proxy 非空且是 socks5 时带 -proxy（任务出口，c 代理型节点；flag 形态与 katana
+// 帮助文本一致，toolruntime 换版门禁按 -proxy 匹配）。
+func (k *KatanaScanner) commonArgs(target, outputPath, proxy string) []string {
 	timeout := k.Timeout
 	if k.Headless && timeout < headlessMinTimeoutSeconds {
 		timeout = headlessMinTimeoutSeconds
@@ -205,6 +208,10 @@ func (k *KatanaScanner) commonArgs(target, outputPath string) []string {
 		// -sc：用环境里已装的系统 Chrome，免去 katana 自带 chrome 的下载与版本漂移
 		args = append(args, "-headless", "-no-sandbox", "-xhr", "-sc")
 	}
+	// 任务出口：只放行 socks5（代理型节点的隧道出口都是 socks5）
+	if scanegress.IsSOCKS5(proxy) {
+		args = append(args, "-proxy", proxy)
+	}
 	return append(args, "-o", outputPath)
 }
 
@@ -239,13 +246,13 @@ func (k *KatanaScanner) Crawl(ctx context.Context, target string) (*KatanaResult
 	outputFile.Close()
 	defer os.Remove(outputPath)
 
-	// 构建命令
-	args := append([]string{"-u", target}, k.commonArgs(target, outputPath)...)
+	// 构建命令；任务出口（c 代理型节点）来自 ctx，URL 含凭据只交给子进程，打印时抹掉
+	args := append([]string{"-u", target}, k.commonArgs(target, outputPath, scanegress.Proxy(ctx))...)
 
 	cmd := exec.CommandContext(ctx, k.BinPath, args...)
 	cmd.Env = k.katanaEnv()
 
-	fmt.Printf("[*] Running Katana: %s %s\n", k.BinPath, strings.Join(args, " "))
+	fmt.Printf("[*] Running Katana: %s %s\n", k.BinPath, scanegress.Redact(strings.Join(args, " ")))
 
 	err = cmd.Run()
 	// 超时/取消不丢弃已爬到的结果：输出文件里已经写出的 URL 仍然有效，
@@ -379,7 +386,7 @@ func (k *KatanaScanner) CrawlList(ctx context.Context, urls []string) (*KatanaRe
 	if len(urls) > 0 {
 		first = urls[0]
 	}
-	args := append([]string{"-list", inputPath}, k.commonArgs(first, outputPath)...)
+	args := append([]string{"-list", inputPath}, k.commonArgs(first, outputPath, scanegress.Proxy(ctx))...)
 
 	cmd := exec.CommandContext(ctx, k.BinPath, args...)
 	cmd.Env = k.katanaEnv()

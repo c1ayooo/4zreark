@@ -85,8 +85,9 @@ var Specs = []ToolSpec{
 		VersionProbeArgs: []string{"-v"},
 		HelpArgs:         []string{"-h"},
 
-		// scanner/portscan/gogo_runner.go ScanPorts
-		RequiredFlags:       []string{"-i", "-p", "-o", "-t", "-d"},
+		// scanner/portscan/gogo_runner.go ScanPorts；--proxy 是任务出口（c 代理型节点，
+		// 任务带 egress_id 时经 SOCKS5 出网，经代理只能 connect 探测）
+		RequiredFlags:       []string{"-i", "-p", "-o", "-t", "-d", "--proxy"},
 		AutoUpdateByDefault: true,
 		// 官方 v2.15.0 gogo_checksums.txt（2026-12-25 取值）
 		PinnedChecksums: map[string]string{
@@ -114,10 +115,11 @@ var Specs = []ToolSpec{
 		VersionProbeArgs: nil, // spray v1.3.2 无版本打印参数，版本以 release tag 为准
 		HelpArgs:         []string{"-h"},
 
-		// scanner/webscan/spray.go buildArgs（单目标/批量两条路径）
+		// scanner/webscan/spray.go buildArgs（单目标/批量两条路径）；--proxy 是任务出口
+		// （c 代理型节点）
 		RequiredFlags: []string{"-u", "-l", "-t", "-j", "-f", "--no-color", "--no-bar",
 			"-d", "-D", "--rate-limit", "--depth", "--finger", "--crawl", "--bak",
-			"--common"},
+			"--common", "--proxy"},
 		AutoUpdateByDefault: true,
 		// 官方 v1.3.2 spray_checksums.txt（2026-12-25 取值）
 		PinnedChecksums: map[string]string{
@@ -144,10 +146,11 @@ var Specs = []ToolSpec{
 
 		// scanner/webscan/katana.go commonArgs + 单目标/列表参数；
 		// -headless 系是 SPA 分流（crawler_module looksLikeSPA）实际使用的 flag，
-		// 上游删改会在更新门被拦下，避免静默丢掉 headless 能力。
+		// 上游删改会在更新门被拦下，避免静默丢掉 headless 能力；-proxy 是任务出口
+		// （c 代理型节点）。
 		RequiredFlags: []string{"-d", "-c", "-timeout", "-rl", "-fs", "-H", "-silent",
 			"-jsonl", "-ob", "-or", "-ef", "-jc", "-jsl", "-kf", "-o", "-u", "-list",
-			"-headless", "-no-sandbox", "-xhr", "-sc"},
+			"-headless", "-no-sandbox", "-xhr", "-sc", "-proxy"},
 		AutoUpdateByDefault: true,
 		// 官方 v1.8.0 release 资产本体 sha256（2026-12-25 取值；该版本无清单，
 		// 不 pin 就只能走 ALLOW_UNCHECKED 放行——首次安装必被拒）。

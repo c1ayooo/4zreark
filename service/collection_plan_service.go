@@ -286,8 +286,10 @@ func (s *CollectionPlanService) startStage(ctx context.Context, parent *models.T
 		ParentID:       parent.ID.Hex(),
 		Stage:          spec.name,
 		CollectionMode: parent.CollectionMode,
-		CreatedBy:      parent.CreatedBy,
-		Tags:           append(append([]string{}, parent.Tags...), "collection", spec.name),
+		// 任务出口随父任务（c 代理型节点）：阶段子任务从同一个出口出网
+		EgressID:  parent.EgressID,
+		CreatedBy: parent.CreatedBy,
+		Tags:      append(append([]string{}, parent.Tags...), "collection", spec.name),
 	}
 	if child.TargetType == "" {
 		child.TargetType = "domain"
