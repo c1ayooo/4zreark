@@ -306,7 +306,7 @@ export default function DigitalAssetsPage() {
       render: (v: number) => <span className="font-mono text-sm">#{v}</span>,
     },
     {
-      title: '项目',
+      title: '资产组',
       dataIndex: 'project_id',
       key: 'project_id',
       width: 130,
@@ -449,26 +449,20 @@ export default function DigitalAssetsPage() {
   ]
 
   return (
-    <div className="space-y-5 p-6">
-      {/* 工作区页内页签：项目工作区（项目列表 / 种子 / 企业身份 / 数字资产 / 本地文档） */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">数字资产</h1>
-          <p className="text-sm text-muted-foreground">
-            APP / 小程序 / 公众号 / 新媒体名单；与站点库解耦，录入不创建站点、不触发 DNS 与验证
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+    // 企业测绘「数字资产」页签体（旧地址 /digital-assets 重定向到 /enterprise?tab=digital）：
+    // 页头由宿主 EnterprisePage 提供，这里只保留工具行，不再叠 p-6
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-end gap-2">
           <Select
             className="w-44"
             value={projectId}
-            placeholder="全部项目"
+            placeholder="全部资产组"
             onChange={(v) => {
               setProjectId(v)
               setPage(1)
             }}
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...(projects.data?.data ?? []).map((p) => ({
                 value: String(p.id),
                 label: p.name,
@@ -481,7 +475,7 @@ export default function DigitalAssetsPage() {
           <Button
             onClick={() => setCollectOpen(true)}
             disabled={!canImport}
-            title={canImport ? undefined : '先选择一个归属项目'}
+            title={canImport ? undefined : '先选择一个归属资产组'}
           >
             <Radar className="mr-2 h-4 w-4" /> 从数据源采集
           </Button>
@@ -489,11 +483,10 @@ export default function DigitalAssetsPage() {
             type="primary"
             onClick={() => setImportOpen(true)}
             disabled={!canImport}
-            title={canImport ? undefined : '先选择一个归属项目'}
+            title={canImport ? undefined : '先选择一个归属资产组'}
           >
             <Plus className="mr-2 h-4 w-4" /> 导入名单
           </Button>
-        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -550,7 +543,7 @@ export default function DigitalAssetsPage() {
           locale={{
             emptyText: (
               <div className="py-8 text-center text-muted-foreground">
-                还没有名单（选择项目后点「导入名单」）
+                还没有名单（选择资产组后点「导入名单」）
               </div>
             ),
           }}

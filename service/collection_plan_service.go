@@ -172,7 +172,45 @@ func (s *CollectionPlanService) OnStageDone(task *models.Task, status string) {
 	if err != nil {
 		log.Printf("[Collection] 查询阶段产出失败 plan=%s stage=%s: %v", plan.ID, task.Stage, err)
 	}
+	targets = mergeStageTargets(targets, s.planSeedTargets(ctx, plan.ID))
 	s.advance(ctx, plan, index+1, targets)
+}
+
+// mergeStageTargets 把阶段窗口内新落库的资产与用户给的种子目标合成下一阶段的输入
+// （去重、去空白，不区分大小写；窗口产出在前、种子在后）。
+//
+// 种子始终参与：S1 只做子域收集，IP / CIDR / 没有子域的主域这类种子在 S1 常常没有
+// 新产出。若只看「阶段窗口内的记录」，S2 起会因为没有输入被逐个跳过——用户明确给的
+// IP，整条计划一个端口都不会扫。值的类型（域名 / IP / URL / CIDR）由下游模块自行判别
+// 与过滤，这里不猜。
+func mergeStageTargets(observed, seeds []string) []string {
+	out := make([]string, 0, len(observed)+len(seeds))
+	seen := make(map[string]bool, len(observed)+len(seeds))
+	for _, group := range [][]string{observed, seeds} {
+		for _, raw := range group {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				continue
+			}
+			key := strings.ToLower(v)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// planSeedTargets 返回计划的用户种子目标（父任务的 targets）。父任务查不到时返回空，
+// 后续阶段只看阶段窗口内的产出。
+func (s *CollectionPlanService) planSeedTargets(ctx context.Context, planID string) []string {
+	parent, err := repo.Default().Tasks().GetByID(ctx, planTaskID(ctx, planID))
+	if err != nil || parent == nil {
+		return nil
+	}
+	return parent.Targets
 }
 
 func (s *CollectionPlanService) advance(ctx context.Context, plan *repo.CollectionPlan, index int, targets []string) {

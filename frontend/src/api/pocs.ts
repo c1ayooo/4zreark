@@ -105,6 +105,47 @@ export interface POCImportResult {
   skipped: number
   failedFiles: string[]
   skippedFiles: string[]
+  /** 逐文件失败原因（service.ImportResult.Errors，含「模板安全守卫拒绝…命中受限协议块…」） */
+  errors?: string[]
+}
+
+/** 在线调试的单条命中（internal/pocengine.Result，报文引擎侧已截 8000 字符） */
+export interface NucleiDebugHit {
+  template_id?: string
+  name?: string
+  severity?: string
+  type?: string
+  host?: string
+  matched_at?: string
+  url?: string
+  matcher_name?: string
+  extracted?: string[]
+  timestamp?: string
+  request?: string
+  response?: string
+}
+
+/** POST /api/nuclei/workbench/debug 的 data（service.NucleiDebugResult） */
+export interface NucleiDebugResult {
+  target: string
+  template_id?: string
+  matched: boolean
+  total: number
+  duration_ms: number
+  timed_out: boolean
+  results?: NucleiDebugHit[]
+  warnings?: string[]
+  errors?: string[]
+}
+
+/** POST /api/nuclei/validate 的 data：valid=false 时 error 带逐条原因（含行号） */
+export interface TemplateValidateResult {
+  valid: boolean
+  error?: string
+  id?: string
+  name?: string
+  severity?: string
+  tags?: string[]
 }
 
 export const pocApi = {
@@ -197,4 +238,20 @@ export const pocApi = {
       },
     })
   },
+
+  // 保存前校验（POST /api/nuclei/validate，只解析不入库）：错误在 error 字段逐条给出
+  validateTemplate: (content: string): Promise<ApiResponse<TemplateValidateResult>> =>
+    api.post('/nuclei/validate', { content }),
+
+  // 在线单目标调试（POST /api/nuclei/workbench/debug）：后端墙钟 30 秒，
+  // axios 全局超时 30s 会抢先中断，这里放宽到 45s 让后端结果先回来
+  debugTemplate: (
+    templateYaml: string,
+    target: string,
+  ): Promise<ApiResponse<NucleiDebugResult>> =>
+    api.post(
+      '/nuclei/workbench/debug',
+      { template_yaml: templateYaml, target },
+      { timeout: 45000 },
+    ),
 }

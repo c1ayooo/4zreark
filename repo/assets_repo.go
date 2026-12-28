@@ -66,6 +66,10 @@ type Site struct {
 	// ProtectedUntil 是人工删除保护期的截止时间（POST /assets/:id/protect 设置，
 	// /assets/:id/unprotect 解除）；未设置或已过期为 nil。
 	ProtectedUntil *time.Time `json:"protected_until,omitempty"`
+	// ScreenshotSHA 是最新站点截图的内容寻址引用（sites.screenshot_sha256，POST
+	// /sites/:id/screenshot 与流水线截图钩子共写）；PNG 实体落 data/screenshots/，
+	// 前端按 GET /site-screenshots/:sha256 经登录态取图；空＝还没截过图。
+	ScreenshotSHA string `json:"screenshot_sha256,omitempty"`
 	// Endpoints 是站点的全部入口（协议 + 端口）。
 	// 站点按 host 归并，所以 http:80 / https:443 / http:8080 都挂在这一个站点下，
 	// 端口视图只能从这里读，sites.port 只是 https 优先的展示值。
@@ -169,7 +173,7 @@ const siteColumns = `s.id, s.project_id, p.code, p.name, s.host, s.port, s.proto
 	s.first_seen, s.last_seen, s.verified_at, s.next_verification_at, s.last_http_verified_at,
 	s.icp, s.icp_seen_at,
 	s.starred, coalesce(s.tags, '[]'::jsonb), coalesce(s.note, ''), s.ignored, s.cert_not_after,
-	s.protected_until,
+	s.protected_until, coalesce(s.screenshot_sha256, ''),
 	coalesce((SELECT jsonb_agg(jsonb_build_object('scheme', e.scheme, 'port', e.port,
 	                                             'status_code', e.status_code) ORDER BY e.port, e.scheme)
 	            FROM site_endpoints e WHERE e.site_id = s.id), '[]'::jsonb),
@@ -187,7 +191,8 @@ func scanSite(scan func(...any) error) (*Site, error) {
 		&s.VerificationStatus, &s.VerificationReason, &s.Attempts, &s.MaxAttempts,
 		&s.FirstSeen, &s.LastSeen, &s.VerifiedAt, &s.NextVerificationAt, &s.LastHTTPVerifiedAt,
 		&s.Icp, &s.IcpSeenAt,
-		&s.Starred, &tags, &s.Note, &s.Ignored, &s.CertNotAfter, &s.ProtectedUntil, &eps,
+		&s.Starred, &tags, &s.Note, &s.Ignored, &s.CertNotAfter, &s.ProtectedUntil,
+		&s.ScreenshotSHA, &eps,
 		&s.EndpointCount, &s.RecordCount, &s.FingerprintCount, &s.LastRecordAt)
 	if err != nil {
 		return nil, err
@@ -214,7 +219,8 @@ func scanSite(scan func(...any) error) (*Site, error) {
 	return &s, nil
 }
 
-// Project 是资产归属边界。
+// Project 是资产归属边界。GroupID 归属集团（0＝未归集），只读展示；集团只归集
+// 不授权（契约 §8），改派走 /project-groups/:id/assign，这里不带写路径。
 type Project struct {
 	ID          int64     `json:"id"`
 	Code        string    `json:"code"`
@@ -231,6 +237,7 @@ type Project struct {
 	AssetCount  int       `json:"asset_count"`
 	RecordCount int       `json:"record_count"`
 	LostCount   int       `json:"lost_count"`
+	GroupID     int64     `json:"group_id"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
@@ -247,7 +254,7 @@ type ProjectInput struct {
 
 const projectColumns = `p.id, p.code, p.name, p.region, coalesce(p.description,''), coalesce(p.homepage_url,''),
 	coalesce(p.color,''), coalesce(p.icon_sha256,''), p.collection_paused, coalesce(p.collection_pause_reason,''),
-	p.cycle_interval_days, p.updated_at,
+	p.cycle_interval_days, coalesce(p.group_id, 0), p.updated_at,
 	(SELECT count(*) FROM sites s WHERE s.project_id = p.id),
 	(SELECT count(*) FROM raw_records r WHERE r.project_id = p.id),
 	(SELECT count(*) FROM sites s WHERE s.project_id = p.id AND s.state = 'lost'),
@@ -256,7 +263,7 @@ const projectColumns = `p.id, p.code, p.name, p.region, coalesce(p.description,'
 func scanProject(row pgx.Row) (*Project, error) {
 	var p Project
 	if err := row.Scan(&p.ID, &p.Code, &p.Name, &p.Region, &p.Description, &p.HomepageURL,
-		&p.Color, &p.IconSHA256, &p.Paused, &p.PauseReason, &p.CycleDays, &p.UpdatedAt,
+		&p.Color, &p.IconSHA256, &p.Paused, &p.PauseReason, &p.CycleDays, &p.GroupID, &p.UpdatedAt,
 		&p.AssetCount, &p.RecordCount, &p.LostCount, &p.SeedCount); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -293,6 +300,17 @@ func (a *AssetRepo) GetProject(ctx context.Context, id int64) (*Project, error) 
 	return scanProject(a.r.pool.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects p WHERE p.id = $1`, id))
 }
 
+// FindProjectByName 按项目名称精确查找；查不到返回 ErrNotFound。
+// projects.name 没有唯一索引（只有 code 唯一），企业向导用它做「同名资产组」
+// 的幂等检查——重名是业务规则而非数据库约束，检查与写入之间理论上仍有并发窗口，
+// 真正的防重底线由 code 唯一键兜住。
+func (a *AssetRepo) FindProjectByName(ctx context.Context, name string) (*Project, error) {
+	if a == nil || a.r == nil {
+		return nil, fmt.Errorf("资产仓储未初始化")
+	}
+	return scanProject(a.r.pool.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects p WHERE p.name = $1`, name))
+}
+
 func (a *AssetRepo) CreateProject(ctx context.Context, in ProjectInput) (*Project, error) {
 	if a == nil || a.r == nil {
 		return nil, fmt.Errorf("资产仓储未初始化")
@@ -303,7 +321,7 @@ func (a *AssetRepo) CreateProject(ctx context.Context, in ProjectInput) (*Projec
 		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
 		in.Code, in.Name, in.Region, in.Description, in.HomepageURL, in.Color, in.CycleDays).Scan(&id)
 	if isUniqueViolation(err) {
-		return nil, fmt.Errorf("项目编码 %q 已存在", in.Code)
+		return nil, fmt.Errorf("资产组编码 %q 已存在", in.Code)
 	}
 	if err != nil {
 		return nil, err

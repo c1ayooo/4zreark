@@ -3,6 +3,7 @@ package githubleak
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 )
 
 // openTestDB 直连 pgx stdlib（迁移自 4zreco 的 database.NewDB 包装：测试只需要裸 *sql.DB）。
+// NewStore 的存量回填 UPDATE 引用 projects（项目隔离），而隔离库从 template0 建出来是白板，
+// 没有这张表——每个 store 用例都先在这里预建，否则 NewStore 一律失败。
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("pgx", testpostgres.DSN(t))
@@ -20,6 +23,10 @@ func openTestDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(context.Background(),
+		`CREATE TABLE IF NOT EXISTS projects (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 
@@ -125,12 +132,7 @@ SELECT 'legacy-'||g,'new','"clientid" AND "vendor.example" in:file','owner/repo'
 // PurgeExpiredFindings 回归：只清处置完结且超期的行（曾引用不存在的
 // updated_at/seen_at 列导致永远清理失败）；未处置行必须保留。
 func TestStorePurgeExpiredFindingsKeepsActiveRows(t *testing.T) {
-	dsn := testpostgres.DSN(t)
-	sqlDB, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlDB.Close()
+	sqlDB := openTestDB(t)
 	store, err := NewStore(context.Background(), sqlDB)
 	if err != nil {
 		t.Fatal(err)
@@ -184,5 +186,85 @@ func TestStorePurgeExpiredFindingsKeepsActiveRows(t *testing.T) {
 	}
 	if remaining != 2 {
 		t.Fatalf("remaining active/fresh rows = %d, want 2", remaining)
+	}
+}
+
+// UpdateFindingStatus 回归（研判工作台状态机 + CAS 守卫）：合法流转落审计，
+// 终态迟到覆盖被拒（ErrStatusConflict），回退与项目隔离口径正确。
+func TestStoreUpdateFindingStatusGuardAndAudit(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	store, err := NewStore(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := newKeywordRule([]string{"guard-rule"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := Candidate{
+		RuleName: "guard-rule", Keyword: rule.Query, Repository: "owner/guard",
+		Path: "guard.env", BlobSHA: strings.Repeat("e", 40), SecretType: "api_key",
+		Confidence: "likely", Severity: "high", MaskedExcerpt: "key=<redacted>",
+		HTMLURL:         "https://github.com/owner/guard/blob/main/guard.env",
+		SourceUpdatedAt: time.Now().UTC(),
+	}
+	first := base
+	first.Fingerprint = strings.Repeat("1", 64)
+	second := base
+	second.Fingerprint = strings.Repeat("2", 64)
+	second.Path = "guard2.env"
+	second.HTMLURL = "https://github.com/owner/guard/blob/main/guard2.env"
+	if _, _, err = store.UpsertCandidates(ctx, []Candidate{first, second}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	// 取真实 ID（Upsert 用 uuid，按唯一键定位）
+	var findingID string
+	if err = db.QueryRowContext(ctx, `SELECT id FROM github_leak_findings WHERE path='guard.env'`).Scan(&findingID); err != nil {
+		t.Fatal(err)
+	}
+	// 1) 合法流转 new → false_positive，审计字段落库
+	marked, err := store.UpdateFindingStatus(ctx, findingID, StatusFalsePositive, "alice", "样板路径误报")
+	if err != nil {
+		t.Fatalf("legal transition failed: %v", err)
+	}
+	if marked.Status != StatusFalsePositive || marked.StatusChangedBy != "alice" || marked.StatusReason != "样板路径误报" || marked.StatusChangedAt == nil {
+		t.Fatalf("audit not persisted: %+v", marked)
+	}
+	// 2) 终态守卫：误报 → 已确认 的迟到覆盖必须被 CAS 拒绝
+	if _, err = store.UpdateFindingStatus(ctx, findingID, StatusTriaged, "bob", "迟到写入"); !errors.Is(err, ErrStatusConflict) {
+		t.Fatalf("late overwrite err = %v, want ErrStatusConflict", err)
+	}
+	// 3) 回退重判：false_positive → new 合法
+	reverted, err := store.UpdateFindingStatus(ctx, findingID, StatusNew, "bob", "重新研判")
+	if err != nil {
+		t.Fatalf("revert failed: %v", err)
+	}
+	if reverted.Status != StatusNew || reverted.StatusChangedBy != "bob" {
+		t.Fatalf("revert audit = %+v", reverted)
+	}
+	// 4) 不存在的 ID → ErrNotFound（与状态冲突区分开）
+	if _, err = store.UpdateFindingStatus(ctx, "no-such-id", StatusTriaged, "bob", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing id err = %v, want ErrNotFound", err)
+	}
+	// 5) 项目隔离：project_id=0 的行对项目 999 不可处置
+	if _, err = store.UpdateFindingStatusForProject(ctx, findingID, StatusTriaged, "bob", "", 999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-project err = %v, want ErrNotFound", err)
+	}
+	// 6) 项目路径的正向流转：给第二条挂上 project_id=999（模拟项目规则命中），
+	//    项目口径处置 new → triaged
+	var secondID string
+	if err = db.QueryRowContext(ctx, `SELECT id FROM github_leak_findings WHERE path='guard2.env'`).Scan(&secondID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE github_leak_findings SET project_id=999 WHERE id=$1`, secondID); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := store.UpdateFindingStatusForProject(ctx, secondID, StatusTriaged, "carol", "真实泄露", 999)
+	if err != nil {
+		t.Fatalf("project transition failed: %v", err)
+	}
+	if confirmed.Status != StatusTriaged || confirmed.StatusChangedBy != "carol" || confirmed.StatusReason != "真实泄露" {
+		t.Fatalf("confirm audit = %+v", confirmed)
 	}
 }

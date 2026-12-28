@@ -110,7 +110,7 @@ export default function TopologyPage() {
         <div>
           <h1 className="text-2xl font-bold">资产星图</h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            项目 → 根域名 → 子域名 → 子子域名 → 服务 → 接口/入口，点击节点逐层展开。
+            资产组 → 根域名 → 子域名 → 子子域名 → 服务 → 接口/入口，点击节点逐层展开。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -119,7 +119,7 @@ export default function TopologyPage() {
             value={String(projectID)}
             onChange={(v) => changeProject(v)}
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...projects.map((p) => ({ value: String(p.id), label: p.name })),
             ]}
           />

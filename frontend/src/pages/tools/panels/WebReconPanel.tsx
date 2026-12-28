@@ -31,7 +31,7 @@ export default function WebReconPanel() {
     <Card title="JS 端点与敏感信息侦察">
       <div className="space-y-3">
         <div className="grid gap-3 md:grid-cols-3">
-          <Input placeholder="项目 ID（scope 依据）" value={projectID} onChange={(e) => setProjectID(e.target.value)} />
+          <Input placeholder="资产组 ID（scope 依据）" value={projectID} onChange={(e) => setProjectID(e.target.value)} />
           <Input placeholder="https://target.example.com" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} />
           <label className="flex items-center gap-2 text-sm">
             <Checkbox checked={unauth} onChange={(e) => setUnauth(e.target.checked)} />

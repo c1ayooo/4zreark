@@ -490,6 +490,12 @@ type Finding struct {
 	SourceUpdatedAt *time.Time `json:"source_updated_at,omitempty"`
 	FirstSeenAt     time.Time  `json:"first_seen_at"`
 	LastSeenAt      time.Time  `json:"last_seen_at"`
+	// 处置审计（轻量列，状态机见 status.go）：谁在何时以何理由改动状态。
+	// UpsertCandidates 的 ON CONFLICT 不触碰这三列，重检命中不丢人工处置痕迹；
+	// StatusChangedAt 为空 = 从未被人工处置过。
+	StatusChangedBy string     `json:"status_changed_by,omitempty"`
+	StatusReason    string     `json:"status_reason,omitempty"`
+	StatusChangedAt *time.Time `json:"status_changed_at,omitempty"`
 }
 
 // Candidate 由检测层产出，GitHub 原始响应不进入候选对象；明文经脏值过滤后

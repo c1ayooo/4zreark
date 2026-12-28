@@ -19,7 +19,7 @@ import (
 // 一次锁全表。删除前把各表行数记下来，审计里能回答「这次删掉了多少东西」。
 
 // ErrProjectConfirm 表示永久删除时 confirm_code 与项目编码不一致。
-var ErrProjectConfirm = errors.New("项目确认码不正确")
+var ErrProjectConfirm = errors.New("资产组确认码不正确")
 
 // ProjectCollectionState 是项目采集态快照。
 type ProjectCollectionState struct {
@@ -221,7 +221,7 @@ func (a *AssetRepo) DeleteProject(ctx context.Context, id int64, confirmCode str
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id); err != nil {
-		return nil, fmt.Errorf("删除项目失败: %w", err)
+		return nil, fmt.Errorf("删除资产组失败: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

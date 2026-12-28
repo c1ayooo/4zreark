@@ -12,9 +12,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/c1ayooo/4zreark/internal/outbound"
 	"github.com/c1ayooo/4zreark/internal/safehttp"
 	"github.com/c1ayooo/4zreark/internal/useragent"
 )
+
+// scanProxyFunc 取 scan 域出口对应的 Transport.Proxy（调用方没指定代理时使用）。
+// 扫描域（P4）显式接入，按三态区分（outbound.ResolveExitFor）：
+//   - 域配置了策略且显式 direct，或目标命中旁路（内网段 / 自定义 NO_PROXY）→ 真直连
+//     （返回 nil），覆盖环境变量代理——契约是「直连覆盖存量全局代理」「内网资产不经
+//     代理出网」；
+//   - 节点出口 → 按出口代理出网（含凭据，只进客户端，不进日志）；
+//   - 未配置 / 策略解析失败 → 保持存量行为（跟随环境变量 HTTP(S)_PROXY，含内网目标），
+//     存量单出口配置不受影响；要让内网目标直连，给 scan 域配任意模式即启用旁路。
+//
+// 三态必须分开：ExitURLForHost 把「未配置」和「直连」都返回成空串，早先只在非空时
+// 改写 Proxy，结果显式 direct 与旁路命中的内网目标都悄悄回落到了环境变量代理。
+func scanProxyFunc(host string) func(*http.Request) (*url.URL, error) {
+	switch d := outbound.ResolveExitFor(outbound.DomainScan, host); d.Kind {
+	case outbound.ExitDirect:
+		return nil
+	case outbound.ExitProxy:
+		if pu, perr := url.Parse(d.URL); perr == nil {
+			return http.ProxyURL(pu)
+		}
+		// 出口串解析失败（坏配置）：按未配置回落存量
+	}
+	return http.ProxyFromEnvironment
+}
 
 // Request 是一次 HTTP 探测请求（报告与差分探测共用的最小形态）。
 type Request struct {
@@ -96,6 +121,8 @@ func doRequest(ctx context.Context, req Request, v probeVariant) (*Result, error
 		if pu, perr := url.Parse(req.Proxy); perr == nil {
 			transport.Proxy = http.ProxyURL(pu)
 		}
+	} else {
+		transport.Proxy = scanProxyFunc(hreq.URL.Hostname())
 	}
 	timeout := 15 * time.Second
 	if req.TimeoutSeconds > 0 {

@@ -50,13 +50,13 @@ func (h *AssetHandler) ListProjects(c *gin.Context) {
 func (h *AssetHandler) GetProject(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	p, err := h.assets.GetProject(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
@@ -99,14 +99,14 @@ func (h *AssetHandler) CreateProject(c *gin.Context) {
 		utils.BadRequest(c, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "项目已创建", p)
+	utils.SuccessWithMessage(c, "资产组已创建", p)
 }
 
 // UpdateProject 编辑项目资料。PUT /api/projects/:id
 func (h *AssetHandler) UpdateProject(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	var body projectBody
@@ -117,20 +117,20 @@ func (h *AssetHandler) UpdateProject(c *gin.Context) {
 	p, err := h.assets.UpdateProject(c.Request.Context(), id, body.input())
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.BadRequest(c, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "项目已更新", p)
+	utils.SuccessWithMessage(c, "资产组已更新", p)
 }
 
 // SetProjectPaused 暂停/恢复采集。POST /api/projects/:id/pause|resume
 func (h *AssetHandler) SetProjectPaused(c *gin.Context, paused bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	var body struct {
@@ -140,7 +140,7 @@ func (h *AssetHandler) SetProjectPaused(c *gin.Context, paused bool) {
 	p, err := h.assets.SetProjectPaused(c.Request.Context(), id, paused, body.Reason)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
@@ -163,18 +163,34 @@ func (h *AssetHandler) ResumeProject(c *gin.Context) { h.SetProjectPaused(c, fal
 //
 // 容错口径（v4 §11.4）：q 语法错误明确报错；kind/catalog/view/sort 非法值静默回落缺省。
 // ExportAssets 服务端 CSV 导出（GET /api/assets/export）。
-// 复用列表筛选参数，分页遍历站点行（平铺不分组），上限 10 万行；公式注入
-// 在服务端做一次统一消毒（前端导出同样处理，双保险）。
+// 复用列表筛选参数（含四档范围，与 XLSX 导出同参），分页遍历站点行
+// （平铺不分组），上限 10 万行；公式注入在服务端做一次统一消毒
+// （前端导出同样处理，双保险）。
 // @Router /api/assets/export [get]
 func (h *AssetHandler) ExportAssets(c *gin.Context) {
 	projectID, _ := strconv.ParseInt(c.Query("project_id"), 10, 64)
-	csvFile := "assets-" + time.Now().Format("20060102-150405") + ".csv"
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header("Content-Disposition", `attachment; filename="`+csvFile+`"`)
+	groupID, _ := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	// 范围档与 /api/assets、XLSX 导出同一取值口径；HTTP 层先收口再写响应头，
+	// 让 400/403 能作为结构化错误返回而不是烂在已发出的 CSV 流里。
+	scopeTier := normalizeScopeParam(c.Query("scope_tier"), c.Query("scope"))
+	if scopeTier == "group" && groupID <= 0 {
+		utils.BadRequest(c, "按集团筛选需要 group_id")
+		return
+	}
+	if scopeTier == "all" && !roleAllowsAllScope(c) {
+		utils.Forbidden(c, "全库导出仅管理员与操作员可用")
+		return
+	}
 
 	w := csv.NewWriter(c.Writer)
-	_ = w.Write([]string{"id", "host", "ip", "protocol", "port", "url", "title", "status", "state",
-		"risk_score", "tags", "technology_stack", "cert_not_after", "first_seen", "last_seen", "project"})
+	headerWritten := false
+	writeHeader := func() {
+		c.Header("Content-Type", "text/csv; charset=utf-8")
+		c.Header("Content-Disposition", `attachment; filename="assets-`+time.Now().Format("20060102-150405")+`.csv"`)
+		_ = w.Write([]string{"id", "host", "ip", "protocol", "port", "url", "title", "status", "state",
+			"risk_score", "tags", "technology_stack", "cert_not_after", "first_seen", "last_seen", "project"})
+		headerWritten = true
+	}
 
 	const pageSize = 500
 	const maxRows = 100000
@@ -185,12 +201,35 @@ func (h *AssetHandler) ExportAssets(c *gin.Context) {
 			Q:         c.Query("q"),
 			Starred:   starredParam(c.Query("starred")),
 			Tag:       c.Query("tag"),
-			SiteGroup: false, // 平铺站点行，行元素是 *Site
-			Page:      page,
-			PageSize:  pageSize,
+			ScopeTier: scopeTier,
+			GroupID:   groupID,
+			// group 档可见性校验用：与 /api/assets 同一取值口径（query 参数，空回退零 oid）
+			GroupWorkspaceID: c.Query("workspace_id"),
+			HasNote:          starredParam(c.Query("has_note")),
+			SiteGroup:        false, // 平铺站点行，行元素是 *Site
+			Page:             page,
+			PageSize:         pageSize,
 		})
 		if err != nil {
+			if !headerWritten {
+				// 首页失败时响应头未发出，还能给结构化错误（DSL 语法 400 /
+				// group 档集团不存在或跨工作区 404）。
+				switch {
+				case errors.Is(err, repo.ErrDSLSyntax):
+					utils.Error(c, utils.ErrCodeInvalidParams, err.Error())
+				case errors.Is(err, service.ErrGroupInput):
+					utils.BadRequest(c, err.Error())
+				case errors.Is(err, service.ErrGroupNotFound):
+					utils.NotFound(c, err.Error())
+				default:
+					utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+				}
+				return
+			}
 			return // 头已发出，中断流即可
+		}
+		if !headerWritten {
+			writeHeader()
 		}
 		items, _ := res.Items.([]*repo.Site)
 		if len(items) == 0 {
@@ -248,6 +287,25 @@ func csvTimePtr(t *time.Time) string {
 	return csvTime(*t)
 }
 
+// ListAssets 资产列表：四档范围 × view × kind × catalog 三层维度 + DSL。
+// GET /api/assets?scope_tier=project|group|managed|all&group_id=&has_note=1&kind=site&catalog=verified&view=lost
+//
+//	&site_group=1&sort=risk&page=1&page_size=20&q=...&with_recent=1&recent_limit=5
+//
+// 四档范围的权限收口（本文件是唯一收口点）：
+//   - project（默认，兼容旧参 scope=scope）：只按 project_id 筛，行为与四档引入前完全一致；
+//   - group：需 group_id，service 层复用集团层判定校验「集团存在且属于请求者工作区」。
+//     注意 workspace_id 取的是客户端 query 参数（可自报），契约 §2 里 workspaces 是
+//     遗留单租户口径，所以当前校验实际只等价于「集团存在」（不存在/自报跨工作区
+//     同形 404）；真实多租户落地时须改从登录态取 workspace 再谈租户边界。
+//     集团只归集不授权（契约 §8）；
+//   - managed：已确认/纳管口径（s.state='reachable'），有意开放跨项目——站点类维度
+//     只按纳管态收窄、不按项目收窄，asset:read（列表同权限）即可见全部已确认站点；
+//     但结果/漏洞类维度（多表导出的 scan_results/vulnerabilities）没有逐行纳管态，
+//     在导出侧保留项目约束（repo.ExportScope.Managed 注释），不随本档放开；
+//   - all：跨项目全量，仅 admin/operator（判定方式对齐 chat_handler.go 的 c.GetString("role")，
+//     与 AdminMiddleware 的「角色即判定」同源；其余角色明确 403，不静默降级——这是全库档，
+//     降级成默认档会让用户误以为看到了全部）。
 func (h *AssetHandler) ListAssets(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
@@ -256,18 +314,38 @@ func (h *AssetHandler) ListAssets(c *gin.Context) {
 	cursor, hasCursor := c.GetQuery("cursor")
 	recentLimit, _ := strconv.Atoi(c.DefaultQuery("recent_limit", "5"))
 
+	// 范围档：scope_tier 为主参数；scope 是 UI-DESIGN §6.10 的 ?scope= 记法别名，
+	// 其中 scope=scope（指定资产组档）就是本仓默认 project 档。非法值回落 project。
+	scopeTier := normalizeScopeParam(c.Query("scope_tier"), c.Query("scope"))
+	groupID, _ := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if scopeTier == "group" && groupID <= 0 {
+		utils.BadRequest(c, "按集团筛选需要 group_id")
+		return
+	}
+	if scopeTier == "all" && !roleAllowsAllScope(c) {
+		utils.Forbidden(c, "全库范围仅管理员与操作员可用")
+		return
+	}
+
 	res, err := h.assets.ListAssets(c.Request.Context(), repo.AssetQuery{
 		ProjectID: projectID,
 		Q:         c.Query("q"),
 		Kind:      c.Query("kind"),
 		Catalog:   c.Query("catalog"),
-		View:      c.Query("view"),
-		SiteGroup: siteGroup,
-		Sort:      c.Query("sort"),
-		Page:      page,
-		PageSize:  pageSize,
-		UseCursor: hasCursor,
-		Cursor:    cursor,
+		ScopeTier: scopeTier,
+		GroupID:   groupID,
+		// group 档可见性校验用：客户端可自报的 query 参数（空回退零 oid）。
+		// workspaces 是遗留单租户口径（契约 §2），当前校验只等价于「集团存在」；
+		// 真实多租户落地时改从登录态取，这里不是租户边界。
+		GroupWorkspaceID: c.Query("workspace_id"),
+		HasNote:          starredParam(c.Query("has_note")),
+		View:             c.Query("view"),
+		SiteGroup:        siteGroup,
+		Sort:             c.Query("sort"),
+		Page:             page,
+		PageSize:         pageSize,
+		UseCursor:        hasCursor,
+		Cursor:           cursor,
 		// 行内最近记录是可选开销：默认不查，前端展开某一行时才带 with_recent=1。
 		WithRecentRecords:  c.Query("with_recent") == "1" || c.Query("with_recent") == "true",
 		RecentRecordsLimit: recentLimit,
@@ -275,14 +353,44 @@ func (h *AssetHandler) ListAssets(c *gin.Context) {
 		Tag:                c.Query("tag"),
 	})
 	if err != nil {
-		if errors.Is(err, repo.ErrDSLSyntax) {
+		switch {
+		case errors.Is(err, repo.ErrDSLSyntax):
 			utils.Error(c, utils.ErrCodeInvalidParams, err.Error())
-			return
+		case errors.Is(err, service.ErrGroupInput):
+			// group_id 缺失或 workspace_id 非法（service 层校验）
+			utils.BadRequest(c, err.Error())
+		case errors.Is(err, service.ErrGroupNotFound):
+			// group 档集团不存在或跨工作区（service 层校验，同形 404 不泄露存在性）
+			utils.NotFound(c, err.Error())
+		default:
+			utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		}
-		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		return
 	}
 	utils.Success(c, res)
+}
+
+// normalizeScopeParam 收口范围档参数：scope_tier 优先；scope 作为 UI-DESIGN §6.10 的
+// 记法别名（scope=scope → project 默认档）。其余取值回落 project（与 kind/catalog 同一
+// 容错口径：结构化参数非法静默回落缺省）。
+func normalizeScopeParam(scopeTier, scope string) string {
+	v := scopeTier
+	if v == "" {
+		v = scope
+	}
+	switch v {
+	case "group", "managed", "all":
+		return v
+	}
+	return "project"
+}
+
+// roleAllowsAllScope 是全库档的角色判定：仅 admin/operator。
+// 与 api/chat_handler.go:286 的角色判定同款（c.GetString("role")，JWT claims 经
+// middleware/auth.go:59 写入），不引第二套判定。
+func roleAllowsAllScope(c *gin.Context) bool {
+	role := c.GetString("role")
+	return role == "admin" || role == "operator"
 }
 
 // starredParam 解析「只看星标」开关：1/true → true，0/false → false，空 → 不过滤。
@@ -428,6 +536,31 @@ func (h *AssetHandler) GetAsset(c *gin.Context) {
 		return
 	}
 	utils.Success(c, detail)
+}
+
+// GetAssetProfile 资产画像：以站点 host 为中心聚合 11 维计数与每维前 N 条。
+// GET /api/assets/:id/profile?limit=10（每维条数上限，1..50）
+// 响应：站点头部（site_id/project_id/host/root_domain/ip/cert_org）＋ counts（11 段计数平铺）
+// ＋ dimensions（同键：{count, items, error?}）。单段失败 count=null 且 error 带文案，
+// 不拖垮其它段（UI-DESIGN §6.11 状态：失败段在段内重试）。
+// 维度口径与数据源映射见 repo/asset_profile_repo.go 文件头。
+func (h *AssetHandler) GetAssetProfile(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		utils.BadRequest(c, "非法资产 ID")
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
+	profile, err := h.assets.GetAssetProfile(c.Request.Context(), id, limit)
+	if err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			utils.NotFound(c, "资产不存在")
+			return
+		}
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	utils.Success(c, profile)
 }
 
 // ListSiteRecords 站点原始记录分页：GET /api/assets/:id/records?cursor=&limit=50&interface=1&crawler=1

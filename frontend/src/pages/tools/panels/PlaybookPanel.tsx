@@ -60,7 +60,7 @@ export default function PlaybookPanel() {
           />
         </div>
         <div className="grid gap-3 md:grid-cols-2">
-          <Input placeholder="项目 ID（scope 依据）" value={projectID} onChange={(e) => setProjectID(e.target.value)} />
+          <Input placeholder="资产组 ID（scope 依据）" value={projectID} onChange={(e) => setProjectID(e.target.value)} />
           <Input placeholder="https://target.example.com" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} />
         </div>
         <TextArea className="min-h-20 font-mono text-xs" value={vars} onChange={(e) => setVars(e.target.value)} placeholder='变量 JSON，如 {"host":"target.example.com"}' />

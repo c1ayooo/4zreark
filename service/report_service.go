@@ -145,7 +145,7 @@ func (s *ReportService) generateAsset(ctx context.Context, store repo.VulnRepo, 
 	assets := repo.NewAssetRepo()
 	project, err := assets.GetProject(ctx, in.ProjectID)
 	if err != nil {
-		return nil, fmt.Errorf("读取项目失败: %w", err)
+		return nil, fmt.Errorf("读取资产组失败: %w", err)
 	}
 	summary, err := assets.AssetReportSummary(ctx, in.ProjectID)
 	if err != nil {
@@ -486,7 +486,7 @@ func projectName(ctx context.Context, projectID int64) string {
 
 func reportDescription(in ReportGenInput, n int) string {
 	if in.ProjectID > 0 {
-		return fmt.Sprintf("项目级安全评估报告（%d 条漏洞）", n)
+		return fmt.Sprintf("资产组级安全评估报告（%d 条漏洞）", n)
 	}
 	return fmt.Sprintf("工作区安全评估报告（%d 条漏洞）", n)
 }

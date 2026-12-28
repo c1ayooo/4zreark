@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	ErrProjectInput     = errors.New("项目操作参数错误")
+	ErrProjectInput     = errors.New("资产组操作参数错误")
 	ErrSeedRestartInput = errors.New("种子重建参数错误")
 )
 
@@ -49,11 +49,11 @@ func (s *ProjectOpsService) CollectionState(ctx context.Context, id int64) (*rep
 
 func (s *ProjectOpsService) Delete(ctx context.Context, id int64, confirmCode, actor, ip string) (*repo.ProjectDeleteResult, error) {
 	if id <= 0 {
-		return nil, fmt.Errorf("%w: 非法项目 ID", ErrProjectInput)
+		return nil, fmt.Errorf("%w: 非法资产组 ID", ErrProjectInput)
 	}
 	confirmCode = strings.TrimSpace(confirmCode)
 	if confirmCode == "" {
-		return nil, fmt.Errorf("%w: confirm_code 必填，值为项目编码", ErrProjectInput)
+		return nil, fmt.Errorf("%w: confirm_code 必填，值为资产组编码", ErrProjectInput)
 	}
 	a, err := s.assets()
 	if err != nil {
@@ -61,7 +61,7 @@ func (s *ProjectOpsService) Delete(ctx context.Context, id int64, confirmCode, a
 	}
 	res, err := a.DeleteProject(ctx, id, confirmCode)
 	if errors.Is(err, repo.ErrProjectConfirm) {
-		return nil, fmt.Errorf("%w: confirm_code 与项目编码不一致", ErrProjectInput)
+		return nil, fmt.Errorf("%w: confirm_code 与资产组编码不一致", ErrProjectInput)
 	}
 	if err != nil {
 		return nil, err
@@ -75,7 +75,7 @@ func (s *ProjectOpsService) Delete(ctx context.Context, id int64, confirmCode, a
 		Action:    "project_delete",
 		Module:    "asset_governance",
 		Target:    res.Code,
-		Detail:    fmt.Sprintf("永久删除项目 %s（sites=%d records=%d endpoints=%d seeds=%d plans=%d runs=%d targets=%d）", res.Name, res.Sites, res.Records, res.Endpoints, res.Seeds, res.Plans, res.Runs, res.Targets),
+		Detail:    fmt.Sprintf("永久删除资产组 %s（sites=%d records=%d endpoints=%d seeds=%d plans=%d runs=%d targets=%d）", res.Name, res.Sites, res.Records, res.Endpoints, res.Seeds, res.Plans, res.Runs, res.Targets),
 		IP:        ip,
 		UserAgent: "governance/project-delete",
 	}); err != nil {
@@ -239,7 +239,7 @@ const (
 // projects.icon_sha256 只存引用。front end 通过 /api/asset-icons/{sha} 取图。
 func (s *ProjectOpsService) SetIcon(ctx context.Context, id int64, data []byte, contentType string) (*repo.Project, error) {
 	if id <= 0 {
-		return nil, fmt.Errorf("%w: 非法项目 ID", ErrProjectInput)
+		return nil, fmt.Errorf("%w: 非法资产组 ID", ErrProjectInput)
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: 图标内容为空", ErrProjectInput)

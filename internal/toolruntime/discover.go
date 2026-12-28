@@ -192,7 +192,7 @@ func newInstalledTool(name, path, source string, fi os.FileInfo) InstalledTool {
 		it.Description = "Chromium（报告渲染 / SPA 爬虫）"
 	}
 	if source == SourceVendored {
-		it.Note = "项目内 vendored 目录，非托管安装"
+		it.Note = "平台内置目录（vendored），非托管安装"
 	}
 	if !it.Executable {
 		it.Note = strings.TrimSpace(it.Note + " 文件没有执行权限")

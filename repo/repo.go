@@ -41,6 +41,9 @@ var requiredTables = []string{
 	// 资产域（migration_assets_p0.sql + schema_governance.sql）
 	"projects", "sites", "raw_records", "asset_events",
 	"seeds", "monitoring_plans", "runs", "run_targets", "site_endpoints",
+	// 集团层与站点协作（migration_project_groups.sql / migration_site_notes.sql；
+	// 与 docs/sql/apply_all.sh REQUIRED_TABLES 两处同笔）
+	"project_groups", "site_notes",
 	// ICP 与指纹域（migration_icp_queries.sql / schema_fingerprint.sql /
 	// migration_fingerprint_candidates.sql）
 	"icp_queries", "icp_filings", "fingerprint_rules", "fingerprint_candidates",
@@ -62,6 +65,12 @@ var requiredTables = []string{
 	// 通知域（schema_notify.sql；notify_cooldowns 由 migration_notify_cooldowns.sql
 	// 与运行期 Ensure 双通道建）
 	"notify_configs", "notifications", "notify_cooldowns",
+	// 网络出口域（migration_proxy_nodes.sql；与 docs/sql/apply_all.sh
+	// REQUIRED_TABLES 两处同笔）
+	"proxy_nodes",
+	// 域名历史解析（migration_dns_history.sql；由迁移与运行期 Ensure 双通道建；
+	// 与 docs/sql/apply_all.sh REQUIRED_TABLES 两处同笔）
+	"dns_history",
 }
 
 var defaultRepo *Repo

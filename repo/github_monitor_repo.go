@@ -61,6 +61,10 @@ type GitHubMonitorRepo interface {
 	// FirstToken 任一项目配过的 GitHub Token（FirstActiveSettings 的便捷包装）。
 	FirstToken(ctx context.Context) (string, error)
 	ProjectName(ctx context.Context, projectID int64) (string, error)
+	// EnsureSchema 建表与补列（幂等 DDL）。各读写方法首次调用时也会自动执行；
+	// 导出给启动流程用：M13 凭据迁移在 GitHub 监控首次使用之前就读监控设置表，
+	// 全新库上要先把表建好。
+	EnsureSchema(ctx context.Context) error
 }
 
 type githubMonitorRepo struct{ r *Repo }
@@ -87,6 +91,9 @@ func (g *githubMonitorRepo) ensureSchema(ctx context.Context) error {
 	githubMonitorEnsureOk = true
 	return nil
 }
+
+// EnsureSchema 是 ensureSchema 的导出包装，供启动流程在首次使用之前建表。
+func (g *githubMonitorRepo) EnsureSchema(ctx context.Context) error { return g.ensureSchema(ctx) }
 
 func (g *githubMonitorRepo) ensureSchemaDo(ctx context.Context) error {
 	_, err := g.r.pool.Exec(ctx, `

@@ -46,7 +46,7 @@ import (
 )
 
 func main() {
-	projectID := flag.Int64("project", 0, "项目 ID（必填）")
+	projectID := flag.Int64("project", 0, "资产组 ID（必填）")
 	mode := flag.String("mode", "icons", "挖掘模式: icons | routes | titles")
 	minSites := flag.Int("min-sites", 2, "聚类最少站点数")
 	namePrefix := flag.String("name-prefix", "IconCluster", "规则名前缀")
@@ -126,7 +126,7 @@ group by body_hash having count(*) >= $2`, projectID, minSites)
 	}
 	sort.Slice(cands, func(i, j int) bool { return len(cands[i].hosts) > len(cands[j].hosts) })
 
-	fmt.Printf("# 项目 %d 指纹挖掘（body）：候选 %d 组（>= %d 站）\n", projectID, len(cands), minSites)
+	fmt.Printf("# 资产组 %d 指纹挖掘（body）：候选 %d 组（>= %d 站）\n", projectID, len(cands), minSites)
 	var sb strings.Builder
 	sb.WriteString("# 由 cmd/fpmine -mode body 生成的 body hash 聚类指纹。\n")
 	sb.WriteString("# 注意：错误页聚类识别的是中间件/防护而非业务，看状态码分布取舍。\n")
@@ -250,7 +250,7 @@ where s.project_id = $1`, projectID)
 		return clusters[i].icon < clusters[j].icon
 	})
 
-	fmt.Printf("# 项目 %d 指纹挖掘（icons）：站点 %d，有 favicon %d，聚类候选 %d 组（>= %d 站）\n",
+	fmt.Printf("# 资产组 %d 指纹挖掘（icons）：站点 %d，有 favicon %d，聚类候选 %d 组（>= %d 站）\n",
 		projectID, total, withIcon, len(clusters), minSites)
 
 	var sb strings.Builder
@@ -363,7 +363,7 @@ where s.project_id = $1`, projectID)
 		return cands[i].prefix < cands[j].prefix
 	})
 
-	fmt.Printf("# 项目 %d 指纹挖掘（routes）：候选 %d 个前缀（>= %d 站共享）\n", projectID, len(cands), minSites)
+	fmt.Printf("# 资产组 %d 指纹挖掘（routes）：候选 %d 个前缀（>= %d 站共享）\n", projectID, len(cands), minSites)
 	var sb strings.Builder
 	sb.WriteString("# 由 cmd/fpmine -mode routes 生成的路径共性指纹候选。\n")
 	sb.WriteString("# 这类前缀出现在首页 script src / ajax 路径里，body 规则可命中 JS 渲染站点。\n")
@@ -406,7 +406,7 @@ group by title having count(*) >= $2`, projectID, minSites)
 	}
 	sort.Slice(cands, func(i, j int) bool { return len(cands[i].hosts) > len(cands[j].hosts) })
 
-	fmt.Printf("# 项目 %d 指纹挖掘（titles）：候选 %d 个标题（>= %d 站）\n", projectID, len(cands), minSites)
+	fmt.Printf("# 资产组 %d 指纹挖掘（titles）：候选 %d 个标题（>= %d 站）\n", projectID, len(cands), minSites)
 	var sb strings.Builder
 	sb.WriteString("# 由 cmd/fpmine -mode titles 生成的标题共性指纹候选。\n")
 	sb.WriteString("rules:\n")
@@ -462,7 +462,7 @@ where project_id = $1 and cookie_names is not null and cookie_names != 'null' an
 	}
 	sort.Slice(cands, func(i, j int) bool { return len(cands[i].hosts) > len(cands[j].hosts) })
 
-	fmt.Printf("# 项目 %d 指纹挖掘（cookies）：候选 %d 组（>= %d 站）\n", projectID, len(cands), minSites)
+	fmt.Printf("# 资产组 %d 指纹挖掘（cookies）：候选 %d 组（>= %d 站）\n", projectID, len(cands), minSites)
 	var sb strings.Builder
 	sb.WriteString("# 由 cmd/fpmine -mode cookies 生成的 cookie 集合指纹候选（header 规则）。\n")
 	sb.WriteString("rules:\n")
@@ -540,7 +540,7 @@ where project_id = $1 and (
 	}
 	sort.Slice(fwCands, func(i, j int) bool { return len(fwCands[i][1]) > len(fwCands[j][1]) })
 
-	fmt.Printf("# 项目 %d 指纹挖掘（js）：框架聚类 %d 组（>= %d 站）\n", projectID, len(fwCands), minSites)
+	fmt.Printf("# 资产组 %d 指纹挖掘（js）：框架聚类 %d 组（>= %d 站）\n", projectID, len(fwCands), minSites)
 	var sb strings.Builder
 	sb.WriteString("# 由 cmd/fpmine -mode js 生成的 JS 框架版本指纹候选（body 规则）。\n")
 	sb.WriteString("rules:\n")
@@ -581,7 +581,7 @@ where project_id = $1 and (
 		known := allAssets[api] || knownSuffix(api, allAssets)
 		tag := "未知域（新资产线索!）"
 		if known {
-			tag = "项目内资产"
+			tag = "资产组内资产"
 		}
 		fmt.Printf("  %s <- %d 站引用（%s）: %s\n", api, len(refs), tag, strings.Join(refs, ", "))
 		fmt.Fprintf(&sb, "  # api 归属: %s <- %s\n", api, mustJSON(refs))
@@ -629,7 +629,7 @@ group by cert_org having count(*) >= $2`, projectID, minSites)
 	}
 	sort.Slice(cands, func(i, j int) bool { return len(cands[i].hosts) > len(cands[j].hosts) })
 
-	fmt.Printf("# 项目 %d 指纹挖掘（cert）：候选 %d 个归属组织（>= %d 站）\n", projectID, len(cands), minSites)
+	fmt.Printf("# 资产组 %d 指纹挖掘（cert）：候选 %d 个归属组织（>= %d 站）\n", projectID, len(cands), minSites)
 	var sb strings.Builder
 	sb.WriteString("# 由 cmd/fpmine -mode cert 生成的证书归属指纹候选（cert 规则）。\n")
 	sb.WriteString("# 归属组织跨根域名稳定，是资产归属的最强信号；注意子公司/外包代购证书会稀释精度。\n")

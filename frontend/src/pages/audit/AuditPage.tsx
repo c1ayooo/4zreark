@@ -146,7 +146,7 @@ export default function AuditPage() {
         <div>
           <h1 className="text-2xl font-semibold">审计日志</h1>
           <p className="text-sm text-muted-foreground">
-            所有写操作的留痕（项目/资产删除、数据源、用户管理、强制复验等），只读
+            所有写操作的留痕（资产组/资产删除、数据源、用户管理、强制复验等），只读
           </p>
         </div>
         <Button onClick={() => list.refetch()}>

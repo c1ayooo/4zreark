@@ -4,24 +4,33 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"log"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/c1ayooo/4zreark/internal/recon/cdnmatch"
 	"github.com/c1ayooo/4zreark/internal/recon/score"
 )
 
 // 资产风险评分（T4）。评分逻辑本身是 internal/recon/score 的纯函数；
-// 这里只负责把站点当前能观测到的字段喂进去：
+// 这里负责两件事：
 //
-//	开放端口      raw_records 里该站点出现过的端口（不是全端口扫描结果）
-//	标题/技术栈    sites.title / sites.tech
-//	HTTP 结论     sites.http_status / state / verification_status / verified_at
-//	漏洞实证      vulnerabilities.target 的 host 部分与 sites.host 匹配
+//  1. 装配输入（buildScoreInput）：把站点当前能观测到的字段喂进去——
+//     开放端口（raw_records）、标题/技术栈（sites）、HTTP 结论、
+//     漏洞实证（vulnerabilities.target 的 host 部分匹配）、站点路径
+//     （site_routes，高产路径先验）、证书到期（sites.cert_not_after）。
+//  2. 计算时机：写时计算——任务完成后 RecomputeSiteRisk* 批量重算落库
+//     （migration_site_risk_score.sql 的 risk_score/risk_level/risk_factors/
+//     risk_computed_at 列），排序与聚合下推 PG；读路径（attachRisk）读
+//     存储列，risk_computed_at 为空的行惰性补算一次。此前「读时全量
+//     现算 + 30s TTL 缓存」的形态已移除。
 //
-// 没有数据来源的维度（TLS、安全响应头、目录列表、归属责任人）一律留空，
-// 不靠默认值加分。CDN 归属尚未接入，EdgeType 传 "unknown" 而不是空串，
-// 避免 score 把「未解析」误当成「确认无 CDN」而给所有资产 +5。
+// 没有数据来源的维度（安全响应头、归属责任人、蜜罐）一律留空，不靠
+// 默认值加分。CDN 归属：站点 IP 过 cdnmatch（内置精选表 + cdncheck
+// 外部索引）——有 IP 不在任何已知边缘段 → "local"（按公网直连计暴露面
+// 加分）；无 IP（dns-only）→ "unknown"（不猜，不加分）。
 
 type riskInputRow struct {
 	ID                 int64
@@ -35,6 +44,7 @@ type riskInputRow struct {
 	Verified           bool
 	Ports              []int
 	Server             string
+	CertNotAfter       *time.Time // 证书到期时间；nil=未采集
 }
 
 type vulnStat struct {
@@ -42,7 +52,8 @@ type vulnStat struct {
 	Count    int
 }
 
-// riskOrder 是排序用的中间结构，抽出来是为了单测排序口径。
+// riskOrder 是排序用的中间结构：站点序来自存储列（score DESC, id DESC，
+// 与旧内存排序同口径，同分按 id 倒序保证分页稳定）。
 type riskOrder struct {
 	ID      int64
 	Score   int
@@ -50,19 +61,9 @@ type riskOrder struct {
 	Factors []RiskFactor
 }
 
-// sortByRisk 按分数倒序；同分时 id 倒序，保证分页稳定（不会因为同分抖动）。
-func sortByRisk(rows []riskOrder) {
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].Score != rows[j].Score {
-			return rows[i].Score > rows[j].Score
-		}
-		return rows[i].ID > rows[j].ID
-	})
-}
-
 const riskSelect = `s.id, s.host, s.ip::text, coalesce(s.title,''), s.tech, s.http_status, s.state,
 	s.verification_status, (s.verified_at IS NOT NULL),
-	coalesce(rr.ports, '[]'::jsonb), coalesce(rr.server, '')`
+	coalesce(rr.ports, '[]'::jsonb), coalesce(rr.server, ''), s.cert_not_after`
 
 // riskFrom 把 raw_records 的端口与 Server 预聚合成一行，避免按站点逐行子查询。
 // 外层查询条件会同步下推进聚合子查询（子查询里的 s/p 别名即内层 sites/projects）：
@@ -93,7 +94,7 @@ func (a *AssetRepo) queryRiskInputs(ctx context.Context, cond string, args []any
 		var r riskInputRow
 		var tech, ports []byte
 		if err := rows.Scan(&r.ID, &r.Host, &r.IP, &r.Title, &tech, &r.HTTPStatus, &r.State,
-			&r.VerificationStatus, &r.Verified, &ports, &r.Server); err != nil {
+			&r.VerificationStatus, &r.Verified, &ports, &r.Server, &r.CertNotAfter); err != nil {
 			return nil, fmt.Errorf("解析风险评分输入失败: %w", err)
 		}
 		if len(tech) > 0 {
@@ -150,24 +151,54 @@ SELECT lower(h.host), max(v.rank)::int, count(*)::int
 	return out, rows.Err()
 }
 
-// computeSiteRisk 是「观测字段 → 评分」的唯一转换点，保持 score.Compute 为纯函数。
-func computeSiteRisk(r riskInputRow, vs vulnStat) (int, string, []RiskFactor) {
+// buildScoreInput 是「观测字段 → 评分输入」的唯一装配点（纯函数，单测覆盖）。
+func buildScoreInput(r riskInputRow, vs vulnStat, paths []string) score.Input {
+	in := score.Input{
+		OpenPorts:    r.Ports,
+		EdgeType:     edgeTypeFor(r.IP),
+		Server:       r.Server,
+		Title:        r.Title,
+		Fingerprints: r.Tech,
+		HTTPStatus:   r.HTTPStatus,
+		HTTPSeen:     r.Verified || r.HTTPStatus > 0 || r.State == "reachable" || r.VerificationStatus == "verified",
+		VulnSeverity: vs.Severity,
+		VulnCount:    vs.Count,
+		HasOwner:     true, // 归属字段尚未建模，不能据此判定影子资产
+		// 高产路径先验：site_routes 的最近观测路径（此前从未喂入，先验分恒不触发）
+		Paths: paths,
+	}
+	if r.CertNotAfter != nil && !r.CertNotAfter.IsZero() {
+		in.CertExpired = r.CertNotAfter.Before(time.Now())
+		// CertYearsValid 需要 issued_at，未采集，不猜
+	}
 	defaultPage, directoryListing, errorPage := webSurfaceFlags(r.Title)
-	total, level, raw := score.Compute(score.Input{
-		OpenPorts:        r.Ports,
-		EdgeType:         "unknown", // CDN 归属未接入，不按「无 CDN」加分
-		Server:           r.Server,
-		Title:            r.Title,
-		Fingerprints:     r.Tech,
-		HTTPStatus:       r.HTTPStatus,
-		HTTPSeen:         r.Verified || r.HTTPStatus > 0 || r.State == "reachable" || r.VerificationStatus == "verified",
-		VulnSeverity:     vs.Severity,
-		VulnCount:        vs.Count,
-		HasOwner:         true, // 归属字段尚未建模，不能据此判定影子资产
-		DefaultPage:      defaultPage,
-		DirectoryListing: directoryListing,
-		ErrorPage:        errorPage,
-	})
+	in.DefaultPage = defaultPage
+	in.DirectoryListing = directoryListing
+	in.ErrorPage = errorPage
+	return in
+}
+
+// edgeTypeFor 用站点 IP 过 cdnmatch 得出 CDN/WAF/云归属，喂给评分的
+// 暴露面维度（此前恒传 "unknown"，公网直连加分从未生效）。
+// 口径与源站发现一致：不在任何已知边缘段 → "local"（直连）；无 IP
+// （dns-only）→ "unknown"（不猜，不加分）。
+func edgeTypeFor(ip *string) string {
+	if ip == nil {
+		return "unknown"
+	}
+	s := strings.TrimSpace(*ip)
+	if s == "" {
+		return "unknown"
+	}
+	if edge := cdnmatch.Classify("", []string{s}).EdgeType; edge != "" {
+		return edge
+	}
+	return "local"
+}
+
+// computeSiteRisk 把装配好的输入交给评分纯函数并展平因子。
+func computeSiteRisk(r riskInputRow, vs vulnStat, paths []string) (int, string, []RiskFactor) {
+	total, level, raw := score.Compute(buildScoreInput(r, vs, paths))
 	factors := make([]RiskFactor, 0, len(raw))
 	for _, f := range raw {
 		factors = append(factors, RiskFactor{Factor: f.Factor, Points: f.Points, Detail: f.Detail})
@@ -175,8 +206,95 @@ func computeSiteRisk(r riskInputRow, vs vulnStat) (int, string, []RiskFactor) {
 	return total, level, factors
 }
 
-// attachRisk 给当前页的站点补上 risk_score / priority。
+// attachRisk 给当前页的站点补上 risk_score / priority / risk_factors。
+// 读存储列；risk_computed_at 为空的行（老数据/新装列）现算一次并落库
+// ——写-on-读每行只发生一次，页大小 ≤100，代价可控。加列失败或补算
+// 失败时退回纯读时现算（attachRiskComputed），展示不受阻。
 func (a *AssetRepo) attachRisk(ctx context.Context, sites []*Site) error {
+	if len(sites) == 0 {
+		return nil
+	}
+	if err := a.ensureSiteExtendedSchema(ctx); err != nil {
+		return a.attachRiskComputed(ctx, sites)
+	}
+	ids := make([]int64, 0, len(sites))
+	for _, s := range sites {
+		ids = append(ids, s.ID)
+	}
+	stored, err := a.storedRiskByIDs(ctx, ids)
+	if err != nil {
+		return a.attachRiskComputed(ctx, sites)
+	}
+
+	var stale []*Site
+	for _, s := range sites {
+		if r, ok := stored[s.ID]; ok && r.computed {
+			s.RiskScore, s.Priority, s.RiskFactors = r.Score, r.Level, r.Factors
+			continue
+		}
+		stale = append(stale, s)
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	staleIDs := make([]int64, 0, len(stale))
+	for _, s := range stale {
+		staleIDs = append(staleIDs, s.ID)
+	}
+	if _, err := a.RecomputeSiteRiskByIDs(ctx, staleIDs); err != nil {
+		log.Printf("[risk] 惰性补算失败，退回读时现算: %v", err)
+		return a.attachRiskComputed(ctx, stale)
+	}
+	fresh, err := a.storedRiskByIDs(ctx, staleIDs)
+	if err != nil {
+		return a.attachRiskComputed(ctx, stale)
+	}
+	for _, s := range stale {
+		if r, ok := fresh[s.ID]; ok && r.computed {
+			s.RiskScore, s.Priority, s.RiskFactors = r.Score, r.Level, r.Factors
+		}
+	}
+	return nil
+}
+
+// storedRisk 一行存储列的风险值；computed 表示该行已算过（risk_computed_at 非空）。
+type storedRisk struct {
+	Score    int
+	Level    string
+	Factors  []RiskFactor
+	computed bool
+}
+
+// storedRiskByIDs 读站点的风险存储列。
+func (a *AssetRepo) storedRiskByIDs(ctx context.Context, ids []int64) (map[int64]storedRisk, error) {
+	out := make(map[int64]storedRisk, len(ids))
+	stmt := `SELECT id, risk_score, risk_level, risk_factors, risk_computed_at
+		  FROM sites WHERE id = ANY($1)`
+	rows, err := a.r.pool.Query(ctx, stmt, ids)
+	if err != nil {
+		return nil, fmt.Errorf("读取风险评分失败: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var r storedRisk
+		var factors []byte
+		var computedAt *time.Time
+		if err := rows.Scan(&id, &r.Score, &r.Level, &factors, &computedAt); err != nil {
+			return nil, fmt.Errorf("解析风险评分失败: %w", err)
+		}
+		if len(factors) > 0 {
+			_ = json.Unmarshal(factors, &r.Factors)
+		}
+		r.computed = computedAt != nil
+		out[id] = r
+	}
+	return out, rows.Err()
+}
+
+// attachRiskComputed 读时现算兜底：存储列不可用（加列失败）时的旧行为，
+// 输入口径与落库完全一致。
+func (a *AssetRepo) attachRiskComputed(ctx context.Context, sites []*Site) error {
 	if len(sites) == 0 {
 		return nil
 	}
@@ -194,20 +312,138 @@ func (a *AssetRepo) attachRisk(ctx context.Context, sites []*Site) error {
 	if err != nil {
 		return err
 	}
+	paths, err := a.riskPathsForSites(ctx, ids)
+	if err != nil {
+		return err
+	}
 	byID := make(map[int64]riskInputRow, len(inputs))
 	for _, r := range inputs {
 		byID[r.ID] = r
 	}
 	for _, s := range sites {
-		s.RiskScore, s.Priority, s.RiskFactors = computeSiteRisk(byID[s.ID], stats[strings.ToLower(s.Host)])
+		s.RiskScore, s.Priority, s.RiskFactors = computeSiteRisk(byID[s.ID], stats[strings.ToLower(s.Host)], paths[s.ID])
 	}
 	return nil
 }
 
-// riskOrderCache 缓存 sort=risk 的全量算分结果（30 秒）：评分要拉全量候选
-// + 全量漏洞表再内存算分排序，翻页重复计算是显式代价，30 秒内的翻页直接复用。
-var riskOrderCache = newTTLCache[riskOrderResult](30 * time.Second)
+// riskPathsForSites 每站点最近观测的路径（高产路径先验的输入），
+// 每站最多 50 条、按 last_seen 新→旧。
+func (a *AssetRepo) riskPathsForSites(ctx context.Context, siteIDs []int64) (map[int64][]string, error) {
+	out := make(map[int64][]string, len(siteIDs))
+	if len(siteIDs) == 0 {
+		return out, nil
+	}
+	stmt := `SELECT site_id, path FROM (
+		SELECT site_id, path, row_number() OVER (PARTITION BY site_id ORDER BY last_seen DESC, id DESC) AS rn
+		  FROM site_routes WHERE site_id = ANY($1)
+	) t WHERE rn <= 50`
+	rows, err := a.r.pool.Query(ctx, stmt, siteIDs)
+	if err != nil {
+		return nil, fmt.Errorf("查询站点路径失败: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var siteID int64
+		var path string
+		if err := rows.Scan(&siteID, &path); err != nil {
+			return nil, fmt.Errorf("解析站点路径失败: %w", err)
+		}
+		out[siteID] = append(out[siteID], path)
+	}
+	return out, rows.Err()
+}
 
+// RecomputeSiteRiskByIDs 重算给定站点的风险并落库（写时计算的主入口）。
+// 返回成功重算的行数。
+func (a *AssetRepo) RecomputeSiteRiskByIDs(ctx context.Context, siteIDs []int64) (int64, error) {
+	if len(siteIDs) == 0 {
+		return 0, nil
+	}
+	if err := a.ensureSiteExtendedSchema(ctx); err != nil {
+		return 0, err
+	}
+	inputs, err := a.queryRiskInputs(ctx, "s.id = ANY($1)", []any{siteIDs})
+	if err != nil {
+		return 0, err
+	}
+	hosts := make([]string, 0, len(inputs))
+	for _, r := range inputs {
+		hosts = append(hosts, strings.ToLower(r.Host))
+	}
+	stats, err := a.vulnStatsByHost(ctx, hosts)
+	if err != nil {
+		return 0, err
+	}
+	paths, err := a.riskPathsForSites(ctx, siteIDs)
+	if err != nil {
+		return 0, err
+	}
+
+	batch := &pgx.Batch{}
+	for _, r := range inputs {
+		total, level, factors := computeSiteRisk(r, stats[strings.ToLower(r.Host)], paths[r.ID])
+		fj, err := json.Marshal(factors)
+		if err != nil {
+			fj = []byte("[]")
+		}
+		batch.Queue(`UPDATE sites SET risk_score=$2, risk_level=$3, risk_factors=$4::jsonb,
+			risk_computed_at=now() WHERE id=$1`, r.ID, total, level, fj)
+	}
+	br := a.r.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			return int64(i), fmt.Errorf("写入风险评分失败: %w", err)
+		}
+	}
+	return int64(batch.Len()), nil
+}
+
+// RecomputeSiteRiskByHosts 按 host 批量重算（任务完成挂钩的入口）。
+// host 不区分大小写；未命中任何站点的 host 静默跳过。
+func (a *AssetRepo) RecomputeSiteRiskByHosts(ctx context.Context, hosts []string) (int64, error) {
+	if len(hosts) == 0 {
+		return 0, nil
+	}
+	lowered := make([]string, 0, len(hosts))
+	seen := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		lowered = append(lowered, h)
+	}
+	if len(lowered) == 0 {
+		return 0, nil
+	}
+	rows, err := a.r.pool.Query(ctx,
+		`SELECT id FROM sites WHERE lower(host) = ANY($1)`, lowered)
+	if err != nil {
+		return 0, fmt.Errorf("按主机查站点失败: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("解析站点 ID 失败: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("遍历站点失败: %w", err)
+	}
+	return a.RecomputeSiteRiskByIDs(ctx, ids)
+}
+
+// riskOrderResult 是风险排序的聚合结果：站点序 + 域名/IP 聚合视图。
+// 站点/域名/IP 三种粒度的风险排序共用；域名/IP 取归属站点的最高分。
 type riskOrderResult struct {
 	order []riskOrder
 	total int64
@@ -222,75 +458,92 @@ type riskAgg struct {
 	Level string
 }
 
-// riskOrdersFor 计算给定条件下全部候选站点的风险序表（带 30s TTL 缓存）。
-// 站点/域名/IP 三种粒度的风险排序共用：域名/IP 取归属站点的最高分聚合。
+// riskOrdersFor 读风险存储列组装序表：站点序（score DESC, id DESC，与旧
+// 内存排序同口径）、域名/IP 聚合（DISTINCT ON 归属站点最高分）。排序与
+// 聚合下推 PG，不再全量现算——计算时机由 RecomputeSiteRisk*（任务完成
+// 挂钩）与 attachRisk（读时惰性补算）负责；未计算的行 risk_score=0 沉底。
+// 第二个返回值保留旧签名（原「是否命中缓存」语义，现恒 false）。
 func (a *AssetRepo) riskOrdersFor(ctx context.Context, w *whereBuilder) (riskOrderResult, bool, error) {
-	ck := cacheKey("riskorder", w.String(), fmt.Sprint(w.args...))
-	if cached, ok := riskOrderCache.get(ck); ok {
-		return cached, true, nil
+	if err := a.ensureSiteExtendedSchema(ctx); err != nil {
+		return riskOrderResult{}, false, err
 	}
+	base := `FROM sites s JOIN projects p ON p.id = s.project_id WHERE ` + w.String()
 
 	var total int64
-	if err := a.r.pool.QueryRow(ctx,
-		"SELECT count(*) FROM sites s JOIN projects p ON p.id = s.project_id WHERE "+w.String(),
-		w.args...).Scan(&total); err != nil {
+	if err := a.r.pool.QueryRow(ctx, "SELECT count(*) "+base, w.args...).Scan(&total); err != nil {
 		return riskOrderResult{}, false, fmt.Errorf("统计资产失败: %w", err)
 	}
+	res := riskOrderResult{
+		order: []riskOrder{}, total: total,
+		hostRisk: map[string]riskAgg{}, ipRisk: map[string]riskAgg{},
+	}
 	if total == 0 {
-		empty := riskOrderResult{order: []riskOrder{}, total: 0}
-		riskOrderCache.put(ck, empty)
-		return empty, false, nil
+		return res, false, nil
 	}
 
-	inputs, err := a.queryRiskInputs(ctx, w.String(), w.args)
+	orderStmt := `SELECT s.id, s.risk_score, s.risk_level, s.risk_factors ` + base +
+		` ORDER BY s.risk_score DESC, s.id DESC`
+	rows, err := a.r.pool.Query(ctx, orderStmt, w.args...)
 	if err != nil {
-		return riskOrderResult{}, false, err
+		return riskOrderResult{}, false, fmt.Errorf("查询风险序表失败: %w", err)
 	}
-	hosts := make([]string, 0, len(inputs))
-	for _, r := range inputs {
-		hosts = append(hosts, strings.ToLower(r.Host))
+	defer rows.Close()
+	for rows.Next() {
+		var o riskOrder
+		var factors []byte
+		if err := rows.Scan(&o.ID, &o.Score, &o.Level, &factors); err != nil {
+			return riskOrderResult{}, false, fmt.Errorf("解析风险序表失败: %w", err)
+		}
+		if len(factors) > 0 {
+			_ = json.Unmarshal(factors, &o.Factors)
+		}
+		res.order = append(res.order, o)
 	}
-	stats, err := a.vulnStatsByHost(ctx, hosts)
+	if err := rows.Err(); err != nil {
+		return riskOrderResult{}, false, fmt.Errorf("遍历风险序表失败: %w", err)
+	}
+
+	aggStmt := func(keyExpr, extraCond string) string {
+		return `SELECT DISTINCT ON (` + keyExpr + `) ` + keyExpr + `, s.risk_score, s.risk_level ` +
+			base + extraCond + ` ORDER BY ` + keyExpr + `, s.risk_score DESC, s.id DESC`
+	}
+	hostRows, err := a.r.pool.Query(ctx, aggStmt("lower(s.host)", ""), w.args...)
 	if err != nil {
-		return riskOrderResult{}, false, err
+		return riskOrderResult{}, false, fmt.Errorf("聚合域名风险失败: %w", err)
+	}
+	defer hostRows.Close()
+	for hostRows.Next() {
+		var host string
+		var agg riskAgg
+		if err := hostRows.Scan(&host, &agg.Score, &agg.Level); err != nil {
+			return riskOrderResult{}, false, fmt.Errorf("解析域名风险失败: %w", err)
+		}
+		res.hostRisk[host] = agg
+	}
+	if err := hostRows.Err(); err != nil {
+		return riskOrderResult{}, false, fmt.Errorf("遍历域名风险失败: %w", err)
 	}
 
-	order := make([]riskOrder, 0, len(inputs))
-	hostRisk := make(map[string]riskAgg, len(inputs))
-	ipRisk := make(map[string]riskAgg, len(inputs))
-	for _, r := range inputs {
-		sc, level, factors := computeSiteRisk(r, stats[strings.ToLower(r.Host)])
-		order = append(order, riskOrder{ID: r.ID, Score: sc, Level: level, Factors: factors})
-		agg := riskAgg{Score: sc, Level: level}
-		host := strings.ToLower(r.Host)
-		if cur, ok := hostRisk[host]; !ok || sc > cur.Score {
-			hostRisk[host] = agg
-		}
-		if r.IP != nil {
-			if cur, ok := ipRisk[*r.IP]; !ok || sc > cur.Score {
-				ipRisk[*r.IP] = agg
-			}
-		}
+	ipRows, err := a.r.pool.Query(ctx, aggStmt("s.ip::text", " AND s.ip IS NOT NULL"), w.args...)
+	if err != nil {
+		return riskOrderResult{}, false, fmt.Errorf("聚合 IP 风险失败: %w", err)
 	}
-	sortByRisk(order)
-
-	cached := riskOrderResult{order: order, total: total, hostRisk: hostRisk, ipRisk: ipRisk}
-	riskOrderCache.put(ck, cached)
-	return cached, false, nil
+	defer ipRows.Close()
+	for ipRows.Next() {
+		var ip string
+		var agg riskAgg
+		if err := ipRows.Scan(&ip, &agg.Score, &agg.Level); err != nil {
+			return riskOrderResult{}, false, fmt.Errorf("解析 IP 风险失败: %w", err)
+		}
+		res.ipRisk[ip] = agg
+	}
+	if err := ipRows.Err(); err != nil {
+		return riskOrderResult{}, false, fmt.Errorf("遍历 IP 风险失败: %w", err)
+	}
+	return res, false, nil
 }
 
-// riskOrderByID 把风险序表转成 site_id → 风险 的映射。
-func riskOrderByID(order []riskOrder) map[int64]riskOrder {
-	m := make(map[int64]riskOrder, len(order))
-	for _, o := range order {
-		m[o.ID] = o
-	}
-	return m
-}
-
-// listSiteRowsByRisk 按评分全局排序后再取当前页。
-// 评分依赖观测字段而不是已落库的列，所以只能把候选行全部算完再切片；
-// 这是 sort=risk 的显式代价，默认排序不受影响。
+// listSiteRowsByRisk 按存储的风险列全局排序后取当前页（排序在 PG 完成）。
 func (a *AssetRepo) listSiteRowsByRisk(ctx context.Context, w *whereBuilder, q AssetQuery) (any, int64, error) {
 	cached, _, err := a.riskOrdersFor(ctx, w)
 	if err != nil {

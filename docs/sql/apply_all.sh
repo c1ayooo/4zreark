@@ -202,6 +202,7 @@ REQUIRED_TABLES=(
     cruise_tasks cruise_logs dictionaries
     projects sites raw_records asset_events
     seeds monitoring_plans runs run_targets site_endpoints
+    project_groups site_notes proxy_nodes
     icp_queries icp_filings
     fingerprint_rules fingerprint_candidates fingerprint_publish_log
     repo commit judgment finding artifact
@@ -213,6 +214,7 @@ REQUIRED_TABLES=(
     watch_product_groups watch_product_words user_watch_settings
     user_watch_groups watch_hits sub_rules notify_deliveries
     notify_configs notifications notify_cooldowns
+    dns_history
 )
 CHECK_SQL="select t from unnest(array[$(printf "'%s'," "${REQUIRED_TABLES[@]}" | sed 's/,$//')]) as t
             where to_regclass(t) is null"

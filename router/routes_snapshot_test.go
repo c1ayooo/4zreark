@@ -2,6 +2,7 @@ package router
 
 import (
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -32,6 +33,15 @@ func TestRouteSnapshot(t *testing.T) {
 	}
 	// 处理器构造期读配置，缺失时 config 包会 log.Fatal 结束进程。
 	config.LoadConfig(cfg)
+
+	// 前端托管路由（/static/*filepath 与 SPA 兜底）只在找得到构建产物时注册。快照是
+	// 对外契约，不该随「本机有没有跑过前端构建」变：固定给一个只含 index.html 的临时
+	// 目录，让这部分路由始终在快照里，不同环境拍出的快照才能逐条比对。
+	dist := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte("<!doctype html>\n"), 0o644); err != nil {
+		t.Fatalf("准备前端产物目录失败: %v", err)
+	}
+	t.Setenv("ZRE_FRONTEND_DIST", dist)
 
 	engine := SetupRouterWithWebSocket(nil, nil)
 	routes := engine.Routes()

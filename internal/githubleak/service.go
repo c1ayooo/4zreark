@@ -77,6 +77,12 @@ type Service struct {
 	// 池启用后固定指纹键：换号不使已存 findings 指纹失效
 	fingerprintKeyFixed bool
 	fixedFingerprintKey string
+	// 调用方注入的 search provider / 检测器（测试替身），构造后不变。非 nil 时
+	// UpdateSettings 与 Token 池轮换都沿用它们，不按新设置重建真实客户端：注入方要的
+	// 是「设置怎么变都用这一个」。此前设置一变就被换成真实 *Client，单测在设置更新后的
+	// 那一轮会真的去请求 GitHub，耗时取决于网络与请求间隔，网络差时整轮超时。
+	injectedClient   searchProvider
+	injectedDetector secretDetector
 
 	mu        sync.Mutex
 	settings  Settings
@@ -131,6 +137,36 @@ func (s *Service) SetTokenPool(picker tokenPicker) {
 	s.picker = picker
 }
 
+// clientFor 按设置取 search provider：注入过的沿用注入的，否则按设置建真实客户端。
+func (s *Service) clientFor(settings Settings) (searchProvider, error) {
+	if s.injectedClient != nil {
+		return s.injectedClient, nil
+	}
+	client, err := NewClient(settings)
+	if err != nil {
+		return nil, err
+	}
+	// 进程级共享的 search 限速器随设置更新保留（SetSearchLimiter 的约定）。此前这里
+	// 重建的客户端没有重新挂上限速器：界面上改一次监控设置，限速就悄悄失效，
+	// 要等下一次 SetSearchLimiter 才恢复。
+	s.mu.Lock()
+	limiter := s.searchLimiter
+	s.mu.Unlock()
+	client.SetSearchLimiter(limiter)
+	return client, nil
+}
+
+// detectorFor 按设置取检测器：注入过的沿用注入的；未配置 token 时为 nil。
+func (s *Service) detectorFor(settings Settings) (secretDetector, error) {
+	if s.injectedDetector != nil {
+		return s.injectedDetector, nil
+	}
+	if !settings.Configured() {
+		return nil, nil
+	}
+	return NewDetector(settings)
+}
+
 func newService(store persistence, settings Settings, provider searchProvider, detector secretDetector, logger *lz.Logger) (*Service, error) {
 	if store == nil {
 		return nil, errors.New("github leak persistence is required")
@@ -142,6 +178,7 @@ func newService(store persistence, settings Settings, provider searchProvider, d
 	if err != nil {
 		return nil, err
 	}
+	injectedClient, injectedDetector := provider, detector
 	if provider == nil {
 		provider, err = NewClient(normalized)
 		if err != nil {
@@ -157,6 +194,8 @@ func newService(store persistence, settings Settings, provider searchProvider, d
 	logDetectorRules(logger, detector)
 	return &Service{
 		store: store, settings: normalized, client: provider, detector: detector, logger: logger,
+		// 只有调用方显式传入的才算注入；上面按设置补建的真实客户端不算。
+		injectedClient: injectedClient, injectedDetector: injectedDetector,
 		queue: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 	}, nil
 }
@@ -241,16 +280,13 @@ func (s *Service) UpdateSettings(settings Settings) error {
 	if err != nil {
 		return err
 	}
-	client, err := NewClient(normalized)
+	client, err := s.clientFor(normalized)
 	if err != nil {
 		return err
 	}
-	var detector secretDetector
-	if normalized.Configured() {
-		detector, err = NewDetector(normalized)
-		if err != nil {
-			return err
-		}
+	detector, err := s.detectorFor(normalized)
+	if err != nil {
+		return err
 	}
 	logDetectorRules(s.logger, detector)
 	next := &runtimeConfig{settings: normalized, client: client, detector: detector}
@@ -326,12 +362,34 @@ func (s *Service) Get(ctx context.Context, id string) (Finding, error) {
 	return finding, nil
 }
 
-// UpdateStatus 状态更新（窗口外历史命中不可处置，与读取口径一致）。
-func (s *Service) UpdateStatus(ctx context.Context, id, status string) (Finding, error) {
-	if _, err := s.Get(ctx, id); err != nil {
+// SetFindingStatus 处置命中（状态机入口，流转合法性见 status.go）：
+//  1. 读取当前状态（回溯窗口口径——窗口外历史命中不可处置，与读取一致）；
+//  2. service 层校验流转合法性，非法流转给可直接展示的中文错误；
+//  3. 持久层条件更新（CAS）：仅当库内状态仍在合法来源集合内时生效，
+//     迟到/并发写入返回 ErrStatusConflict，终态不被静默覆盖。
+//     changed_by / reason 记入处置审计列（超限截断、控制字符剔除）。
+func (s *Service) SetFindingStatus(ctx context.Context, id, status, changedBy, reason string) (Finding, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
 		return Finding{}, err
 	}
+	if err = ValidateStatusTransition(current.Status, status); err != nil {
+		return Finding{}, err
+	}
+	changedBy = sanitizeStatusMeta(changedBy, maxStatusChangedBy)
+	reason = sanitizeStatusMeta(reason, maxStatusReason)
+	if guard, ok := s.store.(interface {
+		UpdateFindingStatus(context.Context, string, string, string, string) (Finding, error)
+	}); ok {
+		return guard.UpdateFindingStatus(ctx, id, status, changedBy, reason)
+	}
+	// 兜底：持久层未实现守卫更新（测试桩场景）→ 旧无守卫路径。
 	return s.store.UpdateStatus(ctx, id, status)
+}
+
+// UpdateStatus 状态更新（兼容入口；流转校验与 CAS 守卫同 SetFindingStatus）。
+func (s *Service) UpdateStatus(ctx context.Context, id, status string) (Finding, error) {
+	return s.SetFindingStatus(ctx, id, status, "", "")
 }
 
 // BackfillSecretValues 为未记录明文的历史命中找回原文：按 blob_sha 拉取文件、

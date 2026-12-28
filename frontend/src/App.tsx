@@ -13,6 +13,7 @@ import { authApi } from '@/api/auth'
 import MainLayout from '@/layouts/MainLayout'
 import AuthLayout from '@/layouts/AuthLayout'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import NotFoundPage from '@/pages/NotFoundPage'
 
 // 路由级分包：每个页面独立 chunk，首屏只加载登录/布局与当前路由。
 const LoginPage = lazy(() => import('@/pages/auth/LoginPage'))
@@ -39,9 +40,11 @@ const SentinelReposPage = lazy(() => import('@/pages/sentinel/ReposPage'))
 const SentinelCommitsPage = lazy(() => import('@/pages/sentinel/audit/CommitsPage'))
 const SentinelCommitDetailPage = lazy(() => import('@/pages/sentinel/CommitDetailPage'))
 const QueuePage = lazy(() => import('@/pages/queue/QueuePage'))
-const CruisePage = lazy(() =>
-  import('@/pages/cruise').then((m) => ({ default: m.CruisePage }))
-)
+// P1 新页（UI-DESIGN §6.6–§6.8）：策略 / 计划与调度挂信息收集「任务」工作区，
+// MCP 中心挂系统「接入」工作区。
+const PolicyPage = lazy(() => import('@/pages/policies/PolicyPage'))
+const PlanningPage = lazy(() => import('@/pages/planning/PlanningPage'))
+const McpCenterPage = lazy(() => import('@/pages/mcp/McpCenterPage'))
 const TopologyPage = lazy(() => import('@/pages/topology/TopologyPage'))
 const ProjectsPage = lazy(() => import('@/pages/projects/ProjectsPage'))
 const ProjectDetailPage = lazy(() => import('@/pages/projects/ProjectDetailPage'))
@@ -56,9 +59,7 @@ const WatchPage = lazy(() => import('@/pages/watch/WatchPage'))
 const EventsPage = lazy(() => import('@/pages/events/EventsPage'))
 const RelationsPage = lazy(() => import('@/pages/relations/RelationsPage'))
 const VerificationsPage = lazy(() => import('@/pages/verifications/VerificationsPage'))
-const DigitalAssetsPage = lazy(() => import('@/pages/digital-assets/DigitalAssetsPage'))
 const EnterprisePage = lazy(() => import('@/pages/enterprise/EnterprisePage'))
-const LocalDocumentsPage = lazy(() => import('@/pages/local-documents/LocalDocumentsPage'))
 const FingerprintsPage = lazy(() => import('@/pages/fingerprints/FingerprintsPage'))
 const AuditPage = lazy(() => import('@/pages/audit/AuditPage'))
 const SourcesPage = lazy(() => import('@/pages/sources/SourcesPage'))
@@ -75,6 +76,13 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   return <>{children}</>
+}
+
+/** 保留原 query 的旧地址重定向：P1 起 /cruise 改道 /planning，原 ?tab=cruise|inspect|batches
+    三页签值由规划页同名承接（UI-DESIGN §4 / §6.7）；P2 页级归并的旧地址可复用。 */
+function QueryRedirect({ to }: { to: string }) {
+  const location = useLocation()
+  return <Navigate to={`${to}${location.search}`} replace />
 }
 
 /**
@@ -183,16 +191,21 @@ function App() {
               <Route path="/tasks/new" element={<RoleRoute roles={ROLE_OPS}><TaskCreatePage /></RoleRoute>} />
               <Route path="/tasks/:id" element={<RoleRoute roles={ROLE_OPS}><TaskDetailPage /></RoleRoute>} />
               <Route path="/tasklogs" element={<RoleRoute roles={ROLE_OPS}><TaskLogsPage /></RoleRoute>} />
-              <Route path="/cruise" element={<RoleRoute roles={ROLE_OPS}><CruisePage /></RoleRoute>} />
-              {/* 原任务批次列表并入自动巡航「批次」页签；接管探测并入工具箱「接管」页签：旧深链重定向 */}
-              <Route path="/runs" element={<Navigate to="/cruise?tab=batches" replace />} />
+              {/* 策略 / 计划与调度（UI-DESIGN §6.6 / §6.7）：挂信息收集「任务」工作区 */}
+              <Route path="/policies" element={<RoleRoute roles={ROLE_OPS}><PolicyPage /></RoleRoute>} />
+              <Route path="/planning" element={<RoleRoute roles={ROLE_OPS}><PlanningPage /></RoleRoute>} />
+              {/* 自动巡航并入计划与调度：旧深链重定向，?tab= 原样保留 */}
+              <Route path="/cruise" element={<QueryRedirect to="/planning" />} />
+              {/* 原任务批次列表随 /cruise 改道计划与调度「计划批次」页签；接管探测并入工具箱「接管」页签：旧深链重定向 */}
+              <Route path="/runs" element={<Navigate to="/planning?tab=batches" replace />} />
               <Route path="/takeover" element={<Navigate to="/tools?tab=takeover" replace />} />
               <Route path="/vulnerabilities" element={<RoleRoute roles={ROLE_OPS}><VulnerabilitiesPage /></RoleRoute>} />
               <Route path="/vulnerabilities/:id" element={<RoleRoute roles={ROLE_OPS}><VulnerabilityDetailPage /></RoleRoute>} />
               <Route path="/github-leaks" element={<RoleRoute roles={ROLE_OPS}><GitHubLeakMonitorPage /></RoleRoute>} />
-              <Route path="/digital-assets" element={<RoleRoute roles={ROLE_OPS}><DigitalAssetsPage /></RoleRoute>} />
+              {/* 数字资产 / 本地文档并入企业测绘页签（UI-DESIGN §6.16）：旧地址重定向，组件文件由页签复用 */}
+              <Route path="/digital-assets" element={<Navigate to="/enterprise?tab=digital" replace />} />
               <Route path="/enterprise" element={<RoleRoute roles={ROLE_OPS}><EnterprisePage /></RoleRoute>} />
-              <Route path="/local-documents" element={<RoleRoute roles={ROLE_OPS}><LocalDocumentsPage /></RoleRoute>} />
+              <Route path="/local-documents" element={<Navigate to="/enterprise?tab=docs" replace />} />
               <Route path="/fingerprints" element={<RoleRoute roles={ROLE_OPS}><FingerprintsPage /></RoleRoute>} />
               <Route path="/dictionaries" element={<RoleRoute roles={ROLE_OPS}><DictionariesPage /></RoleRoute>} />
               <Route path="/sources" element={<RoleRoute roles={ROLE_OPS}><SourcesPage /></RoleRoute>} />
@@ -212,6 +225,8 @@ function App() {
               <Route path="/settings" element={<RoleRoute roles={ROLE_ADMIN}><SettingsPage /></RoleRoute>} />
               <Route path="/users" element={<RoleRoute roles={ROLE_ADMIN}><UsersPage /></RoleRoute>} />
               <Route path="/audit" element={<RoleRoute roles={ROLE_ADMIN}><AuditPage /></RoleRoute>} />
+              {/* MCP 中心（UI-DESIGN §6.8）：挂系统「接入」工作区 */}
+              <Route path="/mcp" element={<RoleRoute roles={ROLE_ADMIN}><McpCenterPage /></RoleRoute>} />
               {/* 原始漏洞情报记录并入统一情报列表（管理员页内切换 raw）：旧深链重定向 */}
               <Route path="/vuln-intel" element={<Navigate to="/intel?tab=raw" replace />} />
 
@@ -220,6 +235,8 @@ function App() {
 
               {/* 哨兵总览并入统一首页「代码审计」视角；/sentinel/* 子路由不受影响 */}
               <Route path="/sentinel" element={<Navigate to="/?view=sentinel" replace />} />
+              {/* 兜底：未知地址给出说明与回总览的出口（此前是一片空白） */}
+              <Route path="*" element={<NotFoundPage />} />
             </Route>
         </Routes>
         </BootstrapGate>

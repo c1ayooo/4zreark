@@ -75,6 +75,11 @@ ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS secret_key TEXT NOT NU
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS verify_status TEXT NOT NULL DEFAULT '';
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS verify_evidence TEXT NOT NULL DEFAULT '';
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS source_updated_at TIMESTAMPTZ;
+-- 处置审计（轻量列方案，状态流转见 status.go）：谁在何时以何理由改动状态。
+-- UpsertCandidates 的 ON CONFLICT 不触碰这三列，重检命中不丢人工处置痕迹。
+ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS status_changed_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS status_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMPTZ;
 -- 上下文打分（scorer.go 0-100 启发式）：低于 MinScore 阈值的命中照常入库
 --（score 照存），仅不参与通知并计入 filtered_noise；理由逐条存 JSONB。
 ALTER TABLE github_leak_findings ADD COLUMN IF NOT EXISTS score INTEGER NOT NULL DEFAULT 0;
@@ -377,7 +382,7 @@ func containsControl(value string) bool {
 	return false
 }
 
-const findingColumns = `id,project_id,status,rule_name,keyword,repository,path,blob_sha,line_number,secret_type,confidence,severity,fingerprint,masked_excerpt,html_url,secret_value,secret_key,verify_status,verify_evidence,source_updated_at,first_seen_at,last_seen_at,score,score_reasons`
+const findingColumns = `id,project_id,status,rule_name,keyword,repository,path,blob_sha,line_number,secret_type,confidence,severity,fingerprint,masked_excerpt,html_url,secret_value,secret_key,verify_status,verify_evidence,source_updated_at,first_seen_at,last_seen_at,score,score_reasons,status_changed_by,status_reason,status_changed_at`
 
 type rowScanner interface{ Scan(...any) error }
 
@@ -388,7 +393,7 @@ func scanFinding(row rowScanner) (Finding, error) {
 		&finding.Line, &finding.SecretType, &finding.Confidence, &finding.Severity, &finding.Fingerprint,
 		&finding.MaskedExcerpt, &finding.HTMLURL, &finding.SecretValue, &finding.SecretKey, &finding.VerifyStatus,
 		&finding.VerifyEvidence, &finding.SourceUpdatedAt, &finding.FirstSeenAt, &finding.LastSeenAt,
-		&finding.Score, &scoreReasons)
+		&finding.Score, &scoreReasons, &finding.StatusChangedBy, &finding.StatusReason, &finding.StatusChangedAt)
 	if err == nil && len(scoreReasons) > 0 {
 		// JSONB → []string；损坏 JSON 只丢理由不丢命中（score 已扫描成功）。
 		_ = json.Unmarshal(scoreReasons, &finding.ScoreReasons)
@@ -604,6 +609,58 @@ func (s *Store) updateStatus(ctx context.Context, id, status string, projectID i
 	finding, err := scanFinding(s.db.QueryRowContext(ctx, query+` RETURNING `+findingColumns, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Finding{}, ErrNotFound
+	}
+	return finding, err
+}
+
+// UpdateFindingStatus 处置状态更新（状态机 + CAS 守卫，研判工作台入口）：
+// 仅当库内当前状态 ∈ 该目标状态的合法来源集合（statusTransitions）时生效，
+// 迟到/并发写入在状态漂移后必然不命中——终态（false_positive/resolved）不被
+// 静默覆盖。同时记录处置人、理由与时间（审计列，见 store 顶部 DDL）。
+// 行不存在返回 ErrNotFound；状态已被抢先处置返回 ErrStatusConflict。
+func (s *Store) UpdateFindingStatus(ctx context.Context, id, status, changedBy, reason string) (Finding, error) {
+	return s.updateFindingStatus(ctx, id, status, changedBy, reason, 0)
+}
+
+// UpdateFindingStatusForProject 只允许处置当前项目规则产生的命中（防跨项目 IDOR），
+// 其余语义同 UpdateFindingStatus。
+func (s *Store) UpdateFindingStatusForProject(ctx context.Context, id, status, changedBy, reason string, projectID int64) (Finding, error) {
+	if projectID <= 0 {
+		return Finding{}, ErrNotFound
+	}
+	return s.updateFindingStatus(ctx, id, status, changedBy, reason, projectID)
+}
+
+func (s *Store) updateFindingStatus(ctx context.Context, id, status, changedBy, reason string, projectID int64) (Finding, error) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if !ValidStatus(status) {
+		return Finding{}, fmt.Errorf("invalid finding status %q", status)
+	}
+	from := TransitionFromStates(status)
+	if len(from) == 0 {
+		return Finding{}, fmt.Errorf("status %q has no legal predecessor", status)
+	}
+	query := `UPDATE github_leak_findings SET status=$2, status_changed_by=$3, status_reason=$4, status_changed_at=now()
+	 WHERE id=$1 AND status = ANY($5)`
+	args := []any{strings.TrimSpace(id), status, sanitizeStatusMeta(changedBy, maxStatusChangedBy),
+		sanitizeStatusMeta(reason, maxStatusReason), from}
+	if projectID > 0 {
+		query += ` AND project_id=$6`
+		args = append(args, projectID)
+	}
+	finding, err := scanFinding(s.db.QueryRowContext(ctx, query+` RETURNING `+findingColumns, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		// 区分三种不命中：行不存在 → ErrNotFound；跨项目（项目隔离，同形 404
+		// 不泄露存在性，与 UpdateStatusForProject 口径一致）→ ErrNotFound；
+		// 状态已被并发/迟到的处置改变（CAS 不命中）→ ErrStatusConflict。
+		current, getErr := s.Get(ctx, id)
+		if getErr != nil {
+			return Finding{}, ErrNotFound
+		}
+		if projectID > 0 && current.ProjectID != projectID {
+			return Finding{}, ErrNotFound
+		}
+		return Finding{}, ErrStatusConflict
 	}
 	return finding, err
 }

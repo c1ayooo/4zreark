@@ -26,7 +26,7 @@ func TestSeedCompanyOfficialICP(t *testing.T) {
 	var projectID int64
 	if err := r.Pool().QueryRow(ctx,
 		`INSERT INTO projects (code,name) VALUES ($1,$2) RETURNING id`, code, code).Scan(&projectID); err != nil {
-		t.Fatalf("建项目失败: %v", err)
+		t.Fatalf("建资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = r.Pool().Exec(context.Background(), `DELETE FROM projects WHERE id=$1`, projectID)

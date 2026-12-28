@@ -24,6 +24,7 @@ func TestMCPAndAPIKeyRoutesRegistered(t *testing.T) {
 		"POST /api/mcp",
 		"GET /api/mcp",
 		"DELETE /api/mcp",
+		"GET /api/mcp/skill.md",
 		"GET /api/api-keys",
 		"POST /api/api-keys",
 		"PUT /api/api-keys/:id",

@@ -119,6 +119,15 @@ func NewScanQueue(ctx context.Context, pool *pgxpool.Pool, workers int, executor
 	return &ScanQueue{client: client, pool: pool, workerMode: workerMode}, nil
 }
 
+// RiverClient 返回底层 River 客户端（队列并发热调管理器用）。
+// worker 模式下客户端带 scan 队列的 Queues 配置，Queues().Remove/Add 可换容量。
+func (q *ScanQueue) RiverClient() *river.Client[pgx.Tx] {
+	if q == nil {
+		return nil
+	}
+	return q.client
+}
+
 // Start 启动 Work 循环。insert-only 客户端不调用。
 func (q *ScanQueue) Start(ctx context.Context) error {
 	if !q.workerMode {

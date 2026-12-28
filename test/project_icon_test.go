@@ -34,7 +34,7 @@ func TestProjectIconUploadAndStats(t *testing.T) {
 		Name: "project icon test",
 	})
 	if err != nil {
-		t.Fatalf("创建项目失败: %v", err)
+		t.Fatalf("创建资产组失败: %v", err)
 	}
 	svc := service.NewProjectOpsService()
 	iconPNG := makeTestPNG(t, 32, 32)
@@ -51,7 +51,7 @@ func TestProjectIconUploadAndStats(t *testing.T) {
 		t.Fatalf("上传图标失败: %v", err)
 	}
 	if p.IconSHA256 == "" {
-		t.Fatal("项目应带上 icon_sha256")
+		t.Fatal("资产组应带上 icon_sha256")
 	}
 	iconSHA = p.IconSHA256
 
@@ -86,11 +86,11 @@ func TestProjectIconUploadAndStats(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("项目下拉选项里找不到测试项目")
+		t.Fatal("资产组下拉选项里找不到测试资产组")
 	}
 	stats, err := svc.Stats(ctx)
 	if err != nil || stats.Projects < 1 {
-		t.Fatalf("项目统计不符: %+v err=%v", stats, err)
+		t.Fatalf("资产组统计不符: %+v err=%v", stats, err)
 	}
 	if _, err := svc.CycleStatus(ctx); err != nil {
 		t.Fatalf("调度态查询失败: %v", err)

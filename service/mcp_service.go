@@ -116,6 +116,9 @@ func (s *MCPService) toolRegistry() []mcpToolHandler {
 	out = append(out, s.vulnTools()...)
 	out = append(out, s.pocTools()...)
 	out = append(out, s.enterpriseTools()...)
+	// P5 Agent 面聚合工具（鸟瞰 / 多维检索 / 企业画像 / 资产组 / 策略）：与其它工具
+	// 同一注册表，工具总闸、速率配额、tools/list 权限过滤自动覆盖。
+	out = append(out, s.aggregateTools()...)
 	out = append(out, s.sentinelTools()...)
 	return out
 }
@@ -320,10 +323,10 @@ func (s *MCPService) initialize(params json.RawMessage) map[string]any {
 			"title":   "4zreark 资产治理与扫描",
 			"version": MCPServerVersion,
 		},
-		"instructions": "按 API key 的权限操作 4zreark：资产/项目/治理/任务/扫描/漏洞/POC/代码审计（sentinel_*）。" +
-			"每个 key 可绑定单个项目，绑定后所有项目内资源只在该项目范围内读写；" +
+		"instructions": "按 API key 的权限操作 4zreark：资产/资产组/治理/任务/扫描/漏洞/POC/代码审计（sentinel_*）。" +
+			"每个 key 可绑定单个资产组，绑定后所有资产组内资源只在该资产组范围内读写；" +
 			"写操作与扫描工具会在描述中标注，执行前请确认目标与影响。" +
-			"先用 list_projects 确认可访问项目，再按需调用 read/write 工具。" +
+			"先用 list_projects 确认可访问资产组，再按需调用 read/write 工具。" +
 			"代码审计工作流（自带分析能力，无需平台模型）：sentinel_list_repos → sentinel_list_commits(status=pending) → " +
 			"sentinel_get_commit 读 diff 自行分析 → sentinel_submit_judgment 回写（evidence 引用 hunk 头）→ " +
 			"sentinel_add_artifact 挂 PoC 与 repro-plan → 人工 verified 后 sentinel_request_repro → sentinel_wait_repro 取差分结论。" +
@@ -426,12 +429,12 @@ func (s *MCPService) auditToolCall(key *repo.APIKey, toolName string, res *mcpTo
 func resolveKeyProject(key *repo.APIKey, requested *int64) (int64, error) {
 	if key.ProjectID != nil {
 		if requested != nil && *requested > 0 && *requested != *key.ProjectID {
-			return 0, fmt.Errorf("该 API key 只能访问项目 %d", *key.ProjectID)
+			return 0, fmt.Errorf("该 API key 只能访问资产组 %d", *key.ProjectID)
 		}
 		return *key.ProjectID, nil
 	}
 	if requested == nil || *requested <= 0 {
-		return 0, errors.New("未绑定项目的 API key 需要显式传 project_id")
+		return 0, errors.New("未绑定资产组的 API key 需要显式传 project_id")
 	}
 	return *requested, nil
 }
@@ -440,7 +443,7 @@ func resolveKeyProject(key *repo.APIKey, requested *int64) (int64, error) {
 func optionalProject(key *repo.APIKey, requested *int64) (int64, error) {
 	if key.ProjectID != nil {
 		if requested != nil && *requested > 0 && *requested != *key.ProjectID {
-			return 0, fmt.Errorf("该 API key 只能访问项目 %d", *key.ProjectID)
+			return 0, fmt.Errorf("该 API key 只能访问资产组 %d", *key.ProjectID)
 		}
 		return *key.ProjectID, nil
 	}
@@ -448,7 +451,7 @@ func optionalProject(key *repo.APIKey, requested *int64) (int64, error) {
 		return 0, nil
 	}
 	if *requested < 0 {
-		return 0, errors.New("项目 ID 非法")
+		return 0, errors.New("资产组 ID 非法")
 	}
 	return *requested, nil
 }
@@ -463,7 +466,7 @@ func ensureProjectAllowed(key *repo.APIKey, projectID int64) error {
 // requireGlobalKey 用于没有项目维度、或天然跨项目的工具（漏洞/POC、全库归档、建项目等）。
 func requireGlobalKey(key *repo.APIKey) error {
 	if key.ProjectID != nil {
-		return errors.New("该工具只对「全部项目」的 API key 开放")
+		return errors.New("该工具只对「全部资产组」的 API key 开放")
 	}
 	return nil
 }

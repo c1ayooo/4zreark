@@ -289,6 +289,65 @@ func (r *CollectionRepo) ListPlans(ctx context.Context, projectID int64, status 
 	return out, total, rows.Err()
 }
 
+// ListAllPlans 取全部采集计划（计划与调度门面聚合用），按 updated_at 倒序。
+// 计划是一次性编排行，量级可控，一次全量拉回内存后由 service 筛选分页。
+func (r *CollectionRepo) ListAllPlans(ctx context.Context) ([]*CollectionPlan, error) {
+	if r == nil || r.pool == nil {
+		return nil, fmt.Errorf("数据层未初始化")
+	}
+	rows, err := r.pool.Query(ctx, `
+		select id, project_id, mode, status, current_stage, seed, deadline, created_at, updated_at
+		  from collection_plans
+		 order by updated_at desc`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*CollectionPlan
+	for rows.Next() {
+		var p CollectionPlan
+		var deadline *time.Time
+		if err := rows.Scan(&p.ID, &p.ProjectID, &p.Mode, &p.Status, &p.CurrentStage, &p.Seed,
+			&deadline, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		p.Deadline = deadline
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+// PlanTaskIDs 批量取采集计划的父任务 ID（stage='plan' 的 tasks 行），
+// 供计划与调度门面把「查看」指到任务详情页。一个计划只有一条父任务行；
+// 父任务已被删除的计划不在返回值里。
+func (r *CollectionRepo) PlanTaskIDs(ctx context.Context, planIDs []string) (map[string]string, error) {
+	if r == nil || r.pool == nil {
+		return nil, fmt.Errorf("数据层未初始化")
+	}
+	if len(planIDs) == 0 {
+		return map[string]string{}, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		select plan_id, id::text
+		  from tasks
+		 where stage = 'plan' and plan_id = any($1)`, planIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]string{}
+	for rows.Next() {
+		var planID, taskID string
+		if err := rows.Scan(&planID, &taskID); err != nil {
+			return nil, err
+		}
+		out[planID] = taskID
+	}
+	return out, rows.Err()
+}
+
 // RawSnapshotInput 是 raw_records 中可用于 AI 快照的字段子集。
 type RawSnapshotInput struct {
 	RawID    string

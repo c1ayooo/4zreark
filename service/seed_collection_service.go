@@ -74,7 +74,7 @@ func (s *SeedCollectionService) Enqueue(ctx context.Context, projectID int64, se
 		for _, id := range seedIDs {
 			sd, ok := byID[id]
 			if !ok {
-				skipped = append(skipped, fmt.Sprintf("种子 %d 不属于该项目", id))
+				skipped = append(skipped, fmt.Sprintf("种子 %d 不属于该资产组", id))
 				continue
 			}
 			if !sd.Enabled {

@@ -27,13 +27,13 @@ func NewProjectOpsHandler() *ProjectOpsHandler {
 func (h *ProjectOpsHandler) CollectionState(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	state, err := h.ops.CollectionState(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
@@ -47,7 +47,7 @@ func (h *ProjectOpsHandler) CollectionState(c *gin.Context) {
 func (h *ProjectOpsHandler) DeleteProject(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	var body struct {
@@ -66,13 +66,13 @@ func (h *ProjectOpsHandler) DeleteProject(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "项目已永久删除", res)
+	utils.SuccessWithMessage(c, "资产组已永久删除", res)
 }
 
 // SeedRestartHandler 是种子重建计划入口：预览拿 token，确认后执行。
@@ -184,7 +184,7 @@ func (h *ProjectOpsHandler) CycleStatus(c *gin.Context) {
 func (h *ProjectOpsHandler) UploadIcon(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.ProjectIconMaxBytes+1)
@@ -199,7 +199,7 @@ func (h *ProjectOpsHandler) UploadIcon(c *gin.Context) {
 		case errors.Is(err, service.ErrProjectInput):
 			utils.BadRequest(c, err.Error())
 		case errors.Is(err, repo.ErrNotFound):
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 		default:
 			utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		}
@@ -212,13 +212,13 @@ func (h *ProjectOpsHandler) UploadIcon(c *gin.Context) {
 func (h *ProjectOpsHandler) DeleteIcon(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		utils.BadRequest(c, "非法项目 ID")
+		utils.BadRequest(c, "非法资产组 ID")
 		return
 	}
 	p, err := h.ops.ClearIcon(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			utils.NotFound(c, "项目不存在")
+			utils.NotFound(c, "资产组不存在")
 			return
 		}
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())

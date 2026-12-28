@@ -9,7 +9,7 @@ import (
 )
 
 // scanTools 是直接扫描工具。它们同步返回结果、不落库；
-// 需要把结果并入资产域时，应改用 create_task + start_task 的任务链路。
+// 需要把结果并入资产域时，应改用 create_task 的任务链路（建完自动执行，再 wait_task 取结果）。
 func (s *MCPService) scanTools() []mcpToolHandler {
 	return []mcpToolHandler{
 		{
@@ -220,7 +220,7 @@ func (s *MCPService) ensureScanTargetsAllowed(ctx context.Context, key *repo.API
 			return fmt.Errorf("校验目标 %s 失败: %w", target, err)
 		}
 		if !ok {
-			return fmt.Errorf("目标 %s 不在该项目的资产/种子范围内；如需扫描任意目标请使用「全部项目」的 key", target)
+			return fmt.Errorf("目标 %s 不在该资产组的资产/种子范围内；如需扫描任意目标请使用「全部资产组」的 key", target)
 		}
 	}
 	return nil

@@ -86,33 +86,12 @@ func (h *SentinelChatHandler) Chat(c *gin.Context) {
 	})
 }
 
-// Skills GET /api/sentinel/skills —— 内置审计技能清单（对话页与审计页共用）。
+// Skills GET /api/sentinel/skills —— 可用审计技能目录（对话页与审计页共用）。
+//
+// 每项带 signals / path_signals：没有默认技能，前端与调用方据此说明「这个技能什么时候会被自动选中」，
+// 或让用户手动指定。不再下发 default_id——判定与对话都只在信号匹配或显式指定时注入技能。
 func (h *SentinelChatHandler) Skills(c *gin.Context) {
-	ctx := c.Request.Context()
-	defaultID := ""
-	if cur := service.CurrentSentinelSkill(ctx); cur != nil {
-		defaultID = cur.ID
-	}
 	utils.Success(c, gin.H{
-		"items":      service.SentinelSkillCatalog(),
-		"default_id": defaultID,
+		"items": service.SentinelSkillCatalog(),
 	})
-}
-
-// SetDefaultSkill PUT /api/sentinel/skills/default —— 设定判定链路使用的审计技能。
-func (h *SentinelChatHandler) SetDefaultSkill(c *gin.Context) {
-	var body struct {
-		SkillID string `json:"skill_id"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		utils.BadRequest(c, err.Error())
-		return
-	}
-	ctx := c.Request.Context()
-	if err := service.SetDefaultSentinelSkill(ctx, body.SkillID); err != nil {
-		utils.BadRequest(c, err.Error())
-		return
-	}
-	cur := service.CurrentSentinelSkill(ctx)
-	utils.SuccessWithMessage(c, "默认审计技能已更新", gin.H{"skill": cur})
 }

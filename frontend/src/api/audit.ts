@@ -29,6 +29,9 @@ export const auditApi = {
     action?: string
     module?: string
     status?: '0' | '1'
+    // 过滤 created_at（含首尾）：RFC3339 或 YYYY-MM-DD（api/audit_handler.go）
+    start?: string
+    end?: string
     page?: number
     page_size?: number
   }) => api.get<unknown, BackendPaginatedResponse<OperationLog>>('/audit', { params }),

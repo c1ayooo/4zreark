@@ -53,8 +53,8 @@ const assetTemplate = `<!DOCTYPE html>
   <h1>{{.ProjectName}} {{.Profile.CoverSubject}}</h1>
   <div class="meta"><table>
     <tr><td>报告名称</td><td>{{.Title}}</td></tr>
-    <tr><td>项目</td><td>{{.ProjectName}}</td></tr>
-    <tr><td>项目编码</td><td>{{.ProjectCode}}</td></tr>
+    <tr><td>资产组</td><td>{{.ProjectName}}</td></tr>
+    <tr><td>资产组编码</td><td>{{.ProjectCode}}</td></tr>
     {{if .Region}}<tr><td>区域</td><td>{{.Region}}</td></tr>{{end}}
     {{if .Delivery.ClientName}}<tr><td>客户名称</td><td>{{.Delivery.ClientName}}</td></tr>{{end}}
     {{if .Delivery.ReportNo}}<tr><td>报告编号</td><td>{{.Delivery.ReportNo}}</td></tr>{{end}}
@@ -84,7 +84,7 @@ const assetTemplate = `<!DOCTYPE html>
 
 <h2>{{.SectionNo.Scope}}测试范围与采集口径</h2>
 <table>
-  <tr><th style="width:180px;">项目</th><th>说明</th></tr>
+  <tr><th style="width:180px;">资产组</th><th>说明</th></tr>
   <tr><td>测试范围</td><td>{{.Range}}</td></tr>
   <tr><td>采集状态</td><td>{{.Summary.CollectState}}</td></tr>
   <tr><td>原始记录</td><td>{{.Summary.Records}} 条（同一目标多次采集只累加证据，站点不重复）</td></tr>
@@ -138,7 +138,7 @@ const assetTemplate = `<!DOCTYPE html>
 </table>
 {{end}}
 {{if and (not .Stats.ByState) (not .Stats.ByProto) (not .Stats.ByDiscovery) (not .PortSummary) (not .TechSummary)}}
-<p class="placeholder">（该项目暂无已归并的站点数据。）</p>
+<p class="placeholder">（该资产组暂无已归并的站点数据。）</p>
 {{end}}
 
 <h2>{{.SectionNo.Domains}}域名清单</h2>
@@ -158,7 +158,7 @@ const assetTemplate = `<!DOCTYPE html>
   {{end}}
   </tbody>
 </table>
-{{else}}<p class="placeholder">（该项目暂无域名资产。）</p>{{end}}
+{{else}}<p class="placeholder">（该资产组暂无域名资产。）</p>{{end}}
 
 <h2>{{.SectionNo.Sites}}站点清单</h2>
 {{if .Sites}}
@@ -179,7 +179,7 @@ const assetTemplate = `<!DOCTYPE html>
   {{end}}
   </tbody>
 </table>
-{{else}}<p class="placeholder">（该项目暂无站点资产。）</p>{{end}}
+{{else}}<p class="placeholder">（该资产组暂无站点资产。）</p>{{end}}
 {{if .Truncated}}<div class="warn">{{.Truncated}}</div>{{end}}
 {{if .HighRisk}}
 <h3>高风险站点（按评分）</h3>
@@ -191,7 +191,7 @@ const assetTemplate = `<!DOCTYPE html>
 
 {{if gt .TaskSummary.Total 0}}
 <h2>{{.SectionNo.Tasks}}任务执行</h2>
-<p class="placeholder">项目累计 {{.TaskSummary.Total}} 个扫描任务：运行中 {{.TaskSummary.Running}} · 排队中 {{.TaskSummary.Pending}} · 已完成 {{.TaskSummary.Completed}} · 失败 {{.TaskSummary.Failed}} · 其他 {{.TaskSummary.Other}}。</p>
+<p class="placeholder">资产组累计 {{.TaskSummary.Total}} 个扫描任务：运行中 {{.TaskSummary.Running}} · 排队中 {{.TaskSummary.Pending}} · 已完成 {{.TaskSummary.Completed}} · 失败 {{.TaskSummary.Failed}} · 其他 {{.TaskSummary.Other}}。</p>
 {{if .Tasks}}
 <table>
   <thead><tr><th>任务</th><th>类型</th><th>状态</th><th>进度</th><th>创建时间</th></tr></thead>

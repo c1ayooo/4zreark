@@ -21,7 +21,7 @@ func TestTaskRequiresProject(t *testing.T) {
 	var projectID int64
 	if err := r.Pool().QueryRow(ctx,
 		`INSERT INTO projects (code, name) VALUES ($1,$2) RETURNING id`, code, code).Scan(&projectID); err != nil {
-		t.Fatalf("建项目失败: %v", err)
+		t.Fatalf("建资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = r.Pool().Exec(context.Background(), `DELETE FROM projects WHERE id=$1`, projectID)
@@ -38,16 +38,16 @@ func TestTaskRequiresProject(t *testing.T) {
 		}
 	}
 
-	if err := svc.CreateTask(base(0)); err == nil || !strings.Contains(err.Error(), "归属项目") {
+	if err := svc.CreateTask(base(0)); err == nil || !strings.Contains(err.Error(), "归属资产组") {
 		t.Fatalf("project_id=0 应被拒绝，实际 err=%v", err)
 	}
 	if err := svc.CreateTask(base(999999999)); err == nil || !strings.Contains(err.Error(), "不存在") {
-		t.Fatalf("不存在的项目应被拒绝，实际 err=%v", err)
+		t.Fatalf("不存在的资产组应被拒绝，实际 err=%v", err)
 	}
 
 	task := base(projectID)
 	if err := svc.CreateTask(task); err != nil {
-		t.Fatalf("合法项目应创建成功: %v", err)
+		t.Fatalf("合法资产组应创建成功: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = svc.DeleteTask(task.ID.Hex())

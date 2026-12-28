@@ -1,4 +1,4 @@
-import api, { ApiResponse } from '@/lib/api'
+import api, { ApiResponse, extractBlobError } from '@/lib/api'
 
 /** GitHub 泄露监控（迁移自 4zreco/internal/githubleak） */
 
@@ -35,6 +35,29 @@ export interface GitHubFinding {
   /** 兼容旧字段（历史响应） */
   first_seen?: string
   last_seen?: string
+  /** 上下文打分（0-100）与逐条中文理由（研判工作台排序参考） */
+  score?: number
+  score_reasons?: string[]
+  /** 处置审计：谁在何时以何理由改动状态（status.go 状态机落库） */
+  status_changed_by?: string
+  status_reason?: string
+  status_changed_at?: string
+}
+
+/** 代码阅读器内容（GET /github-leaks/findings/:fid/content）：按 blob_sha 取原文后
+ *  整体脱敏——命中值与其余可识别凭据形态均为 <redacted:...>；明文不进响应/不缓存/不落日志。 */
+export interface GitHubFindingContent {
+  id: string
+  repository: string
+  path: string
+  line: number
+  secret_type: string
+  html_url: string
+  content: string
+  /** 超出 64KB 检测窗口被截断 */
+  truncated: boolean
+  /** 该命中指纹在窗口内复检成功 */
+  matched: boolean
 }
 
 export interface GitHubFindingListParams {
@@ -177,10 +200,10 @@ export const githubMonitorApi = {
     api.delete<unknown, ApiResponse<null>>(`/projects/${projectId}/github-monitor/rules/${ruleId}`),
   findings: (projectId: number, params: GitHubFindingListParams = {}) =>
     api.get<unknown, ApiResponse<GitHubFindingsPage>>(`/projects/${projectId}/github-monitor/findings`, { params }),
-  updateFindingStatus: (projectId: number, findingId: string, status: string) =>
+  updateFindingStatus: (projectId: number, findingId: string, status: string, reason?: string) =>
     api.put<unknown, ApiResponse<GitHubFinding>>(
       `/projects/${projectId}/github-monitor/findings/${findingId}/status`,
-      { status },
+      { status, reason: reason || undefined },
     ),
 
   // ---- 全局运维（Run/Backfill/抑制/水线/规则精度/自动建规则/清理）----
@@ -191,8 +214,29 @@ export const githubMonitorApi = {
   // 全局命中（不带项目过滤）
   globalFindings: (params: GitHubFindingListParams = {}) =>
     api.get<unknown, ApiResponse<GitHubFindingsPage>>('/github-monitor/findings', { params }),
-  globalUpdateFindingStatus: (findingId: string, status: string) =>
-    api.put<unknown, ApiResponse<GitHubFinding>>(`/github-monitor/findings/${findingId}/status`, { status }),
+  // 处置流转（状态机 new→triaged/false_positive/resolved、终态仅可回 new，见 internal/githubleak/status.go）；
+  // reason 记入处置审计；后端非法流转回 400、并发/迟到覆盖回 409。
+  globalUpdateFindingStatus: (findingId: string, status: string, reason?: string) =>
+    api.put<unknown, ApiResponse<GitHubFinding>>(`/github-monitor/findings/${findingId}/status`, {
+      status,
+      reason: reason || undefined,
+    }),
+  // 代码阅读器内容：按 blob_sha 取原文并整体脱敏（404=命中不存在或原文已删，400=监控未配置）
+  findingContent: (findingId: string) =>
+    api.get<unknown, ApiResponse<GitHubFindingContent>>(
+      `/github-leaks/findings/${encodeURIComponent(findingId)}/content`,
+    ),
+  // 服务端 CSV 导出（/github-leaks/export.csv）：按筛选分页遍历（单页 100、上限 10 万行），
+  // 单元格后端已做公式注入防护，明文 secret_value 永不导出。
+  // blob 请求失败时拦截器 reject 的是 Blob（无 .message），经 extractBlobError
+  // 解析出后端结构化 JSON 错误的 message 再抛，导出按钮的 toast 才带得走原因。
+  exportFindingsCsv: async (params: Omit<GitHubFindingListParams, 'page' | 'page_size'> = {}) => {
+    try {
+      return await api.get('/github-leaks/export.csv', { params, responseType: 'blob' })
+    } catch (err) {
+      throw await extractBlobError(err, '导出失败')
+    }
+  },
   globalRecordVerifyResult: (findingId: string, body: { verify_status: string; verify_evidence?: string }) =>
     api.post<unknown, ApiResponse<{ verify_status: string }>>(
       `/github-monitor/findings/${findingId}/verify-result`,

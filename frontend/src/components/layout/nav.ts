@@ -1,11 +1,22 @@
-import { Briefcase, Flame, LayoutGrid, Settings, Shield } from 'lucide-react'
+import { FileSearch, LayoutDashboard, Radar, Server, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
-// 导航模型（docs/UI-DESIGN.md §3，2026-12-25 三层定案）：侧栏 5 个模块（单层、不折叠）
-// → 模块下的工作区（页头 Tab，≥2 个才显示）→ 工作区内的成员页面（页内页签，
-// WorkspaceTabs 由 MainLayout 固定渲染在页头下方）。路由保持原址，只重排导航。
+// 导航模型（docs/UI-DESIGN.md §3，2026-12-25 三层定案；2026-12-27 起工作区与成员页面按
+// arl-baseline 契约 §3 的目标形态重排）：侧栏 5 个模块（单层、不折叠）→ 模块下的工作区
+// （页头 Tab，≥2 个才显示）→ 工作区内的成员页面（页内页签，WorkspaceTabs 由 MainLayout
+// 固定渲染在页头下方）。路由保持原址，只重排导航。
+// P1（2026-12-27）：新增 /policies /planning /mcp；/pocs 挪入武器库、/github-leaks 挪入
+// 威胁情报、/vulnerabilities 挪入资产工作区、/users /audit /nodes /queue /tools /settings
+// 归入系统「接入」「运维」两工作区；/seeds /verifications /digital-assets /local-documents
+// /relations /assets/fingerprint-scores 六条移出导航、路由保留直达（P2 归并时才切换重定向）。
 // 角色过滤沿用基座三档（ALL / OPS / ADMIN）：页面过滤后空工作区、空模块整块隐藏；
 // 总览没有工作区，不受该规则影响。
+//
+// 模块图标（2026-12-27 重选；lucide 线性，Sidebar 按 20px / 1.5px 描边渲染）：比喻按模块内容选，
+// 且五个剪影互不相像（窗格 / 圆 / 文档 / 盾 / 机柜）——雷达＝发现资产，文件检索＝审读代码，
+// 盾牌警示＝威胁告警（沿用旧盾牌的辨识习惯），机柜＝节点与运维。不用齿轮：它指的是「系统设置」
+// 这一个页面（页头账户菜单里就用它），而「系统」模块还装着 MCP、用户、审计、队列。
+// ScanSearch 与 FileSearch 在 20px 下结构雷同（方框里带放大镜），同列易认错，只取其一。
 
 export interface NavTab {
   /** 成员页面路由（工作区页内页签） */
@@ -27,7 +38,9 @@ export interface NavModule {
   id: string
   label: string
   icon: LucideIcon
-  /** 模块落地页（点侧栏模块跳这里＝第一个工作区的落地页） */
+  /** 模块落地页（点侧栏模块跳这里）。UI-DESIGN §3 定死五个落地页：总览 /、信息收集
+      /projects、代码审计 /sentinel/repos、威胁情报 /intel、系统 /nodes——系统的落地页
+      保持 /nodes（运维工作区），与其第一个工作区「接入」的落地页 /mcp 不必一致。 */
   path: string
   workspaces: NavWorkspace[]
 }
@@ -41,60 +54,48 @@ export const NAV_MODULES: NavModule[] = [
   {
     id: 'overview',
     label: '总览',
-    icon: LayoutGrid,
+    icon: LayoutDashboard,
     path: '/',
     workspaces: [],
   },
   {
     id: 'recon',
     label: '信息收集',
-    icon: Briefcase,
+    icon: Radar,
     path: '/projects',
     workspaces: [
       {
-        label: '项目',
+        label: '资产',
         path: '/projects',
         tabs: [
-          { path: '/projects', label: '项目列表', roles: ROLE_ALL },
-          { path: '/seeds', label: '种子', roles: ROLE_ALL },
-          { path: '/enterprise', label: '企业身份', roles: ROLE_OPS },
-          { path: '/digital-assets', label: '数字资产', roles: ROLE_OPS },
-          { path: '/local-documents', label: '本地文档', roles: ROLE_OPS },
+          { path: '/projects', label: '资产组', roles: ROLE_ALL },
+          { path: '/assets', label: '资产搜索', roles: ROLE_ALL },
+          { path: '/events', label: '变更时间线', roles: ROLE_ALL },
+          { path: '/topology', label: '资产图谱', roles: ROLE_ALL },
+          { path: '/vulnerabilities', label: '资产漏洞', roles: ROLE_OPS },
         ],
       },
       {
         label: '任务',
         path: '/tasks',
         tabs: [
-          { path: '/tasks', label: '任务', roles: ROLE_OPS },
-          { path: '/cruise', label: '自动巡航', roles: ROLE_OPS },
+          { path: '/tasks', label: '任务管理', roles: ROLE_OPS },
+          { path: '/policies', label: '策略', roles: ROLE_OPS },
+          { path: '/planning', label: '计划与调度', roles: ROLE_OPS },
           { path: '/tasklogs', label: '运行日志', roles: ROLE_OPS },
         ],
       },
       {
-        label: '资产',
-        path: '/assets',
-        tabs: [
-          { path: '/assets', label: '资产探索', roles: ROLE_ALL },
-          { path: '/assets/fingerprint-scores', label: '指纹评分', roles: ROLE_ALL },
-          { path: '/topology', label: '资产图谱', roles: ROLE_ALL },
-          { path: '/events', label: '变更时间线', roles: ROLE_ALL },
-          { path: '/verifications', label: '站点可达性', roles: ROLE_ALL },
-        ],
+        label: '测绘',
+        path: '/enterprise',
+        tabs: [{ path: '/enterprise', label: '企业测绘', roles: ROLE_OPS }],
       },
       {
-        label: '发现',
-        path: '/vulnerabilities',
-        tabs: [
-          { path: '/vulnerabilities', label: '资产漏洞', roles: ROLE_OPS },
-          { path: '/github-leaks', label: '泄露监控', roles: ROLE_OPS },
-        ],
-      },
-      {
-        label: '配置',
+        label: '武器库',
         path: '/fingerprints',
         tabs: [
           { path: '/fingerprints', label: '指纹库', roles: ROLE_OPS },
+          { path: '/pocs', label: 'POC 与模板', roles: ROLE_ALL },
           { path: '/dictionaries', label: '字典', roles: ROLE_OPS },
           { path: '/sources', label: '数据源', roles: ROLE_OPS },
         ],
@@ -104,7 +105,7 @@ export const NAV_MODULES: NavModule[] = [
   {
     id: 'codeaudit',
     label: '代码审计',
-    icon: Flame,
+    icon: FileSearch,
     path: '/sentinel/repos',
     workspaces: [
       {
@@ -132,7 +133,7 @@ export const NAV_MODULES: NavModule[] = [
   {
     id: 'intel',
     label: '威胁情报',
-    icon: Shield,
+    icon: ShieldAlert,
     path: '/intel',
     workspaces: [
       {
@@ -141,52 +142,41 @@ export const NAV_MODULES: NavModule[] = [
         tabs: [{ path: '/intel', label: '漏洞情报', roles: ROLE_ALL }],
       },
       {
+        label: '代码泄露',
+        path: '/github-leaks',
+        tabs: [{ path: '/github-leaks', label: '代码泄露', roles: ROLE_OPS }],
+      },
+      {
         label: '关注与订阅',
         path: '/watch',
         tabs: [{ path: '/watch', label: '关注与订阅', roles: ROLE_ALL }],
-      },
-      {
-        label: 'POC/模板库',
-        path: '/pocs',
-        tabs: [{ path: '/pocs', label: 'POC/模板库', roles: ROLE_ALL }],
       },
     ],
   },
   {
     id: 'system',
     label: '系统',
-    icon: Settings,
+    icon: Server,
     path: '/nodes',
     workspaces: [
       {
-        label: '节点',
+        label: '接入',
+        path: '/mcp',
+        tabs: [
+          { path: '/mcp', label: 'MCP 中心', roles: ROLE_ADMIN },
+          { path: '/users', label: '用户', roles: ROLE_ADMIN },
+          { path: '/audit', label: '审计日志', roles: ROLE_ADMIN },
+        ],
+      },
+      {
+        label: '运维',
         path: '/nodes',
-        tabs: [{ path: '/nodes', label: '节点', roles: ROLE_ADMIN }],
-      },
-      {
-        label: '队列',
-        path: '/queue',
-        tabs: [{ path: '/queue', label: '队列', roles: ROLE_ADMIN }],
-      },
-      {
-        label: '工具箱',
-        path: '/tools',
-        tabs: [{ path: '/tools', label: '工具箱', roles: ROLE_ADMIN }],
-      },
-      {
-        label: '设置',
-        path: '/settings',
-        tabs: [{ path: '/settings', label: '设置', roles: ROLE_ADMIN }],
-      },
-      {
-        label: '用户',
-        path: '/users',
-        tabs: [{ path: '/users', label: '用户', roles: ROLE_ADMIN }],
-      },
-      {
-        label: '审计日志',
-        path: '/audit',
-        tabs: [{ path: '/audit', label: '审计日志', roles: ROLE_ADMIN }],
+        tabs: [
+          { path: '/nodes', label: '节点', roles: ROLE_ADMIN },
+          { path: '/queue', label: '队列', roles: ROLE_ADMIN },
+          { path: '/tools', label: '工具箱', roles: ROLE_ADMIN },
+          { path: '/settings', label: '设置', roles: ROLE_ADMIN },
+        ],
       },
     ],
   },
@@ -232,8 +222,11 @@ function longestPrefixWorkspace(
 }
 
 /** 路径 → 模块（最长前缀优先；候选含模块落地页 / 工作区落地页 / 成员页签路径）。
-    不做角色过滤，保证同一路径在任何角色下归同一模块；未匹配（登录页、不在导航
-    集合的路由如 /account、/relations 过渡期）返回 undefined。 */
+    不做角色过滤，保证同一路径在任何角色下归同一模块；未匹配（登录页、不在导航集合的
+    路由如 /account，以及 P1 移出导航、路由保留直达的 /seeds /verifications /digital-assets
+    /local-documents /relations）返回 undefined。例外：/assets/fingerprint-scores 虽已
+    移出导航，但 navPathMatches 的前缀匹配把它归到 /assets 落地路径所属的
+    信息收集模块——页头会点亮「资产」工作区，行为可接受（它本就是资产域页面）。 */
 export function moduleForPath(pathname: string): NavModule | undefined {
   let best: { length: number; module: NavModule } | undefined
   for (const module of NAV_MODULES) {

@@ -15,7 +15,7 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "list_pocs",
 				Title:       "列出 POC",
-				Description: "分页列出 POC 模板，可按类型、严重度、启停状态与关键字过滤。仅「全部项目」的 key 可用。",
+				Description: "分页列出 POC 模板，可按类型、严重度、启停状态与关键字过滤。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"page":      map[string]any{"type": "integer", "minimum": 1, "default": 1},
 					"page_size": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
@@ -36,7 +36,7 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "get_poc",
 				Title:       "POC 详情",
-				Description: "按 ID 读取 POC 模板。仅「全部项目」的 key 可用。",
+				Description: "按 ID 读取 POC 模板。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"poc_id": map[string]any{"type": "string", "description": "POC ID（24 位十六进制）"},
 				}, "poc_id"),
@@ -51,7 +51,7 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "get_poc_stats",
 				Title:       "POC 统计",
-				Description: "读取 POC 总数、启用数与按严重度/类型分布。仅「全部项目」的 key 可用。",
+				Description: "读取 POC 总数、启用数与按严重度/类型分布。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -64,7 +64,7 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "create_poc",
 				Title:       "创建 POC",
-				Description: "从 nuclei YAML 内容创建/更新 POC 模板。仅「全部项目」的 key 可用。",
+				Description: "从 nuclei YAML 内容创建/更新 POC 模板。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"content": map[string]any{"type": "string", "description": "nuclei 模板 YAML 全文"},
 					"enabled": map[string]any{"type": "boolean", "default": true},
@@ -80,7 +80,7 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "update_poc",
 				Title:       "编辑 POC",
-				Description: "修改 POC 元数据或内容。仅「全部项目」的 key 可用。",
+				Description: "修改 POC 元数据或内容。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"poc_id": map[string]any{"type": "string"},
 					"updates": map[string]any{
@@ -112,7 +112,7 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "delete_poc",
 				Title:       "删除 POC",
-				Description: "删除 POC 模板。破坏性操作；仅「全部项目」的 key 可用。",
+				Description: "删除 POC 模板。破坏性操作；仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"poc_id": map[string]any{"type": "string"},
 				}, "poc_id"),
@@ -127,7 +127,7 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "toggle_poc",
 				Title:       "启停 POC",
-				Description: "启用或停用 POC 模板。仅「全部项目」的 key 可用。",
+				Description: "启用或停用 POC 模板。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"poc_id":  map[string]any{"type": "string"},
 					"enabled": map[string]any{"type": "boolean"},

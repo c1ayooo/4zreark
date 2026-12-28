@@ -27,6 +27,10 @@ type TaskQueue struct {
 	handlers map[string]TaskHandler
 
 	handlersMu sync.RWMutex
+	// workersMu 保护 workers 与 workerQuit：SetWorkers 在线改容量（队列热调），
+	// 与 Start/Stop、统计读取并发。
+	workersMu  sync.Mutex
+	workerQuit []chan struct{}
 	stopCh     chan struct{}
 	stopOnce   sync.Once
 	wg         sync.WaitGroup
@@ -141,9 +145,32 @@ func (q *TaskQueue) RegisteredTypes() []string {
 
 // Start 启动工作者
 func (q *TaskQueue) Start() {
-	for i := 0; i < q.workers; i++ {
+	n := q.SetWorkers(q.workers)
+	log.Printf("[TaskQueue] Started %d workers (postgres backed)", n)
+}
+
+// SetWorkers 在线调整 worker 数（队列并发热调的进程内路径）：扩容立即补起
+// goroutine，缩容向多余的 worker 发退出信号——在跑的 handler 不受影响，worker
+// 在当前循环检查点退出。返回调整后的 worker 数；队列已 Stop 时为 no-op。
+func (q *TaskQueue) SetWorkers(n int) int {
+	if n < 1 {
+		n = 1
+	}
+	q.workersMu.Lock()
+	defer q.workersMu.Unlock()
+
+	select {
+	case <-q.stopCh:
+		return q.workers // 已停止：不再起新 worker
+	default:
+	}
+
+	for len(q.workerQuit) < n {
+		quit := make(chan struct{})
+		q.workerQuit = append(q.workerQuit, quit)
+		idx := len(q.workerQuit) - 1
 		q.wg.Add(1)
-		name := fmt.Sprintf("queue-worker-%d", i)
+		name := fmt.Sprintf("queue-worker-%d", idx)
 		// queue 不能反向 import service 复用 GoSafe，recover 本地实现：
 		// handler 的 panic 不能带倒整个控制面进程（wg.Done 由 worker 自身 defer）。
 		go func() {
@@ -151,11 +178,25 @@ func (q *TaskQueue) Start() {
 				if r := recover(); r != nil {
 					log.Printf("[TaskQueue] %s panic: %v", name, r)
 				}
+				q.wg.Done()
 			}()
-			q.worker(name)
+			q.worker(name, quit)
 		}()
 	}
-	log.Printf("[TaskQueue] Started %d workers (postgres backed)", q.workers)
+	for len(q.workerQuit) > n {
+		last := len(q.workerQuit) - 1
+		close(q.workerQuit[last])
+		q.workerQuit = q.workerQuit[:last]
+	}
+	q.workers = n
+	return n
+}
+
+// Workers 返回当前 worker 数。
+func (q *TaskQueue) Workers() int {
+	q.workersMu.Lock()
+	defer q.workersMu.Unlock()
+	return q.workers
 }
 
 // Stop 停止队列。幂等：重复调用安全；在跑的 handler 最多等到 taskTimeout。
@@ -293,29 +334,33 @@ func taskFromJob(j *repo.Job) *Task {
 	return t
 }
 
-// worker 工作者循环
-func (q *TaskQueue) worker(workerID string) {
-	defer q.wg.Done()
-
+// worker 工作者循环。wg.Done 由启动它的 goroutine 包装负责（SetWorkers 里）。
+func (q *TaskQueue) worker(workerID string, quit <-chan struct{}) {
 	backoff := 200 * time.Millisecond
 	for {
-		select {
-		case <-q.stopCh:
+		if !q.alive(quit) {
 			return
-		default:
+		}
+
+		// 数据层未初始化（仅测试直接构造结构体时出现）：空转等退出信号。
+		if q.jobs == nil {
+			if !q.sleepAware(quit, time.Second) {
+				return
+			}
+			continue
 		}
 
 		job, err := q.jobs.ClaimGeneric(context.Background(), workerID, q.lease)
 		if err != nil {
 			log.Printf("[%s] Claim error: %v", workerID, err)
-			if !q.sleepAware(1 * time.Second) {
+			if !q.sleepAware(quit, 1*time.Second) {
 				return
 			}
 			continue
 		}
 		if job == nil {
 			// 队列空：退避到 1s 上限，避免空转压着数据库
-			if !q.sleepAware(backoff) {
+			if !q.sleepAware(quit, backoff) {
 				return
 			}
 			if backoff < time.Second {
@@ -329,10 +374,24 @@ func (q *TaskQueue) worker(workerID string) {
 	}
 }
 
-// sleepAware 可被 Stop 打断的睡眠；返回 false 表示队列已停止，worker 应退出。
-func (q *TaskQueue) sleepAware(d time.Duration) bool {
+// alive 返回 worker 是否应继续：Stop（stopCh）或缩容（quit）任一信号到达即退出。
+func (q *TaskQueue) alive(quit <-chan struct{}) bool {
 	select {
 	case <-q.stopCh:
+		return false
+	case <-quit:
+		return false
+	default:
+		return true
+	}
+}
+
+// sleepAware 可被 Stop / 缩容打断的睡眠；返回 false 表示 worker 应退出。
+func (q *TaskQueue) sleepAware(quit <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-q.stopCh:
+		return false
+	case <-quit:
 		return false
 	case <-time.After(d):
 		return true
@@ -456,12 +515,16 @@ func (q *TaskQueue) GetStats(ctx context.Context) (map[string]interface{}, error
 	if pending < 0 {
 		pending = 0
 	}
+	// completed / failed 给队列页的「总处理量 / 成功率」留出遗留作业那一份；
+	// 现役作业在 River，由 service.QueueStatsView 叠加。
 	return map[string]interface{}{
 		"pending":     pending,
 		"scheduled":   scheduled,
 		"processing":  counts[repo.JobRunning],
+		"completed":   counts[repo.JobDone],
+		"failed":      counts[repo.JobFailed],
 		"dead_letter": counts[repo.JobDead],
-		"workers":     q.workers,
+		"workers":     q.Workers(),
 	}, nil
 }
 
@@ -532,7 +595,7 @@ func (q *TaskQueue) GetWorkerStatus(ctx context.Context) (map[string]interface{}
 	}
 	return map[string]interface{}{
 		"active":  counts[repo.JobRunning],
-		"total":   q.workers,
+		"total":   q.Workers(),
 		"workers": workers,
 	}, nil
 }

@@ -49,6 +49,9 @@ jobs:
 
     env:
       ZRE_PG_PASSWORD: ci-pg-password
+      # githubleak 的 store 用例不走 config.LoadConfig，只认 testpostgres 的 TEST_POSTGRES_DSN：
+      # 不设就整批静默跳过，门禁等于没跑。与 ZRE_PG_PASSWORD 指向同一个 service。
+      TEST_POSTGRES_DSN: postgres://zre:ci-pg-password@127.0.0.1:25433/zreark?sslmode=disable
 
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +70,13 @@ jobs:
 
       - name: apply schema
         run: |
+          # 先建业务 schema：PGURL 用户名是 zre，apply_all.sh 与测试都按
+          # search_path=$user,public 落表/找表；schema 不存在时建表脚本会
+          # 全部落到 public，而测试连库带 search_path=zre——42P01 / 3F000
+          # 大面积假红（2026-12-28 PR#1 首次带库运行实测）。与本地
+          # scripts/ci_db.sh up 的行为对齐。
+          PGPASSWORD=ci-pg-password psql -h 127.0.0.1 -p 25433 -U zre -d zreark \
+            -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS zre AUTHORIZATION zre;'
           PGURL='postgres://zre:ci-pg-password@127.0.0.1:25433/zreark?sslmode=disable' \
             bash docs/sql/apply_all.sh
 

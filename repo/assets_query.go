@@ -41,6 +41,33 @@ type AssetQuery struct {
 	// Starred 只看星标资产（nil=不过滤）；Tag 按标签精确筛选（空=不过滤）。
 	Starred *bool
 	Tag     string
+	// ScopeTier 是四档范围（对齐 ARL asset_scope_filter 的 all/managed/group/scope 四档，
+	// 契约 §2「四档范围检索」行；本仓的「指定资产组」档就是历史行为，取值用 project）：
+	//
+	//	"" / "project"（默认）——按 ProjectID 过滤（>0 才过滤），行为与四档引入前完全一致；
+	//	"group"   —— 该集团（project_groups）旗下全部项目的资产集合；GroupID 必填，
+	//	              service 层先校验集团存在（ProjectGroups().Get，见 GroupWorkspaceID）再放行；
+	//	"managed" —— 已确认/纳管口径。映射依据：契约 §4 术语表「纳管＝已确认资产」，
+	//	              与 buildAssetWhere 的 catalog=verified 同一判定 s.state='reachable'
+	//	              （reachable 即「人工/机器确认可达」的唯一已确认态，candidates/lost/pending
+	//	              都不算纳管）；
+	//	"all"     —— 去掉项目过滤，跨项目全量；HTTP 层仅 admin/operator 可传（api/assets_handler.go）。
+	//
+	// 显式档位（group/managed/all）互斥且覆盖 ProjectID——与 kind/catalog 同一套容错口径：
+	// 切换档位时前端清理参数，后端不再兜底组合。非法值静默回落 project（不打扰用户）。
+	ScopeTier string
+	// GroupID 是 group 档的集团 ID；其余档位忽略。档位为 group 但本值 <=0 时仓储按
+	// 空集处理（1=0）：范围收口宁窄勿宽，绝不静默放大成全库。
+	GroupID int64
+	// GroupWorkspaceID 是请求者的工作区 ID，只在 group 档的可见性校验里用
+	// （service.ListAssets 经 repo.Repo.ProjectGroups().Get 校验「集团存在且属于该工作区」，
+	// 复用集团层既有判定：workspace_id 空值回退零 oid，跨工作区一律 404）；
+	// 仓储 SQL 不消费本值——集团↔项目归集在同一工作区内完成，group_id 已隐含工作区一致。
+	GroupWorkspaceID string
+	// HasNote 只看有/无站点笔记的资产（nil=不过滤）。笔记在 site_notes 表
+	// （P2「站点时间线笔记」，契约 §2：旧 sites.note 迁为首条）。该表由笔记功能的
+	// 迁移落地；未建表的环境传本参数会得到数据库错误——默认不拼此条件，行为不变。
+	HasNote *bool
 }
 
 // ConnectivityPolicy 是连通性与清理策略，随列表响应下发，前端不再二次请求。
@@ -67,6 +94,7 @@ type AssetPage struct {
 	HasMore    bool                `json:"has_more"`
 	Kind       string              `json:"kind"`
 	Catalog    string              `json:"catalog"`
+	ScopeTier  string              `json:"scope_tier"`
 	View       string              `json:"view"`
 	Lifecycle  string              `json:"lifecycle"`
 	SiteGroup  bool                `json:"site_group"`
@@ -170,6 +198,17 @@ func normalizeSort(s string) string {
 	return ""
 }
 
+// normalizeScopeTier 把范围档位收口成四种合法值，非法值回落 project（默认档）。
+// 空值与 "scope"（ARL 的「指定资产组」档名，见 UI-DESIGN §6.10 的 ?scope= 记法）
+// 都映射到 project——本仓该档就是 ProjectID 过滤的历史行为。
+func normalizeScopeTier(t string) string {
+	switch t {
+	case "group", "managed", "all":
+		return t
+	}
+	return "project"
+}
+
 // whereBuilder 收集 WHERE 片段与参数，占位符从 base 开始编号（与 DSL 编译器的 base 对齐）。
 type whereBuilder struct {
 	parts []string
@@ -239,14 +278,65 @@ func wrapRecordPredicate(siteScoped bool, pred string) string {
 	return pred
 }
 
-// buildAssetWhere 把三层维度与 DSL 合成 WHERE（别名固定为 s）。
+// appendScopeWhere 按四档范围拼「项目范围」条件（契约 §8 红线：所有查询仍带 project_id，
+// 跨项目聚合只经显式 group_id）。projectIDCol 由调用方传所属列名（站点 s.project_id /
+// 记录 r.project_id），两套构建器共用同一份档位语义。
+//
+//	project 档（默认）——ProjectID>0 才过滤，行为与四档引入前完全一致；
+//	group 档——project_id IN (SELECT id FROM projects WHERE group_id = $n)。
+//	          集团只归集不授权（契约 §8）；集团存在性与请求者工作区匹配由 service 层
+//	          经集团层既有判定收口（ProjectGroups().Get，跨工作区 404）。集团↔项目归集
+//	          在同一工作区内完成，group_id 已隐含工作区一致，子查询无需再带 workspace。
+//	managed 档——s.state='reachable'（纳管＝已确认资产，契约 §4；与 catalog=verified
+//	          同一判定，见 AssetQuery.ScopeTier 的注释）。别名固定为 s，记录粒度也
+//	        经 LEFT JOIN sites s 生效；
+//	all 档——不加任何项目条件；角色收口在 api/assets_handler.go（仅 admin/operator）。
+func appendScopeWhere(w *whereBuilder, projectIDCol string, q AssetQuery) {
+	switch normalizeScopeTier(q.ScopeTier) {
+	case "group":
+		if q.GroupID > 0 {
+			w.parts = append(w.parts,
+				projectIDCol+" IN (SELECT id FROM projects WHERE group_id = "+w.ph()+")")
+			w.args = append(w.args, q.GroupID)
+		} else {
+			// 防御：group 档缺 GroupID 时按空集处理，绝不静默放大成全库。
+			// HTTP 层已在参数校验拦截，这里是给直连仓储的调用方（MCP 等）兜底。
+			w.parts = append(w.parts, "1=0")
+		}
+	case "managed":
+		w.parts = append(w.parts, "s.state = 'reachable'")
+	case "all":
+		// 全库档：不加项目条件。
+	default: // project
+		if q.ProjectID > 0 {
+			w.parts = append(w.parts, projectIDCol+" = "+w.ph())
+			w.args = append(w.args, q.ProjectID)
+		}
+	}
+}
+
+// applyHasNote 拼「有/无站点笔记」条件。site_notes 是 P2「站点时间线笔记」的表
+// （契约 §2），按 site_id 关联站点；siteIDCol 由调用方传站点主键列
+// （站点粒度 s.id、记录粒度 r.site_id）。nil=不过滤。
+func applyHasNote(w *whereBuilder, siteIDCol string, hasNote *bool) {
+	if hasNote == nil {
+		return
+	}
+	if *hasNote {
+		w.parts = append(w.parts,
+			"EXISTS (SELECT 1 FROM site_notes sn WHERE sn.site_id = "+siteIDCol+")")
+	} else {
+		w.parts = append(w.parts,
+			"NOT EXISTS (SELECT 1 FROM site_notes sn WHERE sn.site_id = "+siteIDCol+")")
+	}
+}
+
+// buildAssetWhere 把范围档位、三层维度与 DSL 合成 WHERE（别名固定为 s）。
 func (a *AssetRepo) buildAssetWhere(q AssetQuery) (*whereBuilder, error) {
 	w := newWhereBuilder(1)
 
-	if q.ProjectID > 0 {
-		w.parts = append(w.parts, "s.project_id = "+w.ph())
-		w.args = append(w.args, q.ProjectID)
-	}
+	appendScopeWhere(w, "s.project_id", q)
+	applyHasNote(w, "s.id", q.HasNote)
 
 	// catalog 不是过滤器而是统计口径：拼进 WHERE，count 与列表共用同一份条件
 	switch normalizeCatalog(q.Catalog) {
@@ -334,7 +424,8 @@ func (a *AssetRepo) ListAssets(ctx context.Context, q AssetQuery) (*AssetPage, e
 	page := &AssetPage{
 		Page: q.Page, PageSize: q.PageSize,
 		Kind: normalizeKind(q.Kind), Catalog: normalizeCatalog(q.Catalog),
-		View: q.View, SiteGroup: q.SiteGroup, Sort: normalizeSort(q.Sort), Supported: true,
+		ScopeTier: normalizeScopeTier(q.ScopeTier),
+		View:      q.View, SiteGroup: q.SiteGroup, Sort: normalizeSort(q.Sort), Supported: true,
 	}
 	// site_group 只对站点粒度有意义；IP / 域名聚合本身就不可展开
 	if page.Kind != "site" {
@@ -703,10 +794,11 @@ func (a *AssetRepo) listIPsCursor(ctx context.Context, w *whereBuilder, q AssetQ
 
 func (a *AssetRepo) buildRecordWhere(q AssetQuery) (*whereBuilder, error) {
 	w := newWhereBuilder(1)
-	if q.ProjectID > 0 {
-		w.parts = append(w.parts, "r.project_id = "+w.ph())
-		w.args = append(w.args, q.ProjectID)
-	}
+	// 记录粒度与站点粒度同一份四档范围语义：project 按 r.project_id、group 按集团旗下
+	// 项目集合、managed 经 LEFT JOIN sites s 落在 s.state='reachable'（孤儿记录的 s.*
+	// 为 NULL，不会命中纳管口径）、all 不加项目条件。has_note 同理按 r.site_id 判定。
+	appendScopeWhere(w, "r.project_id", q)
+	applyHasNote(w, "r.site_id", q.HasNote)
 	switch normalizeCatalog(q.Catalog) {
 	case "verified":
 		w.parts = append(w.parts, "s.state = 'reachable'")

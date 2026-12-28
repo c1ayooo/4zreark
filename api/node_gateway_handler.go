@@ -324,6 +324,14 @@ func (h *NodeGatewayHandler) PostResults(c *gin.Context) {
 	} else if n > 0 {
 		log.Printf("[gateway] 漏洞流转 task=%s: %d 条入复核队列", taskID, n)
 	}
+	// 历史解析记录同步进 dns_history：子域结果行的 data.dns_history 搭结果
+	// 上传到 master（worker 不连库，这是它到库的唯一通路）。幂等，分批
+	// 重复回放无副作用。
+	if n, herr := service.IngestDNSHistoryFromResults(task, results); herr != nil {
+		log.Printf("[gateway] 历史解析入库部分失败 task=%s: %v", taskID, herr)
+	} else if n > 0 {
+		log.Printf("[gateway] 历史解析入库 task=%s: %d 条", taskID, n)
+	}
 	utils.Success(c, gin.H{"saved": inserted + updated, "inserted": inserted, "updated": updated})
 }
 

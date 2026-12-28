@@ -830,3 +830,13 @@ func GetConfig() *Config {
 	}
 	return cfg
 }
+
+// JWTSecretOrNil 返回已加载配置里的 JWT 签名密钥；配置未加载或未配置时
+// 返回空串。供测试与后台旁路（JS 密钥审计的指纹派生）使用——这些路径
+// 不能走 GetConfig 的 FailFast，密钥缺失时调用方自行降级。
+func JWTSecretOrNil() string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.JWT.Secret
+}

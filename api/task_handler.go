@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -136,8 +138,6 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 		Targets     []string          `json:"targets" binding:"required"`
 		TargetType  string            `json:"target_type" binding:"required"`
 		Config      models.TaskConfig `json:"config"`
-		IsScheduled bool              `json:"is_scheduled"`
-		CronExpr    string            `json:"cron_expr"`
 		Tags        []string          `json:"tags"`
 		NodeID      string            `json:"node_id"`
 	}
@@ -155,8 +155,6 @@ func (h *TaskHandler) CreateTask(c *gin.Context) {
 		Targets:     req.Targets,
 		TargetType:  req.TargetType,
 		Config:      req.Config,
-		IsScheduled: req.IsScheduled,
-		CronExpr:    req.CronExpr,
 		Tags:        req.Tags,
 		NodeID:      req.NodeID,
 	}
@@ -476,6 +474,10 @@ func (h *TaskHandler) CreateTaskFromTemplate(c *gin.Context) {
 		Name        string   `json:"name" binding:"required"`
 		Targets     []string `json:"targets" binding:"required"`
 		TargetType  string   `json:"target_type" binding:"required"`
+		// 可选：只保留策略里的这些模块。策略同时勾了流水线模块与独立执行器类型时，
+		// 前端按同一规则拆单，流水线任务不该再带着不在这里执行的类型（与任务创建表单一致）。
+		// 不传＝原样拷贝策略配置。
+		ScanTypes []string `json:"scan_types"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -489,13 +491,19 @@ func (h *TaskHandler) CreateTaskFromTemplate(c *gin.Context) {
 		return
 	}
 
+	config, err := restrictTemplateScanTypes(template.Config, req.ScanTypes)
+	if err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+
 	task := &models.Task{
 		ProjectID:  req.ProjectID,
 		Name:       req.Name,
 		Type:       template.Type,
 		Targets:    req.Targets,
 		TargetType: req.TargetType,
-		Config:     template.Config,
+		Config:     config,
 		ResultStats: models.TaskResultStats{
 			TotalTargets: len(req.Targets),
 		},
@@ -517,4 +525,34 @@ func (h *TaskHandler) CreateTaskFromTemplate(c *gin.Context) {
 	}
 
 	utils.SuccessWithMessage(c, "创建成功", gin.H{"id": task.ID.Hex()})
+}
+
+// restrictTemplateScanTypes 把模板配置里的模块集收窄到 want。nil＝不收窄；这是「收窄」
+// 而不是「改写」——want 里的类型必须在模板原模块集内，空集收窄出一个没有入口模块的
+// 任务（起不来），两者都按参数错误拒绝。
+func restrictTemplateScanTypes(cfg models.TaskConfig, want []string) (models.TaskConfig, error) {
+	if want == nil {
+		return cfg, nil
+	}
+	if len(want) == 0 {
+		return cfg, errors.New("scan_types 不能为空")
+	}
+	has := make(map[string]bool, len(cfg.ScanTypes))
+	for _, t := range cfg.ScanTypes {
+		has[t] = true
+	}
+	seen := make(map[string]bool, len(want))
+	kept := make([]string, 0, len(want))
+	for _, t := range want {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		if !has[t] {
+			return cfg, fmt.Errorf("模块 %s 不在策略的模块集内", t)
+		}
+		kept = append(kept, t)
+	}
+	cfg.ScanTypes = kept
+	return cfg, nil
 }

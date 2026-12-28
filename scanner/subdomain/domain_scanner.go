@@ -19,6 +19,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/recon/brute"
 	"github.com/c1ayooo/4zreark/internal/recon/cdnmatch"
 	"github.com/c1ayooo/4zreark/internal/recon/dnsres"
+	reconsub "github.com/c1ayooo/4zreark/internal/recon/subdomain"
 	"github.com/c1ayooo/4zreark/scanner/core"
 )
 
@@ -29,18 +30,19 @@ type SubdomainResult struct {
 	FullDomain string `json:"full_domain"`
 	// Source 是发现来源（passive:crtsh / spacemap:fofa / brute / artifact:cert-san），
 	// 同一子域名被多路发现时保留首个命中的来源。
-	Source      string   `json:"source,omitempty"`
-	IPs         []string `json:"ips,omitempty"`
-	CNAMEs      []string `json:"cnames,omitempty"`
-	Alive       bool     `json:"alive"`
-	HTTPStatus  int      `json:"http_status,omitempty"`
-	HTTPSStatus int      `json:"https_status,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Server      string   `json:"server,omitempty"`
-	CDN         bool     `json:"cdn"`
-	CDNProvider string   `json:"cdn_provider,omitempty"`
-	Fingerprint []string `json:"fingerprint,omitempty"`
-	ContentLen  int64    `json:"content_length,omitempty"`
+	Source      string                   `json:"source,omitempty"`
+	IPs         []string                 `json:"ips,omitempty"`
+	CNAMEs      []string                 `json:"cnames,omitempty"`
+	History     []reconsub.HistoryRecord `json:"history,omitempty"` // 被动源附带的历史解析（每主机封顶）
+	Alive       bool                     `json:"alive"`
+	HTTPStatus  int                      `json:"http_status,omitempty"`
+	HTTPSStatus int                      `json:"https_status,omitempty"`
+	Title       string                   `json:"title,omitempty"`
+	Server      string                   `json:"server,omitempty"`
+	CDN         bool                     `json:"cdn"`
+	CDNProvider string                   `json:"cdn_provider,omitempty"`
+	Fingerprint []string                 `json:"fingerprint,omitempty"`
+	ContentLen  int64                    `json:"content_length,omitempty"`
 }
 
 // DomainScanResult represents the result of domain scanning
@@ -461,22 +463,24 @@ func detectFingerprints(body string, headers http.Header) []string {
 
 // detectCDN detects if the domain is using a CDN.
 // T12：CNAME/IP 判定统一交给 reconkit cdnmatch（一份分类器 + 可覆盖 JSON），
-// 不再维护第三张硬编码表。
+// 不再维护第三张硬编码表。只有 CDN/WAF 阻断（BlocksScan）：云段 IP 是
+// 直连，不能据此跳过端口扫描。
 func (s *DomainScanner) detectCDN(cnames []string, ips []string) (bool, string) {
 	for _, cname := range cnames {
-		if r := cdnmatch.Classify(cname, nil); r.EdgeType != "" {
+		if r := cdnmatch.Classify(cname, nil); cdnmatch.BlocksScan(r) {
 			return true, r.EdgeName
 		}
 	}
-	if r := cdnmatch.Classify("", ips); r.EdgeType != "" {
+	if r := cdnmatch.Classify("", ips); cdnmatch.BlocksScan(r) {
 		return true, r.EdgeName
 	}
 	return false, ""
 }
 
-// checkCDNByIP checks if IP belongs to known CDN ranges.
+// checkCDNByIP checks if IP belongs to known CDN/WAF ranges（阻断口径，
+// 云段不算）。
 func checkCDNByIP(ip string) string {
-	if r := cdnmatch.Classify("", []string{ip}); r.EdgeType != "" {
+	if r := cdnmatch.Classify("", []string{ip}); cdnmatch.BlocksScan(r) {
 		return r.EdgeName
 	}
 	return ""

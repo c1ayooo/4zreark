@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -63,16 +64,20 @@ type ChatUpload struct {
 
 // SkillRecord 是技能库的一行。
 type SkillRecord struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Version     string    `json:"version"`
-	Desc        string    `json:"desc"`
-	Prompt      string    `json:"prompt"`
-	Checks      int       `json:"checks"`
-	VulnClasses []string  `json:"vuln_classes"`
-	Builtin     bool      `json:"builtin"`
-	Enabled     bool      `json:"enabled"`
-	Sort        int       `json:"sort"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Desc        string   `json:"desc"`
+	Prompt      string   `json:"prompt"`
+	Checks      int      `json:"checks"`
+	VulnClasses []string `json:"vuln_classes"`
+	Builtin     bool     `json:"builtin"`
+	Enabled     bool     `json:"enabled"`
+	Sort        int      `json:"sort"`
+	// Signals 是词信号（命中代码文本），PathSignals 是路径信号（命中变更文件路径）。
+	// 两列 NOT NULL，读出来永远是切片（库里的空数组不会变成 nil）；选择器据此决定是否注入技能。
+	Signals     []string  `json:"signals"`
+	PathSignals []string  `json:"path_signals"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -149,6 +154,9 @@ type ChatRepo interface {
 	UpsertSkill(ctx context.Context, s *SkillRecord) error
 	DeleteSkill(ctx context.Context, id string) error
 	SeedSkills(ctx context.Context, items []SkillRecord) (int, error)
+	// EnsureBuiltinSkillSignals 是 migration_sentinel_skill_signals.sql 回填段的运行期兜底
+	// （与迁移同一道账本闸，见方法注释）。
+	EnsureBuiltinSkillSignals(ctx context.Context, items []SkillRecord) (int, error)
 
 	CreateSkillUsage(ctx context.Context, u *SkillUsageRecord) error
 	FinishSkillUsage(ctx context.Context, u *SkillUsageRecord) error
@@ -194,6 +202,10 @@ func (r *chatRepo) EnsureChatSchema(ctx context.Context) error {
 		)`,
 		`create index if not exists chat_upload_user_idx on chat_upload (user_id, created_at desc)`,
 
+		// 信号两列与 docs/sql/migration_sentinel_skill_signals.sql 双通道同笔
+		// （老库没跑 apply_all 也由这里的 ALTER 兜底），改一边要同步改另一边。
+		// 两列 NOT NULL：nil 切片会被 pgx 编码成 NULL 而撞约束，读写两侧都经 nonNilStrings
+		// （enterprise_repo.go）换成空切片，对外序列化也保证是 [] 而不是 null。
 		`create table if not exists sentinel_skill (
 			id           text primary key,
 			name         text not null default '',
@@ -205,9 +217,13 @@ func (r *chatRepo) EnsureChatSchema(ctx context.Context) error {
 			builtin      boolean not null default false,
 			enabled      boolean not null default true,
 			sort         integer not null default 0,
+			signals      text[] not null default '{}',
+			path_signals text[] not null default '{}',
 			created_at   timestamptz not null default now(),
 			updated_at   timestamptz not null default now()
 		)`,
+		`alter table sentinel_skill add column if not exists signals text[] not null default '{}'`,
+		`alter table sentinel_skill add column if not exists path_signals text[] not null default '{}'`,
 
 		`create table if not exists skill_usage (
 			id              char(24) primary key,
@@ -227,6 +243,12 @@ func (r *chatRepo) EnsureChatSchema(ctx context.Context) error {
 		)`,
 		`create index if not exists skill_usage_created_idx on skill_usage (created_at desc)`,
 		`create index if not exists skill_usage_skill_idx on skill_usage (skill_id, created_at desc)`,
+
+		// 判定记录的技能快照列，与 docs/sql/migration_sentinel_judgment_skills_used.sql 双通道同笔：
+		// 判定的写入与读取都带这一列，只换二进制、没跑 apply_all 的部署若缺了它，整条判定链路会断，
+		// 所以启动时兜底补列。judgment 表本身由 schema_sentinel.sql 建（启动自检要求它在），
+		// 这里只做增量；放在最后，对话域与技能库的对象先补齐。
+		`alter table judgment add column if not exists skills_used jsonb not null default '[]'::jsonb`,
 	}
 	for _, s := range stmts {
 		if _, err := r.r.pool.Exec(ctx, s); err != nil {
@@ -442,7 +464,8 @@ select id, user_id, name, size, kind, summary, files, created_at
 
 func (r *chatRepo) ListSkills(ctx context.Context) ([]SkillRecord, error) {
 	rows, err := r.r.pool.Query(ctx, `
-select id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort, created_at, updated_at
+select id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort,
+       coalesce(signals, '{}'), coalesce(path_signals, '{}'), created_at, updated_at
   from sentinel_skill
  order by sort asc, created_at asc`)
 	if err != nil {
@@ -455,10 +478,12 @@ select id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled,
 		var s SkillRecord
 		var classes []byte
 		if err := rows.Scan(&s.ID, &s.Name, &s.Version, &s.Desc, &s.Prompt, &s.Checks,
-			&classes, &s.Builtin, &s.Enabled, &s.Sort, &s.CreatedAt, &s.UpdatedAt); err != nil {
+			&classes, &s.Builtin, &s.Enabled, &s.Sort, &s.Signals, &s.PathSignals,
+			&s.CreatedAt, &s.UpdatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(classes, &s.VulnClasses)
+		s.Signals, s.PathSignals = nonNilStrings(s.Signals), nonNilStrings(s.PathSignals)
 		out = append(out, s)
 	}
 	return out, rows.Err()
@@ -468,10 +493,12 @@ func (r *chatRepo) GetSkill(ctx context.Context, id string) (*SkillRecord, error
 	var s SkillRecord
 	var classes []byte
 	err := r.r.pool.QueryRow(ctx, `
-select id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort, created_at, updated_at
+select id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort,
+       coalesce(signals, '{}'), coalesce(path_signals, '{}'), created_at, updated_at
   from sentinel_skill where id=$1`, id,
 	).Scan(&s.ID, &s.Name, &s.Version, &s.Desc, &s.Prompt, &s.Checks,
-		&classes, &s.Builtin, &s.Enabled, &s.Sort, &s.CreatedAt, &s.UpdatedAt)
+		&classes, &s.Builtin, &s.Enabled, &s.Sort, &s.Signals, &s.PathSignals,
+		&s.CreatedAt, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -479,6 +506,7 @@ select id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled,
 		return nil, err
 	}
 	_ = json.Unmarshal(classes, &s.VulnClasses)
+	s.Signals, s.PathSignals = nonNilStrings(s.Signals), nonNilStrings(s.PathSignals)
 	return &s, nil
 }
 
@@ -492,8 +520,9 @@ func (r *chatRepo) UpsertSkill(ctx context.Context, s *SkillRecord) error {
 		return err
 	}
 	_, err = r.r.pool.Exec(ctx, `
-insert into sentinel_skill (id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort, created_at, updated_at)
-values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10, now(), now())
+insert into sentinel_skill (id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort,
+                            signals, path_signals, created_at, updated_at)
+values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12, now(), now())
 on conflict (id) do update set
   name = excluded.name,
   version = excluded.version,
@@ -503,8 +532,11 @@ on conflict (id) do update set
   vuln_classes = excluded.vuln_classes,
   enabled = excluded.enabled,
   sort = excluded.sort,
+  signals = excluded.signals,
+  path_signals = excluded.path_signals,
   updated_at = now()`,
-		s.ID, s.Name, s.Version, s.Desc, s.Prompt, s.Checks, string(raw), s.Builtin, s.Enabled, s.Sort)
+		s.ID, s.Name, s.Version, s.Desc, s.Prompt, s.Checks, string(raw), s.Builtin, s.Enabled, s.Sort,
+		nonNilStrings(s.Signals), nonNilStrings(s.PathSignals))
 	return err
 }
 
@@ -519,7 +551,8 @@ func (r *chatRepo) DeleteSkill(ctx context.Context, id string) error {
 	return nil
 }
 
-// SeedSkills 只在库里没有该 id 时插入，不覆盖用户改过的内容。
+// SeedSkills 只在库里没有该 id 时插入，不覆盖用户改过的内容（含用户清空的信号：
+// 清空内置技能的信号是「只手动指定」的表达方式，启动 seed 不得把它填回去）。
 func (r *chatRepo) SeedSkills(ctx context.Context, items []SkillRecord) (int, error) {
 	n := 0
 	for _, s := range items {
@@ -532,14 +565,72 @@ func (r *chatRepo) SeedSkills(ctx context.Context, items []SkillRecord) (int, er
 			return n, err
 		}
 		ct, err := r.r.pool.Exec(ctx, `
-insert into sentinel_skill (id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort)
-values ($1,$2,$3,$4,$5,$6,$7::jsonb,true,true,$8)
+insert into sentinel_skill (id, name, version, descr, prompt, checks, vuln_classes, builtin, enabled, sort,
+                            signals, path_signals)
+values ($1,$2,$3,$4,$5,$6,$7::jsonb,true,true,$8,$9,$10)
 on conflict (id) do nothing`,
-			s.ID, s.Name, s.Version, s.Desc, s.Prompt, s.Checks, string(raw), s.Sort)
+			s.ID, s.Name, s.Version, s.Desc, s.Prompt, s.Checks, string(raw), s.Sort,
+			nonNilStrings(s.Signals), nonNilStrings(s.PathSignals))
 		if err != nil {
 			return n, err
 		}
 		n += int(ct.RowsAffected())
+	}
+	return n, nil
+}
+
+// BuiltinSkillSignalsMigration 与 docs/sql/migration_sentinel_skill_signals.sql 登记的迁移名一致
+// （TestBuiltinSkillSignalsMatchMigration 核对）：两处共用同一道账本闸。
+const BuiltinSkillSignalsMigration = "migration_sentinel_skill_signals"
+
+// EnsureBuiltinSkillSignals 是 migration_sentinel_skill_signals.sql 回填段的运行期兜底。
+//
+// 为什么需要：只换二进制、不跑 apply_all 的升级路径上，信号两列由 EnsureChatSchema 补成
+// 空数组，SeedSkills 对已有 id 不覆盖，内置技能的信号会一直为空——选择器按信号打分，
+// 自动路由就静默失效、技能只能显式指定。
+//
+// 与迁移同闸、同回填：以 schema_migrations 的首次写入为闸（INSERT … ON CONFLICT DO NOTHING
+// 真的插入了才继续，并替迁移记账），之后无论是重启还是补跑 apply_all 都不再碰信号，用户对
+// 信号的改动（包括清空成「只手动指定」）得以保留；回填同样只在对应列仍为空时写入，不动
+// updated_at。迁移里下线默认技能键的那条 DELETE 不在闸内、也没有功能影响，留给 apply_all。
+//
+// 在 SeedSentinelSkills 之后调用（全新库先由 seed 带入信号，这里通常是零行）。
+// 返回实际回填的技能数；items 为空或闸已落下时返回 0。
+func (r *chatRepo) EnsureBuiltinSkillSignals(ctx context.Context, items []SkillRecord) (int, error) {
+	if len(items) == 0 {
+		return 0, nil
+	}
+	tx, err := r.r.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("开启内置技能信号回填事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ct, err := tx.Exec(ctx,
+		`insert into schema_migrations (name) values ($1) on conflict (name) do nothing`,
+		BuiltinSkillSignalsMigration)
+	if err != nil {
+		return 0, fmt.Errorf("登记内置技能信号迁移失败: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return 0, nil // 闸已落下：已经回填过（或 apply_all 跑过迁移），保留用户之后对信号的改动
+	}
+	n := 0
+	for _, s := range items {
+		ct, err := tx.Exec(ctx, `
+update sentinel_skill set
+    signals      = case when cardinality(signals) = 0 then $2::text[] else signals end,
+    path_signals = case when cardinality(path_signals) = 0 then $3::text[] else path_signals end
+ where id = $1 and builtin
+   and (cardinality(signals) = 0 or cardinality(path_signals) = 0)`,
+			s.ID, nonNilStrings(s.Signals), nonNilStrings(s.PathSignals))
+		if err != nil {
+			return 0, fmt.Errorf("回填内置技能 %s 的信号失败: %w", s.ID, err)
+		}
+		n += int(ct.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("提交内置技能信号回填失败: %w", err)
 	}
 	return n, nil
 }

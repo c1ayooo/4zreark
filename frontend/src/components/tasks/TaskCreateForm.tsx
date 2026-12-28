@@ -9,6 +9,7 @@ import { nodeApi } from '@/api/nodes'
 import { useToast } from '@/components/ui/use-toast'
 import { Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { splitScanTypes, STANDALONE_LABELS } from '@/lib/scanTypes'
 
 // 扫描类型全集（含独立任务类型：服务识别 / 暴露面探测 / 存量线索）
 const scanTypes = [
@@ -201,8 +202,8 @@ export default function TaskCreateForm({
     }
     if (!projectId) {
       toast({
-        title: '请选择归属项目',
-        description: '扫描结果会并入该项目的资产',
+        title: '请选择归属资产组',
+        description: '扫描结果会并入该资产组的资产',
         variant: 'destructive',
       })
       return
@@ -239,11 +240,8 @@ export default function TaskCreateForm({
 
     // 独立执行器类型（服务识别/暴露面探测/存量线索）与流水线阶段不同执行器，
     // 勾选组合时自动拆成多个任务一次提交：流水线阶段合一个 custom 任务，
-    // 每个独立类型单独一个任务——不再限制「只能勾一项」。
-    const selected = formData.config.scanTypes || []
-    const STANDALONE = ['service_detect', 'exposure_scan', 'clue_hunt']
-    const standaloneTypes = selected.filter((t) => STANDALONE.includes(t))
-    const pipelineTypes = selected.filter((t) => !STANDALONE.includes(t))
+    // 每个独立类型单独一个任务——不再限制「只能勾一项」。拆分规则见 lib/scanTypes.ts。
+    const { pipelineTypes, standaloneTypes } = splitScanTypes(formData.config.scanTypes || [])
 
     const jobs: Array<{ label: string; type: string; config: TaskConfig }> = []
     if (isCollection) {
@@ -261,14 +259,9 @@ export default function TaskCreateForm({
         config: { ...formData.config, scanTypes: pipelineTypes },
       })
     }
-    const standaloneLabels: Record<string, string> = {
-      service_detect: '服务识别',
-      exposure_scan: '暴露面探测',
-      clue_hunt: '存量线索',
-    }
     for (const t of standaloneTypes) {
       jobs.push({
-        label: ` · ${standaloneLabels[t]}`,
+        label: ` · ${STANDALONE_LABELS[t]}`,
         type: t,
         config: { ...formData.config, scanTypes: [t] },
       })
@@ -341,10 +334,10 @@ export default function TaskCreateForm({
 
   return (
     <div className="space-y-4">
-      {/* 模板：一键套用模块组合与节奏 */}
+      {/* 策略：一键套用模块组合与节奏（UI-DESIGN §8 术语：任务模板改称策略） */}
       <div className="flex items-end gap-2">
         <div className="flex-1 space-y-1.5">
-          <label className="text-sm font-medium">从模板创建</label>
+          <label className="text-sm font-medium">从策略创建</label>
           <Select
             className="w-full"
             value={templateId || 'none'}
@@ -356,15 +349,15 @@ export default function TaskCreateForm({
               const t = templates.find((item) => item.id === v)
               if (t) applyTemplate(t)
             }}
-            placeholder="不使用模板"
+            placeholder="不使用策略"
             options={[
-              { value: 'none', label: '不使用模板' },
+              { value: 'none', label: '不使用策略' },
               ...templates.map((t) => ({ value: t.id, label: t.name })),
             ]}
           />
         </div>
         <Button size="small" className="h-9" onClick={() => setTemplatesOpen(true)}>
-          管理模板
+          管理策略
         </Button>
       </div>
 
@@ -393,17 +386,17 @@ export default function TaskCreateForm({
       {/* 归属项目：扫描结果自动并入该项目资产 */}
       <div className="space-y-1.5">
         <label className="text-sm font-medium">
-          归属项目 <span className="text-destructive">*</span>
+          归属资产组 <span className="text-destructive">*</span>
         </label>
         <Select
           className="w-full"
           value={projectId ? String(projectId) : undefined}
           onChange={(v) => setProjectId(Number(v))}
-          placeholder="选择项目"
+          placeholder="选择资产组"
           options={projects.map((p) => ({ value: String(p.id), label: `${p.name}（${p.code}）` }))}
         />
         <p className="text-xs text-muted-foreground">
-          扫描发现的子域、服务会自动归并到该项目的资产里
+          扫描发现的子域、服务会自动归并到该资产组的资产里
         </p>
       </div>
 
@@ -497,7 +490,7 @@ export default function TaskCreateForm({
             <div
               key={type.id}
               className={cn(
-                'cursor-pointer rounded border px-2.5 py-1.5 text-center text-xs transition-all',
+                'cursor-pointer rounded border px-2.5 py-1.5 text-center text-xs transition-colors',
                 formData.config.scanTypes?.includes(type.id)
                   ? 'border-primary bg-primary/10 font-medium text-primary'
                   : 'hover:bg-muted',
@@ -801,8 +794,13 @@ export default function TaskCreateForm({
         </div>
       )}
 
-      {/* 底部操作：取消 + 创建（取消行为由外壳决定） */}
-      <div className="flex justify-end gap-2 border-t pt-4">
+      {/* 底部操作：取消 + 创建（取消行为由外壳决定）。对话框里弹窗主体内部滚动，操作区吸底 */}
+      <div
+        className={cn(
+          'flex justify-end gap-2 border-t pt-4',
+          variant === 'dialog' && 'sticky bottom-0 bg-s1 pb-1',
+        )}
+      >
         {onCancel && (
           <Button onClick={onCancel}>取消</Button>
         )}

@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/c1ayooo/4zreark/internal/recon/wih"
 	"github.com/c1ayooo/4zreark/internal/useragent"
 	"github.com/c1ayooo/4zreark/scanner/scope"
-	"github.com/c1ayooo/4zreark/scanner/vulnscan"
 )
 
 // 单个 JS 产物的体积上限。前端 bundle 常见 1-5MB，再大的基本是打包进
@@ -31,23 +31,17 @@ const (
 	jsAuditMaxFileBytes = 5 << 20
 	jsAuditMaxFiles     = 300
 	jsAuditFetchTimeout = 20 * time.Second
-	jsAuditScanTimeout  = 8 * time.Minute
 )
 
-// JSAuditModule 把爬虫发现的 JS 产物落盘，再用 nuclei 的 file 模板
-// （keys 目录：AK/SK、token 泄露规则）做内容审计。
+// JSAuditModule 把爬虫发现的 JS 产物落盘，再用进程内规则检测器
+// （githubleak 检测器，见 js_secret_scan.go）做密钥审计。
 // 这一层补的是纯 URL 扫描的盲区：密钥写在 JS 里，不需要发请求就能看。
-//
-// 注意：进程内 neutron 引擎（pocengine）不支持 file 协议模板，任务执行器已
-// 停止装配本模块（streaming_pipeline 只在注入 keys 目录时创建它，而 keys
-// 目录不再注入）。模块本体保留，等引擎具备 file 能力后恢复接线。
 type JSAuditModule struct {
 	BaseModule
-	scanner      *vulnscan.NucleiCLIScanner
-	templatesDir string
-	concurrency  int
-	client       *http.Client
-	scope        *scope.Scope
+	analyzer    *jsSecretAnalyzer
+	concurrency int
+	client      *http.Client
+	scope       *scope.Scope
 
 	mu       sync.Mutex
 	files    map[string]string // 本地文件名 -> 源 URL（还原源文件带 [source: 路径] 后缀）
@@ -55,14 +49,17 @@ type JSAuditModule struct {
 	// restoredTotal 全局还原源文件计数（跨任务内所有 map），配合
 	// sourcemapMaxRestoredTotal 防大站把磁盘与审计时间拖爆。
 	restoredTotal int
+	// emitEndpoints 下游接了 WIH 时为真：JS 正文词法提取的接口候选以
+	// JSEndpoints 事件发给 WIH 探测，WIH 关掉自己的瀑布展开，避免同一批
+	// JS 抓两遍。由流水线装配时设置。
+	emitEndpoints bool
 }
 
 // NewJSAuditModule 创建 JS 产物审计模块。
-func NewJSAuditModule(ctx context.Context, nextModule ModuleRunner, concurrency int, templatesDir string) *JSAuditModule {
+func NewJSAuditModule(ctx context.Context, nextModule ModuleRunner, concurrency int) *JSAuditModule {
 	if concurrency <= 0 {
 		concurrency = 4
 	}
-	scanner := vulnscan.NewNucleiCLIScanner(templatesDir)
 	return &JSAuditModule{
 		BaseModule: BaseModule{
 			name:       "JSAudit",
@@ -70,9 +67,8 @@ func NewJSAuditModule(ctx context.Context, nextModule ModuleRunner, concurrency 
 			nextModule: nextModule,
 			dupChecker: NewDuplicateChecker(),
 		},
-		scanner:      scanner,
-		templatesDir: templatesDir,
-		concurrency:  concurrency,
+		analyzer:    newJSSecretAnalyzer(),
+		concurrency: concurrency,
 		// 审计 M3：抓取扫描目标的 JS，连接级校验（scan 档）
 		client: &http.Client{
 			Timeout: jsAuditFetchTimeout,
@@ -90,17 +86,19 @@ func NewJSAuditModule(ctx context.Context, nextModule ModuleRunner, concurrency 
 // SetScope 设置任务授权边界；越界 URL 一律不下载。
 func (m *JSAuditModule) SetScope(s *scope.Scope) { m.scope = s }
 
-// SetTemplatesDir 覆盖模板目录（默认由流水线在装配时注入）。
-func (m *JSAuditModule) SetTemplatesDir(dir string) { m.templatesDir = dir }
+// SetEmitEndpointCandidates 开关接口候选事件（下游有 WIH 时打开）。
+func (m *JSAuditModule) SetEmitEndpointCandidates(v bool) { m.emitEndpoints = v }
 
 func (m *JSAuditModule) allowsURL(raw string) bool {
 	return m.scope == nil || m.scope.AllowsURL(raw)
 }
 
-// ModuleRun 消费上游 URL，下载 JS 产物，收完后一次性交给 nuclei -file。
+// ModuleRun 消费上游 URL，下载 JS 产物落盘，收完后做进程内密钥检测。
 func (m *JSAuditModule) ModuleRun() error {
-	if m.scanner == nil || m.templatesDir == "" {
-		log.Printf("[%s] 未配置 nuclei 或模板目录，透传", m.name)
+	if m.analyzer == nil || m.analyzer.detector == nil {
+		// 指纹密钥派生自 JWT 签名密钥；密钥缺失时没有可用检测器。
+		// 降级透传而不是报错失败——JS 审计是加分项，不该拖垮采集任务。
+		log.Printf("[%s] 密钥检测器不可用（签名密钥未配置），透传", m.name)
 		return m.RunPassThrough()
 	}
 
@@ -178,7 +176,7 @@ func (m *JSAuditModule) ModuleRun() error {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				name, err := m.fetch(workDir, u)
+				name, body, err := m.fetch(workDir, u)
 				if err != nil {
 					m.mu.Lock()
 					m.failures++
@@ -194,73 +192,92 @@ func (m *JSAuditModule) ModuleRun() error {
 				if restored > 0 {
 					m.Logf("info", "%s source map 还原 %d 个源文件进审计", u, restored)
 				}
+				// 接口候选随事件发给下游 WIH（只发提取结果，不转发 JS 本体，
+				// 与密钥检测共用这一次下载）。
+				if m.emitEndpoints {
+					m.emitEndpointCandidates(u, body)
+				}
 			}(rawURL)
 		}
 	}
 }
 
-// runScan 对已落盘的 JS 产物跑一次 file 模板扫描，并把命中转成 VulnResult。
+// runScan 对已落盘的 JS 产物逐个做进程内密钥检测，命中转 VulnResult。
+// 检测是 CPU 密集的正则扫描，无外部请求；仍挂在 m.ctx 上随任务取消。
 func (m *JSAuditModule) runScan(workDir string) {
 	m.mu.Lock()
-	count := len(m.files)
+	files := make(map[string]string, len(m.files))
+	for name, src := range m.files {
+		files[name] = src
+	}
 	failures := m.failures
 	m.mu.Unlock()
 
-	if count == 0 {
+	if len(files) == 0 {
 		log.Printf("[%s] 无 JS 产物可审计（下载失败 %d 个）", m.name, failures)
 		return
 	}
 
-	log.Printf("[%s] 开始审计 %d 个 JS 产物（下载失败 %d 个）", m.name, count, failures)
-	results, err := m.scanner.Scan(m.ctx, []string{workDir}, &vulnscan.NucleiScanConfig{
-		Templates: []string{m.templatesDir},
-		Timeout:   jsAuditScanTimeout,
-	})
-	if err != nil {
-		log.Printf("[%s] nuclei 审计失败: %v", m.name, err)
-		return
-	}
-
-	for _, r := range results {
-		vr := m.toVulnResult(r)
-		if vr == nil {
+	log.Printf("[%s] 开始审计 %d 个 JS 产物（下载失败 %d 个）", m.name, len(files), failures)
+	started := time.Now()
+	hits := 0
+	for name, src := range files {
+		data, err := os.ReadFile(filepath.Join(workDir, name))
+		if err != nil || len(data) == 0 {
 			continue
 		}
-		m.forward(*vr)
+		for _, h := range m.analyzer.Analyze(src, data) {
+			vr := m.toVulnResult(h, src)
+			if vr == nil {
+				continue
+			}
+			m.forward(*vr)
+			hits++
+		}
 	}
-	log.Printf("[%s] 审计完成，命中 %d 条", m.name, len(results))
+	log.Printf("[%s] 审计完成，命中 %d 条，耗时 %s", m.name, hits, time.Since(started).Round(time.Second))
 }
 
-// toVulnResult 把 nuclei 命中的本地路径换成源 URL。
-// matched-at 指向临时文件，直接入库会丢失「这个密钥来自哪个站点」的线索。
-func (m *JSAuditModule) toVulnResult(r *vulnscan.NucleiResult) *VulnResult {
-	if r == nil {
-		return nil
+// toVulnResult 把脱敏命中转成 VulnResult。证据只含类型 / 变量名 / 行号 /
+// 指纹前缀，不含明文——漏洞表会被前端逐字展示，明文入库即凭据回显
+// （AGENTS 硬规则 6；旧 nuclei 路径的 ExtractedResults 正是踩了这条）。
+func (m *JSAuditModule) toVulnResult(h jsSecretHit, srcURL string) *VulnResult {
+	fingerprint := h.Fingerprint
+	if len(fingerprint) > 16 {
+		fingerprint = fingerprint[:16]
 	}
-	srcURL := ""
-	if r.URL != "" {
-		base := filepath.Base(r.URL)
-		m.mu.Lock()
-		srcURL = m.files[base]
-		m.mu.Unlock()
+	evidence := "type=" + h.Kind
+	if h.Key != "" {
+		evidence += " key=" + h.Key
 	}
-
-	evidence := r.Matched
-	if len(r.ExtractedResults) > 0 {
-		evidence = strings.Join(r.ExtractedResults, ",")
+	if h.Line > 0 {
+		evidence += fmt.Sprintf(" line=%d", h.Line)
 	}
+	evidence += fmt.Sprintf(" fingerprint=%s confidence=%s", fingerprint, h.Confidence)
 
 	return &VulnResult{
-		Target:      srcURL,
-		VulnID:      r.TemplateID,
-		Name:        r.TemplateName,
-		Severity:    r.Severity,
-		Type:        "js_secret",
-		Description: r.Description,
-		Evidence:    evidence,
-		MatchedAt:   srcURL,
-		Source:      "nuclei-js",
-		Timestamp:   time.Now(),
+		Target:   srcURL,
+		VulnID:   "jssecret/" + h.Kind,
+		Name:     h.Kind,
+		Severity: jsSecretSeverity(h.Severity),
+		Type:     "js_secret",
+		Description: fmt.Sprintf(
+			"在 JS 产物中检测到疑似泄露的密钥（%s，置信度 %s）。已按凭据纪律脱敏：证据只保留类型、变量名与指纹，不回显明文；可在源文件中定位复核。",
+			h.Kind, h.Confidence),
+		Evidence:  evidence,
+		MatchedAt: srcURL,
+		Source:    "js-audit",
+		Timestamp: time.Now(),
+	}
+}
+
+// jsSecretSeverity 映射检测器等级到漏洞等级；未知值归中危。
+func jsSecretSeverity(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "critical", "high", "medium", "low":
+		return strings.ToLower(s)
+	default:
+		return "medium"
 	}
 }
 
@@ -272,6 +289,24 @@ func (m *JSAuditModule) forward(v interface{}) {
 	case <-m.ctx.Done():
 	case m.nextModule.GetInput() <- v:
 	}
+}
+
+// emitEndpointCandidates 把 JS 正文里词法提取的接口候选发给下游（WIH）。
+// 候选已按 JS 来源归一化为同源绝对路径；WIH 收到后只做受控探测，
+// 不再重新抓取这批 JS（此前瀑布展开与 JS 审计各抓一遍同一文件）。
+func (m *JSAuditModule) emitEndpointCandidates(jsURL string, body []byte) {
+	if len(body) == 0 {
+		return
+	}
+	cands := wih.ExtractEndpoints(jsURL, string(body))
+	if len(cands) == 0 {
+		return
+	}
+	paths := make([]string, 0, len(cands))
+	for _, c := range cands {
+		paths = append(paths, c.Path)
+	}
+	m.forward(JSEndpoints{Target: jsURL, Endpoints: paths})
 }
 
 // sourcemap 还原的限额：单个 map 的还原源文件数、全局还原文件总数。
@@ -428,42 +463,43 @@ func (m *JSAuditModule) fetchBytes(rawURL string) []byte {
 	return data
 }
 
-// fetch 下载单个 JS 产物并落盘，返回本地文件名。
-func (m *JSAuditModule) fetch(workDir, rawURL string) (string, error) {
+// fetch 下载单个 JS 产物并落盘，返回本地文件名与正文（正文供接口候选
+// 提取复用，避免读盘）。
+func (m *JSAuditModule) fetch(workDir, rawURL string) (string, []byte, error) {
 	req, err := http.NewRequestWithContext(m.ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	useragent.Apply(req)
 	req.Header.Set("Accept", "*/*")
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return "", nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, jsAuditMaxFileBytes+1))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(data) > jsAuditMaxFileBytes {
-		return "", fmt.Errorf("超过 %d 字节上限", jsAuditMaxFileBytes)
+		return "", nil, fmt.Errorf("超过 %d 字节上限", jsAuditMaxFileBytes)
 	}
 	if len(data) == 0 || looksLikeHTML(data) {
-		return "", fmt.Errorf("内容为空或实为 HTML")
+		return "", nil, fmt.Errorf("内容为空或实为 HTML")
 	}
 
 	h := sha1.Sum([]byte(rawURL))
 	name := hex.EncodeToString(h[:8]) + ".js"
 	if err := os.WriteFile(filepath.Join(workDir, name), data, 0o600); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return name, nil
+	return name, data, nil
 }
 
 // extractJSURL 从上游数据里取出 URL 与 ContentType。

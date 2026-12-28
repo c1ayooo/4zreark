@@ -275,13 +275,13 @@ function FindingArtifacts({ finding }: { finding: SentinelFinding }) {
         title: `已发布到 PoC 库（模板 #${res.template_id}）`,
         description: (
           <span>
-            模板已入 POC/模板库：
+            模板已入 POC 与模板：
             <button
               type="button"
               className="ml-1 font-medium text-primary underline"
               onClick={() => navigate('/pocs')}
             >
-              查看 POC/模板库
+              查看 POC 与模板
             </button>
           </span>
         ),

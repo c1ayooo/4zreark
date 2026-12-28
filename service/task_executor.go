@@ -195,10 +195,15 @@ type TaskExecutor struct {
 	// localFallback=true 时（role=all），没有远程节点就退回本地执行。
 	localFallback bool
 	remote        bool
-	// workers 是节点启动时的并发容量（River MaxWorkers），SetMaxTasks 不能超过它。
-	workers int
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	// workers 是当前并发容量上限（River scan 队列 MaxWorkers 的镜像）。启动时
+	// 固定；QueueCapacityManager 热调 scan 队列后同步抬高。跨 goroutine 访问
+	// （节点心跳 vs HTTP handler），走 atomic。
+	workers atomic.Int64
+	// capacityRaiser 由 QueueCapacityManager 注入：SetMaxTasks 收到超过当前容量
+	// 的值时经它热调 River scan 队列，返回 River 接受的容量（0=不可用，夹回旧值）。
+	capacityRaiser func(n int) int
+	stopCh         chan struct{}
+	wg             sync.WaitGroup
 	// nodeID/nodeName 标识扫描作业属于哪个节点，写入 tasks.node_id。
 	nodeID   string
 	nodeName string
@@ -227,11 +232,11 @@ func NewTaskExecutor(workers int) *TaskExecutor {
 		taskService:   NewTaskService(),
 		resultService: NewResultService(),
 		assets:        localAssetStore{},
-		workers:       workers,
 		stopCh:        make(chan struct{}),
 		runningTasks:  make(map[string]*runningTask),
 		processStart:  time.Now(),
 	}
+	e.workers.Store(int64(workers))
 	e.maxTasks.Store(int64(workers))
 	return e
 }
@@ -266,11 +271,11 @@ func NewRemoteTaskExecutor(workers int, remote *RemoteClient) *TaskExecutor {
 		resultService: newRemoteResultStore(remote),
 		assets:        remoteAssetStore{client: remote},
 		remote:        true,
-		workers:       workers,
 		stopCh:        make(chan struct{}),
 		runningTasks:  make(map[string]*runningTask),
 		processStart:  time.Now(),
 	}
+	e.workers.Store(int64(workers))
 	e.maxTasks.Store(int64(workers))
 	return e
 }
@@ -285,17 +290,59 @@ func (e *TaskExecutor) SetPaused(paused bool) {
 	e.paused.Store(paused)
 }
 
-// SetMaxTasks 在线调低并发上限；超过启动容量的值会被夹回 workers 并返回实际值。
-// 调低时正在执行的任务继续完成，新作业由 River Work 返回 snooze 让出。
+// SetMaxTasks 在线调整并发上限并返回实际接受的值。调低即时生效（正在执行的
+// 任务继续完成，新作业由 River Work 返回 snooze 让出）；调大时 River scan 队列
+// 的 MaxWorkers 是并发硬闸，须经 QueueCapacityManager 热调（有在跑作业时新容量
+// 在空窗/作业收尾后生效，这里返回的是已被 River 接受的目标值）。管理器不可用
+// （未装配 / worker 远程模式）时超过容量的值被夹回 workers——即旧行为
+// 「节点页调大被夹回」。
 func (e *TaskExecutor) SetMaxTasks(n int) int {
 	if n < 0 {
 		n = 0
 	}
-	if n > e.workers {
-		n = e.workers
+	if n > MaxNodeWorkers {
+		n = MaxNodeWorkers
+	}
+	if cur := int(e.workers.Load()); n > cur {
+		if raised := e.raiseCapacity(n); raised > cur {
+			e.workers.Store(int64(raised))
+		}
+		if n > int(e.workers.Load()) {
+			n = int(e.workers.Load())
+		}
 	}
 	e.maxTasks.Store(int64(n))
 	return n
+}
+
+// SetCapacityRaiser 注入 River scan 队列热调回调（main 装配管理器时调用）。
+func (e *TaskExecutor) SetCapacityRaiser(f func(n int) int) {
+	e.capacityRaiser = f
+}
+
+func (e *TaskExecutor) raiseCapacity(n int) int {
+	if e.capacityRaiser == nil {
+		return 0
+	}
+	return e.capacityRaiser(n)
+}
+
+// RaiseCapacityCeiling 抬高执行器容量上限（scan 队列热调生效后同步）。上限未被
+// 管理员手动调低（maxTasks==workers）时跟随抬高实际允许并发；被手动调低过的
+// 保持不动，节点页把 max_tasks 调大即可吃到新容量。
+func (e *TaskExecutor) RaiseCapacityCeiling(n int) {
+	for {
+		cur := e.workers.Load()
+		if int(cur) >= n {
+			return
+		}
+		if e.workers.CompareAndSwap(cur, int64(n)) {
+			if e.maxTasks.Load() == cur {
+				e.maxTasks.Store(int64(n))
+			}
+			return
+		}
+	}
 }
 
 // acquireSlot 占一个并发槽。CAS 保证多 worker 同时执行时不会超过上限。
@@ -333,7 +380,7 @@ func (e *TaskExecutor) Start() {
 	if e.remote {
 		e.wg.Add(1)
 		go e.taskStatusMonitor()
-		log.Printf("[TaskExecutor] 远程 worker 执行器已启动（max_tasks=%d）", e.workers)
+		log.Printf("[TaskExecutor] 远程 worker 执行器已启动（max_tasks=%d）", e.workers.Load())
 		return
 	}
 	if e.jobs == nil {
@@ -359,7 +406,7 @@ func (e *TaskExecutor) Start() {
 	e.wg.Add(1)
 	go e.watchdog()
 
-	log.Printf("[TaskExecutor] 维护循环已启动（node=%q, river max_workers=%d）", e.nodeName, e.workers)
+	log.Printf("[TaskExecutor] 维护循环已启动（node=%q, river max_workers=%d）", e.nodeName, e.workers.Load())
 }
 
 // Stop 停止执行器。
@@ -1051,6 +1098,16 @@ func (e *TaskExecutor) buildCustomConfig(task *models.Task) *pipeline.PipelineCo
 		config.ApiProbe = true
 	}
 
+	// 弱口令验证（硬规则 4：默认关，显式勾选才开）。吃端口扫描产出的
+	// SSH/MySQL/Redis 服务端口，需要端口扫描但不需要指纹。
+	if scanTypes["weak_pwd"] || scanTypes["bruteforce"] || scanTypes["weakpwd"] || scanTypes["weak_cred"] {
+		config.WeakCred = true
+		if !config.PortScan {
+			config.PortScan = true
+			config.PortScanMode = "quick"
+		}
+	}
+
 	// JS 审计依赖爬虫产出的 JS URL，单勾它没有输入
 	if scanTypes["js_audit"] || scanTypes["js_secret"] {
 		config.JsAudit = true
@@ -1095,10 +1152,6 @@ func buildCollectionConfig(task *models.Task, engineAPI bool, engineSources []st
 		config.DirScan, config.SensitiveScan, config.VulnScan, config.SubdomainAPISources)
 	return config
 }
-
-// resolveJSAuditTemplatesDir 已随 nuclei 运行时删除：JS 审计依赖的 file 协议
-// keys 模板在进程内 neutron 引擎中不受支持，模块停止装配（见 executeStreamingPipeline
-// 的 JsAudit 分支），引擎具备 file 能力后按 keys 目录恢复接线。
 
 // executeStreamingPipeline 使用 StreamingPipeline 执行任务
 // applyScanTypes 用任务配置里的模块列表覆盖流水线模块开关。
@@ -1178,14 +1231,6 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 		learningPaths: make(map[string]struct{}, 64),
 		resultBatch:   make([]*models.ScanResult, 0, 64),
 		prevStatus:    map[string]string{},
-	}
-
-	// JS 产物审计依赖 nuclei file 协议模板（keys 规则目录）；进程内 neutron
-	// 引擎不支持 file 协议，该模块整体停用，不再传递模板目录参数。
-	if config.JsAudit {
-		log.Printf("[TaskExecutor] JS 审计已停用：进程内引擎不支持其依赖的 file 协议模板")
-		e.logAction(task, "JSAudit", "warn", "JS 审计已停用：进程内引擎不支持其依赖的 file 协议模板")
-		config.JsAudit = false
 	}
 
 	progressCallback := func(report *pipeline.ProgressReport) {
@@ -1365,7 +1410,60 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 		e.failTask(task, jobID, "扫描结果上传失败: "+err.Error())
 		return
 	}
+	// 风险评分写时重算：任务见过的主机批量重算落库，sort=risk 与资产页
+	// 读存储列（repo/assets_risk.go）。异步执行不阻塞完成上报；失败只记
+	// 日志，下次任务或读时惰性补算再补。
+	if hosts := run.riskHosts(); len(hosts) > 0 {
+		GoSafe("risk-recompute", func() {
+			bctx, bcancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer bcancel()
+			n, err := repo.NewAssetRepo().RecomputeSiteRiskByHosts(bctx, hosts)
+			if err != nil {
+				log.Printf("[TaskExecutor] 风险重算失败（%d 主机）: %v", len(hosts), err)
+				return
+			}
+			log.Printf("[TaskExecutor] 风险重算完成：%d 站点 / %d 主机", n, len(hosts))
+		})
+	}
 	e.completeTask(task, jobID, run.resultCount)
+}
+
+// riskHosts 任务见过的主机集合（任务目标 + 爬虫 URL + 原始记录），
+// 供风险评分写时重算圈定范围。host 统一小写；URL 取 hostname；
+// 带端口的目标剥掉端口。解析不出主机形态的原始串原样小写保留
+// （查询按 lower(host) 匹配，未命中自然跳过，无害）。
+func (s *streamRun) riskHosts() []string {
+	set := make(map[string]struct{}, 64)
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		h := strings.ToLower(raw)
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			h = strings.ToLower(u.Hostname())
+		} else if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+			h = strings.ToLower(host)
+		}
+		if h == "" {
+			return
+		}
+		set[h] = struct{}{}
+	}
+	for _, t := range s.task.Targets {
+		add(t)
+	}
+	for _, r := range s.crawledRoutes {
+		add(r.URL)
+	}
+	for _, r := range s.assetRecords {
+		add(r.Host)
+	}
+	out := make([]string, 0, len(set))
+	for h := range set {
+		out = append(out, h)
+	}
+	return out
 }
 
 // prepareStreamConfig 归一化任务配置并构造执行 ctx（P1-1 拆分：原
@@ -1417,6 +1515,13 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 		config.PortRange = portRange
 	}
 
+	// 任务级「跳过 CDN」：放在 applyScanTypes 之后，让显式配置赢过模块装配
+	// 里「有端口扫描就默认跳过 CDN」的兜底（UI-DESIGN §6.6：策略页深度全量档
+	// 确认 CDN 放大后写 false）。nil = 未配置，保留调用方分支的预设值。
+	if task.Config.SkipCDN != nil {
+		config.SkipCDN = *task.Config.SkipCDN
+	}
+
 	// 爬虫深度/页数上限：此前从未从任务配置传进流水线，一直是摆设
 	//（站点巡检慢爬的 depth2/30页 口径也依赖这里生效）。
 	if config.WebCrawler {
@@ -1430,6 +1535,27 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 
 	// 任务级字典：master 派单前已把条目物化进 config；节点侧直接用，
 	// 只有 master 本地执行（没物化）时才回落到数据库读取。
+	// 凭据词表只在弱口令验证开启时消费（默认关，不读不载）。
+	if config.WeakCred {
+		if len(task.Config.UserWordlist) > 0 {
+			config.WeakUserDict = task.Config.UserWordlist
+		} else if strings.TrimSpace(task.Config.UserDict) != "" {
+			if values, derr := loadTaskDictionary(ctx, task.Config.UserDict, "username", 2000); derr == nil {
+				config.WeakUserDict = values
+			} else {
+				log.Printf("[TaskExecutor] 加载用户名字典失败（弱口令验证用默认词表）: %v", derr)
+			}
+		}
+		if len(task.Config.PassWordlist) > 0 {
+			config.WeakPassDict = task.Config.PassWordlist
+		} else if strings.TrimSpace(task.Config.PassDict) != "" {
+			if values, derr := loadTaskDictionary(ctx, task.Config.PassDict, "password", 2000); derr == nil {
+				config.WeakPassDict = values
+			} else {
+				log.Printf("[TaskExecutor] 加载口令字典失败（弱口令验证用默认词表）: %v", derr)
+			}
+		}
+	}
 	if config.SubdomainScan && len(config.SubdomainWordlist) == 0 {
 		if len(task.Config.SubdomainWordlist) > 0 {
 			config.SubdomainWordlist = task.Config.SubdomainWordlist
@@ -1473,6 +1599,25 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 	return ctx, cancel, cleanup, nil
 }
 
+// ingestAssetRecords 说明扫描执行器往资产域（assetRecords → assets.Ingest）里带什么、不带什么。
+//
+// 带的只有资产本身：子域（DNS 证据）、HTTP 站点（状态 / 标题 / 证书 / Cookie / 框架）。
+// 下面三类刻意不带，各自有专门的去处：
+//   - 开放端口与非 HTTP 服务：只落任务结果。资产域的入口来自 HTTP 资产与服务识别
+//     （UpsertEndpointService）；需要把历史端口的存量补进资产域走「结果回灌」
+//     （POST /api/governance/replay-results）。
+//   - 爬虫 / 目录扫描的 URL：进 site_routes（SaveRoutes），不逐条写 raw_records。
+//   - 指纹与图标：由探活复核（VerifyService.ApplyToSite / IconService.Save）写
+//     fingerprint_hits、sites.tech 与 asset_icons。
+//
+// 这里曾有四个从未赋值的布尔开关（ingestPorts / ingestURLs / ingestFingerprints / ingestIcons），
+// 读起来像可以打开，实际从基座起就是关的。不能直接打开：ImportRecords 按「站点记录」
+// 合并——非 HTTP 端口会先于 HTTP 资产建出协议为 tcp 的站点，之后 HTTP 资产到了也不改
+//（合并规则只在 https 时覆盖协议），HTTP 站点地址会停在 host:port；爬虫的每条 https
+// 深链接都会把站点地址与状态码覆盖成最后一条 URL 的值；tcp 站点还会进探活复核被标成失联。
+// 要让端口 / URL 实时进资产域，得先给这两类记录单独的入库路径。模型层的
+// TaskConfig.WantsPorts / WantsURLs / WantsFingerprints 因此只对结果回灌生效。
+
 // streamRun 是一次流式流水线执行的全部共享状态（P1-1 拆分）：原
 // executeStreamingPipeline 的 700+ 行里，这些变量被 5 个 flush 闭包、结果
 // switch 与两个 ticker 协程共同捕获，函数无法拆分。收拢后各阶段是普通方法。
@@ -1487,11 +1632,6 @@ type streamRun struct {
 
 	scanPipe  *pipeline.StreamingPipeline
 	taskScope *scope.Scope
-
-	ingestPorts        bool
-	ingestURLs         bool
-	ingestFingerprints bool
-	ingestIcons        bool
 
 	cdnInfo       map[string]string
 	crawledRoutes []CrawledEndpoint
@@ -1655,9 +1795,9 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				// 改了会让同一 URL 被多引擎发现时裂成多行证据。
 				rec.Evidence["discovered_by"] = r.Source
 			}
-			if !s.ingestFingerprints {
-				rec.Tech = nil
-			}
+			// 技术栈不从这条记录进资产域：规则命中由探活复核（VerifyService.ApplyToSite）
+			// 写 fingerprint_hits 与 sites.tech，这里再带一份就是重复写。见 ingestAssetRecords。
+			rec.Tech = nil
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		// 更新进度追踪器
@@ -1665,6 +1805,15 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			tracker.IncrementModuleOutput("SubdomainScan", 1)
 		}
 		scanResult = subdomainScanResult(s.task, r)
+		// 历史解析记录：随结果行上传（节点网关回放进 dns_history），有库的
+		// 角色（all-in-one）当场直写。带超时，库慢不拖流水线。
+		if recs := dnsHistoryInputsFromData(scanResult.Data); len(recs) > 0 {
+			ictx, icancel := context.WithTimeout(s.ctx, 15*time.Second)
+			if _, err := IngestDNSHistory(ictx, s.task.ProjectID, recs); err != nil {
+				log.Printf("[TaskExecutor] 历史解析入库失败（留给网关回放）: %v", err)
+			}
+			icancel()
+		}
 
 	case pipeline.DomainSkip:
 		// 记录 CDN 信息，稍后更新子域名结果
@@ -1692,14 +1841,7 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				},
 				CreatedAt: time.Now(),
 			}
-			// 端口结果同时并入资产域：站点仍是 host 粒度，端口写 site_endpoints。
-			if s.ingestPorts {
-				if port, perr := strconv.Atoi(strings.TrimSpace(r.Port)); perr == nil {
-					if rec, ok := rawRecordFromPort(r.Host, port, r.Service, r.IP); ok && s.taskScope.AllowsHost(rec.Host) {
-						s.assetRecords = append(s.assetRecords, rec)
-					}
-				}
-			}
+			// 开放端口只落任务结果，不进资产域（见 ingestAssetRecords）。
 		}
 
 	case pipeline.AssetHttp:
@@ -1711,18 +1853,10 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			rec.CookieNames = r.CookieNames
 			rec.JSFrameworks = r.JSFrameworks
 			rec.APIHosts = r.APIHosts
-			if s.ingestFingerprints {
-				rec.Tech = r.Technologies
-				rec.Fingerprints = r.Fingerprints
-			} else {
-				rec.Tech = nil
-			}
-			if s.ingestIcons {
-				rec.IconSHA256 = r.IconSHA256
-				rec.IconMMH3 = r.IconMMH3
-				rec.IconContentType = r.IconContentType
-				rec.IconData = r.IconData
-			}
+			// 指纹与图标不随 HTTP 资产进资产域：探活复核（VerifyService）按规则命中写
+			// fingerprint_hits / sites.tech，按图标哈希写 asset_icons，这里再带一份就是重复写。
+			// 见 ingestAssetRecords。
+			rec.Tech = nil
 			s.assetRecords = append(s.assetRecords, rec)
 		}
 		scanResult = &models.ScanResult{
@@ -1813,12 +1947,8 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 		s.crawledRoutes = append(s.crawledRoutes, CrawledEndpoint{
 			URL: r.Output, Method: r.Method, StatusCode: r.StatusCode,
 		})
-		// 爬虫/目录扫描发现的 URL 也进资产：站点仍按 host 归并，路径作为原始记录。
-		if s.ingestURLs {
-			if rec, ok := rawRecordFromCrawl(r); ok && s.taskScope.AllowsHost(rec.Host) {
-				s.assetRecords = append(s.assetRecords, rec)
-			}
-		}
+		// 爬虫 / 目录扫描发现的 URL 只进 site_routes（上方 crawledRoutes → SaveRoutes），
+		// 不逐条写 raw_records（见 ingestAssetRecords）。
 		// 根据 Source 区分结果类型
 		var resultType models.ResultType
 		switch r.Source {
@@ -2233,27 +2363,33 @@ func normalizeURL(rawURL string) string {
 // subdomainScanResult 把流水线子域结果映射成结果行。
 // 原始发现和 HTTP 探测后的增强回写共用同一份结构，去重键都是 subdomain。
 func subdomainScanResult(task *models.Task, r pipeline.SubdomainResult) *models.ScanResult {
+	data := map[string]interface{}{
+		"subdomain":    r.Host,
+		"domain":       r.Domain,
+		"root_domain":  r.RootDomain,
+		"ips":          r.IPs,
+		"cnames":       r.CNAMEs,
+		"title":        r.Title,
+		"status_code":  r.StatusCode,
+		"web_server":   r.WebServer,
+		"technologies": r.Technologies,
+		"cdn":          r.CDN,
+		"cdn_name":     r.CDNName,
+		"url":          r.URL,
+		"alive":        r.StatusCode > 0,
+	}
+	// 被动源附带的历史解析：worker 不连库，记录只能搭结果上传这条路
+	// 到 master，由节点网关回放进 dns_history（service/dns_history_ingest.go）。
+	if h := dnsHistoryData(r.History); len(h) > 0 {
+		data[dnsHistoryKey] = h
+	}
 	return &models.ScanResult{
 		TaskID:      task.ID,
 		WorkspaceID: task.WorkspaceID,
 		Type:        models.ResultTypeSubdomain,
 		Source:      r.Source,
-		Data: map[string]interface{}{
-			"subdomain":    r.Host,
-			"domain":       r.Domain,
-			"root_domain":  r.RootDomain,
-			"ips":          r.IPs,
-			"cnames":       r.CNAMEs,
-			"title":        r.Title,
-			"status_code":  r.StatusCode,
-			"web_server":   r.WebServer,
-			"technologies": r.Technologies,
-			"cdn":          r.CDN,
-			"cdn_name":     r.CDNName,
-			"url":          r.URL,
-			"alive":        r.StatusCode > 0,
-		},
-		CreatedAt: time.Now(),
+		Data:        data,
+		CreatedAt:   time.Now(),
 	}
 }
 
@@ -2313,43 +2449,6 @@ func rawRecordFromScan(rawURL, host, defaultProto string, status int, title, ip 
 		Tech:       tech,
 		Evidence:   evidence,
 	}, true
-}
-
-// rawRecordFromCrawl 在原始 URL 记录上补采集来源（方法/标签/内容类型/上级页面），
-// 并给出接口候选标记。接口判定不要求 /api 前缀，历史记录也能靠查询串/路径段命中。
-func rawRecordFromCrawl(r pipeline.UrlResult) (repo.RawRecord, bool) {
-	rec, ok := rawRecordFromScan(r.Output, "", "https", r.StatusCode, "", "", nil)
-	if !ok {
-		return repo.RawRecord{}, false
-	}
-	if rec.Evidence == nil {
-		rec.Evidence = map[string]any{}
-	}
-	// collector 记录发现这条 URL 的采集器（katana/dirscan/wih/...）：
-	// 资产探索的爬虫视图与 source= DSL 条件都靠它区分，采集侧不写就只能去任务结果里翻。
-	if src := strings.ToLower(strings.TrimSpace(r.Source)); src != "" {
-		rec.Evidence["collector"] = src
-	}
-	if method := strings.ToUpper(strings.TrimSpace(r.Method)); method != "" {
-		rec.Evidence["method"] = method
-	}
-	if r.ContentType != "" {
-		rec.Evidence["content_type"] = r.ContentType
-	}
-	if r.Tag != "" {
-		rec.Evidence["tag"] = r.Tag
-	}
-	if r.Attribute != "" {
-		rec.Evidence["attribute"] = r.Attribute
-	}
-	if r.Referrer != "" {
-		rec.Evidence["referrer"] = r.Referrer
-	}
-	if reason := scope.InterfaceReason(r.Output, r.Method, r.ContentType, r.Attribute); reason != "" {
-		rec.Evidence["is_interface"] = true
-		rec.Evidence["interface_reason"] = reason
-	}
-	return rec, true
 }
 
 // rawRecordFromPort 把开放端口转成资产原始记录。

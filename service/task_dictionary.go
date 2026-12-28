@@ -11,6 +11,7 @@ import (
 
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
+	"github.com/c1ayooo/4zreark/service/pipeline"
 )
 
 // materializeTaskConfigDictionaries 把任务引用的字典展开成词表写回 config。
@@ -35,6 +36,35 @@ func materializeTaskConfigDictionaries(ctx context.Context, task *models.Task) (
 		if len(values) > 0 {
 			task.Config.SubdomainWordlist = values
 			changed = true
+		}
+	}
+	// 凭据字典（弱口令验证用）：user_dict/pass_dict 指向字典库里的
+	// username/password 类型字典，展开成词表随任务下发。上限 2000——弱口令
+	// 爆破的价值在前几百组，超过部分在 scanner 层还有单目标尝试次数封顶。
+	// 闸门（硬规则 4）：只有 scan_types 显式勾选 weak_pwd/bruteforce 的任务
+	// 才展开——非弱口令任务填了凭据字典也不把词表塞进下发体，与
+	// models.TaskConfig「只有显式勾选才消费」的口径一致；执行侧
+	// prepareStreamConfig 的 config.WeakCred 同款闸门兜底。
+	if pipeline.ScanTypesWantWeakCred(task.Config.ScanTypes) {
+		if id := strings.TrimSpace(task.Config.UserDict); id != "" && len(task.Config.UserWordlist) == 0 {
+			values, err := loadTaskDictionary(ctx, id, "username", 2000)
+			if err != nil {
+				return false, err
+			}
+			if len(values) > 0 {
+				task.Config.UserWordlist = values
+				changed = true
+			}
+		}
+		if id := strings.TrimSpace(task.Config.PassDict); id != "" && len(task.Config.PassWordlist) == 0 {
+			values, err := loadTaskDictionary(ctx, id, "password", 2000)
+			if err != nil {
+				return false, err
+			}
+			if len(values) > 0 {
+				task.Config.PassWordlist = values
+				changed = true
+			}
 		}
 	}
 	// 字典自学习：把达到阈值的热词随任务下发（worker 无库，只能消费任务 config）。

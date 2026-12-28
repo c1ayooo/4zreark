@@ -1,6 +1,10 @@
 package pipeline
 
-import "time"
+import (
+	"time"
+
+	reconsub "github.com/c1ayooo/4zreark/internal/recon/subdomain"
+)
 
 // 流水线数据类型定义
 // 定义模块间传递的数据结构，实现流式处理
@@ -17,6 +21,10 @@ type SubdomainResult struct {
 	TaskID     string   `json:"task_id"`     // 任务ID
 	TaskName   string   `json:"task_name"`   // 任务名称
 	RootDomain string   `json:"root_domain"` // 根域名
+	// History 被动源附带的历史解析记录（每主机封顶）。执行器把它落进
+	// scan_results.data.dns_history 并写入 dns_history 表——挂 CDN 之前的
+	// A 记录是源站发现的首选证据。
+	History []reconsub.HistoryRecord `json:"history,omitempty"`
 	// HTTP 探测结果
 	Title        string   `json:"title"`        // 页面标题
 	StatusCode   int      `json:"status_code"`  // HTTP 状态码
@@ -86,6 +94,16 @@ type AssetHttp struct {
 	APIHosts     []string  `json:"api_hosts,omitempty"`      // JS 引用的域名（跨域 API 归属线索）
 	Technologies []string  `json:"technologies"`             // 识别的技术栈
 	Fingerprints []string  `json:"fingerprints"`             // 指纹信息
+	// BodyLength 响应体字节长度：catch-all 去噪按「长度数量级」分桶比较用，
+	// 与基线探针的观测同口径。
+	BodyLength int64 `json:"body_length,omitempty"`
+	// InfraOnly 仅命中基础设施类指纹（CDN/WAF/网关，internal/infrafp 词表），
+	// 无业务指纹：catch-all 去噪不做业务特赦，也不作为业务站点凭据。
+	InfraOnly bool `json:"infra_only,omitempty"`
+	// CatchAllSuspect 疑似 catch-all 默认页（同 IP 同形态聚类或跨 IP 桶命中，
+	// 阈值 vhostdedup.ClusterMinGroup）：只打标不剔除，随资产流给下游与任务
+	// 结果消费方做人工复核。
+	CatchAllSuspect bool `json:"catch_all_suspect,omitempty"`
 	// 图标：扫描阶段顺手抓到就随资产一起入库，前端按 sha256 取图。
 	IconSHA256      string `json:"icon_sha256,omitempty"`
 	IconMMH3        int64  `json:"icon_mmh3,omitempty"`
@@ -109,6 +127,14 @@ type UrlResult struct {
 	Attribute string `json:"attribute,omitempty"`
 	Referrer  string `json:"referrer,omitempty"`
 	ResultId  string `json:"result_id"` // 结果ID (用于去重)
+}
+
+// JSEndpoints JS 产物词法提取的接口候选（JSAudit 模块产出）。
+// 候选已按 JS 来源归一化为同源绝对路径；WIH 消费时只做受控探测，
+// 不再重新抓取这批 JS——此前瀑布展开与 JS 审计各抓一遍同一文件。
+type JSEndpoints struct {
+	Target    string   `json:"target"`    // 站点目标（JS 产物 URL）
+	Endpoints []string `json:"endpoints"` // 同源绝对路径（去重、去 query）
 }
 
 // SensitiveInfoResult 敏感信息检测结果

@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS judgment (
     partial           boolean     NOT NULL DEFAULT false,  -- 模型失败/校验降级时为 true
     prompt_tokens     integer     NOT NULL DEFAULT 0,
     completion_tokens integer     NOT NULL DEFAULT 0,
+    -- 本次判定注入的技能快照（按需调用、没有默认技能；migration_sentinel_judgment_skills_used.sql）
+    skills_used        jsonb       NOT NULL DEFAULT '[]'::jsonb, -- [{id, name, version, score, matched, source}]，[] = 通用判定
     created_at        timestamptz NOT NULL DEFAULT now()
 );
 

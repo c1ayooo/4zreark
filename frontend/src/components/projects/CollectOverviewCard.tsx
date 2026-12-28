@@ -173,7 +173,7 @@ export default function CollectOverviewCard({ projectId, canEdit }: {
         rowKey={(j) => `${j.provider}-${j.created_at}-${j.keyword}`}
         loading={overview.isLoading}
         pagination={false}
-        locale={{ emptyText: '还没有企业采集任务（项目页「一键侦察」或企业身份页「深度采集」发起）' }}
+        locale={{ emptyText: '还没有企业采集任务（资产组页「一键侦察」或企业测绘页「深度采集」发起）' }}
       />
     </div>
   )

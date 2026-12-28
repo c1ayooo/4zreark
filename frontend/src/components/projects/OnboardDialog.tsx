@@ -37,7 +37,7 @@ export default function OnboardDialog({ open, onClose }: {
 
   const onboard = useMutation({
     mutationFn: () => {
-      if (!form.project_id) throw new Error('先选择归属项目')
+      if (!form.project_id) throw new Error('先选择归属资产组')
       if (!form.keyword.trim()) throw new Error('填写公司名称或域名')
       if (form.providers.length === 0) throw new Error('至少选择一个数据源')
       return projectApi.onboard(form.project_id, {
@@ -86,10 +86,10 @@ export default function OnboardDialog({ open, onClose }: {
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1">
-            <label className="text-sm font-medium">归属项目</label>
+            <label className="text-sm font-medium">归属资产组</label>
             <Select
               className="w-full"
-              placeholder="选择项目"
+              placeholder="选择资产组"
               value={form.project_id}
               onChange={(v) => setForm({ ...form, project_id: v })}
               options={(projects.data?.data ?? []).map((p) => ({
@@ -147,7 +147,7 @@ export default function OnboardDialog({ open, onClose }: {
           </div>
         </div>
         <p className="text-muted-foreground text-xs">
-          各源结果按项目自动归一去重（同名企业合并、域名唯一）；采集凭据可在「工具箱 → 企业数据源」预托管。
+          各源结果按资产组自动归一去重（同名企业合并、域名唯一）；采集凭据可在「工具箱 → 企业数据源」预托管。
         </p>
       </div>
     </Modal>

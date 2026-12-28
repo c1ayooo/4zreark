@@ -271,7 +271,7 @@ export function ToolRuntimePanel() {
               5 个受管工具（gogo / spray / katana / httpx / rem）的版本与更新管理：下载校验 checksums、换版前跑
               flag 探针（上游改名会被拦下）、旧版本保留一键回滚。PoC 引擎为内置 neutron 进程内引擎，无需安装更新；
               自带浏览器由独立运行时管理。它们与受管工具一并计入下方总数。
-              只有装进项目内部目录的二进制算平台自身工具；系统 PATH 上的副本标为「环境外部」，自动补装会下载到项目目录。
+              只有装进平台内置目录的二进制算平台自身工具；系统 PATH 上的副本标为「环境外部」，自动补装会下载到内置目录。
             </span>
           </div>
         }
@@ -291,7 +291,7 @@ export function ToolRuntimePanel() {
                   <XCircle className="h-4 w-4 text-rose-600" />
                 )}
                 已安装 <span className="font-semibold text-foreground">{installedCount}</span> / {totalCount}
-                <span className="text-xs text-muted-foreground">（项目内 {projectCount} · 环境外部 {externalCount}）</span>
+                <span className="text-xs text-muted-foreground">（内置 {projectCount} · 环境外部 {externalCount}）</span>
               </span>
               {missingNames.length > 0 ? (
                 <span className="text-xs text-rose-600">

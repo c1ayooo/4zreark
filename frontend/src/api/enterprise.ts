@@ -261,4 +261,44 @@ export const enterpriseApi = {
       '/enterprise-entities/candidates/reject',
       { ids: ids.map(Number) }
     ),
+
+  // 测绘向导（POST /api/enterprise/wizard，service/enterprise_wizard.go）：
+  // 勾选候选域名 → 新建资产组 + domain 种子，可选挂集团、可选立即首扫。
+  // 同名资产组返回业务码 1005（报错带既有组 id + code）。
+  wizard: (body: EnterpriseWizardInput) =>
+    api.post<unknown, ApiResponse<EnterpriseWizardResult>>('/enterprise/wizard', body),
+}
+
+/** 向导首扫配置；enabled=false（或整体省略）＝只建组落线索，不触发扫描 */
+export interface EnterpriseWizardFirstScan {
+  enabled: boolean
+  /** 首扫任务类型；空 = collection（信息收集预设，漏洞模块关）。
+      只接受后端白名单（service/enterprise_wizard.go wizardAllowedTaskTypes）内的类型 */
+  task_type?: string
+}
+
+/** 测绘向导入参；candidate_ids 为勾选的候选域名 ID（enterprise_candidates.id，1..200） */
+export interface EnterpriseWizardInput {
+  /** 资产组名称（projects.name），必填 ≤120 字 */
+  name: string
+  /** 项目编码；空 = 自动生成 */
+  code?: string
+  candidate_ids: number[]
+  /** P2 集团（project_groups.id）；0/省略 = 不挂集团 */
+  group_id?: number
+  first_scan?: EnterpriseWizardFirstScan
+}
+
+/** 向导执行回执：部分失败不回滚已落地部分，group_error / task_error 如实回报 */
+export interface EnterpriseWizardResult {
+  project: { id: number; code: string; name: string }
+  seeds_created: number
+  seeds_skipped: number
+  candidates_marked: number
+  /** 挂接成功的集团 ID；0 = 未挂或挂接失败（见 group_error） */
+  group_id: number
+  group_error?: string
+  /** 首扫任务 ID；空 = 未创建（见 task_error） */
+  task_id?: string
+  task_error?: string
 }

@@ -22,7 +22,7 @@ func TestCollectionAssessment(t *testing.T) {
 	if err != nil {
 		if err := r.Pool().QueryRow(ctx,
 			`select project_id from digital_assets limit 1`).Scan(&projectID); err != nil {
-			t.Skip("无可评估项目")
+			t.Skip("无可评估资产组")
 		}
 	}
 
@@ -71,7 +71,7 @@ func TestCollectionAssessment(t *testing.T) {
 	var pid int64
 	if err := r.Pool().QueryRow(ctx,
 		`insert into projects (code, name) values ($1,$2) returning id`, code, code).Scan(&pid); err != nil {
-		t.Fatalf("建测试项目失败: %v", err)
+		t.Fatalf("建测试资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		bg := context.Background()

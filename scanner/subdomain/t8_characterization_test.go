@@ -64,11 +64,13 @@ func TestT8DetectFingerprints(t *testing.T) {
 }
 
 func TestT8CheckCDNByIP(t *testing.T) {
+	// 8.8.8.8：cdncheck 索引把 Google anycast 段归在 cdn 类别，扩表后由
+	// 空（不在精选表）变为 "Google Cloud"——数据驱动的新结论，非回归。
 	cases := map[string]string{
 		"104.16.1.1":    "Cloudflare",
 		"103.21.244.10": "Cloudflare",
 		"192.0.2.10":    "",
-		"8.8.8.8":       "",
+		"8.8.8.8":       "Google Cloud",
 	}
 	for ip, want := range cases {
 		if got := checkCDNByIP(ip); got != want {
@@ -119,5 +121,22 @@ func TestT8ClassifyCDNType(t *testing.T) {
 	}
 	if len(GetCDNProviders()) == 0 {
 		t.Fatal("CDN provider 列表不应为空")
+	}
+}
+
+// 云段 IP 不阻断扫描：扩表引入云厂商网段后，detectCDN 的阻断口径收敛为
+// cdn/waf（cdnmatch.BlocksScan）。云上站点必须照常扫端口。
+func TestT8CloudIPDoesNotBlockScan(t *testing.T) {
+	s := &DomainScanner{}
+	if ok, _ := s.detectCDN(nil, []string{"104.16.5.5"}); !ok {
+		t.Fatal("Cloudflare IP 应阻断（对照）")
+	}
+	// AWS 公开段（52.94.0.0/15 起步的 amazonaws 网段族）——不在内置精选表，
+	// 只会被外部索引判成 cloud，按 BlocksScan 口径不得阻断
+	if ok, _ := s.detectCDN(nil, []string{"52.94.236.248"}); ok {
+		t.Fatal("云段 IP 不应阻断端口扫描")
+	}
+	if got := checkCDNByIP("52.94.236.248"); got != "" {
+		t.Fatalf("checkCDNByIP 云段应返回空（阻断口径），得到 %q", got)
 	}
 }

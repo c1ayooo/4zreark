@@ -304,7 +304,7 @@ func (s *CycleService) expandDomain(ctx context.Context, projectID int64, value 
 	}
 	if len(targets) == 0 {
 		warnings = append(warnings, fmt.Sprintf(
-			"项目内还没有 %s 的站点，本次只展开根域 443", root))
+			"资产组内还没有 %s 的站点，本次只展开根域 443", root))
 		targets = []repo.TargetInput{{
 			Host:       root,
 			Port:       443,

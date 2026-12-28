@@ -115,10 +115,12 @@ func (s *ChatSessionService) StreamMessage(
 		return nil, err
 	}
 
-	// 技能优先级：本次请求 > 会话绑定 > 消息里点名的技能 > 判定链路默认技能。
-	// 第三级是自动匹配：没手动选时按问题内容挑最贴的清单，
-	// 否则一段 php 的 unserialize 会一直被钉在 java 的检查顺序上。
-	skill, hasSkill, skillAuto := ResolveSkillForMessage(ctx, skillID, conv.SkillID, content)
+	// 技能优先级：本次请求 > 会话绑定 > 消息内容的词信号命中（≥20 分）> 不注入。
+	// 没有默认技能：以上都不成立就不注入清单，按通用审计回答。
+	// 取带说明的选中结果：自动选中时 sel.Matched 是命中的信号，随 skill.loaded 事件下发并落库，
+	// 前端「已按内容选用」芯片据此展开「为什么选它」。
+	sel, hasSkill := ResolveSkillSelectionForMessage(ctx, skillID, conv.SkillID, content)
+	skill, skillAuto := sel.Skill, hasSkill && sel.Source == SkillSourceSignal
 
 	// 技能调用记录：先落「运行中」，函数返回时由 defer 回填 tokens / 耗时 / 状态。
 	// 放在模型调用之前，模型没配好也能看出「技能选了但没跑起来」，否则这类静默失败会丢样本。
@@ -222,8 +224,9 @@ func (s *ChatSessionService) StreamMessage(
 			"它已经在本次对话中生效，无需也不能请求调用权限。" +
 			"若用户问「你有哪些技能 / 检查项」，直接说明当前技能名称与下列检查项，不要说没有技能。\n" +
 			skill.Prompt
-		system += skillCatalogFooter(skill.ID)
 	}
+	// 没有默认技能：本次没选中也要让模型知道有哪些技能，否则被问「你有哪些技能」会答「没有」。
+	system += skillCatalogFooter(skill.ID)
 	payload := make([]*schema.Message, 0, len(msgs)+1)
 	payload = append(payload, schema.SystemMessage(system))
 	for _, m := range msgs {
@@ -254,6 +257,8 @@ func (s *ChatSessionService) StreamMessage(
 		if err := send("skill.loaded", map[string]any{
 			"skill": skill.ID, "name": skill.Name, "version": skill.Version, "checks": skill.Checks,
 			"auto": skillAuto,
+			// 命中的信号（自动选中时非空），解释「为什么选它」；显式指定的是空数组。
+			"matched": sel.Matched,
 		}); err != nil {
 			return userMsg, err
 		}

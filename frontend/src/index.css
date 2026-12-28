@@ -112,13 +112,25 @@
   border-color: #e5e5e5;
   color: #0a0a0a;
 }
-.btn-inverse.ant-btn:hover {
+/* hover / 按下两条带 :not(:disabled):not(.ant-btn-disabled)，是为了压过 antd v6 的
+   hover / :active 规则：antd 的 :where() 归零后是 4 个类与伪类，.btn-inverse.ant-btn:hover 只有 3 个，
+   不抬特指度的话反色按钮一悬停就翻成 antd 主色蓝 */
+.btn-inverse.ant-btn:not(:disabled):not(.ant-btn-disabled):hover {
   background-color: #fafafa;
   border-color: #fafafa;
   color: #0a0a0a;
 }
-.btn-inverse.ant-btn:active {
+.btn-inverse.ant-btn:not(:disabled):not(.ant-btn-disabled):active {
   background-color: #d4d4d4;
   border-color: #d4d4d4;
   color: #0a0a0a;
+}
+/* 禁用态退回中性档（底 surface.4、字 ink.5）。不写这条时上面三条规则照样命中，
+   禁用的反色按钮看起来仍可点——MCP 试跑台的「执行」在缺 Key、必填未填、限流冷却期间都是禁用的 */
+.btn-inverse.ant-btn:disabled,
+.btn-inverse.ant-btn.ant-btn-disabled {
+  background-color: #222222;
+  border-color: #222222;
+  color: #7f7f7f;
+  cursor: not-allowed;
 }

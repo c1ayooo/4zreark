@@ -376,6 +376,15 @@ func DefaultIntelQueue() *IntelQueue {
 	return intelQueue
 }
 
+// RiverClient 返回底层 River 客户端（队列并发热调管理器用）。
+// 六个队列都在这一个客户端上，热调按队列名逐个 Remove/Add。
+func (q *IntelQueue) RiverClient() *river.Client[pgx.Tx] {
+	if q == nil {
+		return nil
+	}
+	return q.client
+}
+
 // NewIntelQueue 初始化 River 客户端。workerMode=false 时只能入队；
 // true 时注册六个 worker 并按 w 的并发消费。
 func NewIntelQueue(ctx context.Context, pool *pgxpool.Pool, w IntelQueueWorkers, workerMode bool) (*IntelQueue, error) {

@@ -13,7 +13,7 @@ import (
 // 自动验证与工具箱里的凭据验证/差分探测共用这一道闸。
 func checkTargetScope(ctx context.Context, projectID int64, target string) error {
 	if projectID <= 0 {
-		return fmt.Errorf("项目 ID 无效")
+		return fmt.Errorf("资产组 ID 无效")
 	}
 	r := repo.Default()
 	if r == nil {
@@ -21,7 +21,7 @@ func checkTargetScope(ctx context.Context, projectID int64, target string) error
 	}
 	seeds, err := r.Seeds().ListSeeds(ctx, projectID)
 	if err != nil {
-		return fmt.Errorf("读取项目种子失败: %w", err)
+		return fmt.Errorf("读取资产组种子失败: %w", err)
 	}
 	targets := make([]string, 0, len(seeds))
 	for _, seed := range seeds {
@@ -30,10 +30,10 @@ func checkTargetScope(ctx context.Context, projectID int64, target string) error
 		}
 	}
 	if len(targets) == 0 {
-		return fmt.Errorf("项目 %d 没有授权种子，拒绝执行", projectID)
+		return fmt.Errorf("资产组 %d 没有授权种子，拒绝执行", projectID)
 	}
 	if !scope.New(targets).AllowsURL(target) {
-		return fmt.Errorf("目标 %s 不在项目 %d 的授权范围内", target, projectID)
+		return fmt.Errorf("目标 %s 不在资产组 %d 的授权范围内", target, projectID)
 	}
 	return nil
 }

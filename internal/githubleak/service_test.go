@@ -1048,3 +1048,31 @@ func TestServiceNotifiesNewFindingsAndRespectsSwitch(t *testing.T) {
 	}
 	service.Close()
 }
+
+// UpdateSettings 不得把注入的 provider / 检测器换成按设置新建的真实客户端：注入方（单测）
+// 要的是「设置怎么变都用这一个」。此前设置一变就换成真实 *Client，下一轮会真的去请求
+// GitHub——耗时取决于网络与请求间隔，网络差时整轮超时，上面
+// TestServiceNotifiesNewFindingsAndRespectsSwitch 的第二次等待因此偶发失败。
+func TestUpdateSettingsKeepsInjectedProvider(t *testing.T) {
+	store := newServiceTestPersistence()
+	provider := &serviceTestProvider{result: SearchResult{ETag: `"etag-1"`, RateRemaining: 19}}
+	// 用指针：serviceTestDetector 带切片字段，值不可比较。
+	detector := &serviceTestDetector{}
+	service, err := newService(store, serviceSettings(false, "storage-service"), provider, detector, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if err := service.UpdateSettings(service.CurrentSettings()); err != nil {
+		t.Fatalf("update settings = %v", err)
+	}
+	service.mu.Lock()
+	gotClient, gotDetector := service.client, service.detector
+	service.mu.Unlock()
+	if gotClient != searchProvider(provider) {
+		t.Fatalf("设置更新后 provider 被换掉了：%T", gotClient)
+	}
+	if gotDetector != secretDetector(detector) {
+		t.Fatalf("设置更新后检测器被换掉了：%T", gotDetector)
+	}
+}

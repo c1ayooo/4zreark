@@ -69,8 +69,16 @@ func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
 	}
 
 	b.Total = b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe + b.Intel + b.Publish
+	b.clampToMaxConns()
+	return b
+}
+
+// clampToMaxConns 把超出 pgxpool 上限的预算按「Gate → 情报队列 → 通用队列 → 探测」
+// 夹紧（扫描队列不动），告警写进 Warnings。启动预算与队列热调（queue_capacity.go）
+// 共用这一条夹紧路径，保证两处口径一致。调用前须先把 Total 算好。
+func (b *ConcurrencyBudget) clampToMaxConns() {
 	if b.Total <= b.MaxConns {
-		return b
+		return
 	}
 
 	original := b.Total
@@ -90,14 +98,18 @@ func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
 			b.Warnings = append(b.Warnings,
 				"已无可夹紧的队列，剩余超出由 PG 连接排队吸收，请调大 max_conns 或降低扫描并发")
 			b.Total = b.MaxConns
-			return b
+			return
 		}
 		b.Total--
 	}
 	b.Warnings = append(b.Warnings, fmt.Sprintf(
 		"并发预算已从 %d 夹紧到 %d（gate=%d intel=%d task=%d probe=%d）",
 		original, b.Total, b.Gate, b.Intel, b.TaskQueue, b.Probe))
-	return b
+}
+
+// budgetTotal 重新求和。热调代入请求值后用它重算 Total，再走 clampToMaxConns。
+func (b *ConcurrencyBudget) budgetTotal() int {
+	return b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe + b.Intel + b.Publish
 }
 
 // intelBudgetFloor 是情报队列被夹紧后的下限：六个队列各留 1 个 worker（River

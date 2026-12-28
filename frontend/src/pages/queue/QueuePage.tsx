@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { queueApi, QueueTask } from '@/api/queue'
-import { Button, Card, Progress, Table, Tabs, Tag } from 'antd'
+import { queueApi, QueueCapacityStatus, QueueCapacityView, QueueTask } from '@/api/queue'
+import { Button, Card, InputNumber, Progress, Table, Tabs, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
 import { useConfirm } from '@/components/common/confirm-provider'
+import ErrorPanel from '@/components/common/ErrorPanel'
 import RecordDetailDrawer from '@/components/common/RecordDetailDrawer'
 import { cn, formatDate } from '@/lib/utils'
 import {
@@ -32,6 +33,14 @@ const statusConfig: Record<string, { label: string; variant: 'default' | 'destru
 
 // shadcn Badge variant → antd Tag 的主题配色（沿用原 CSS 变量，保持视觉不变）
 const badgeCls = statusTagClass
+
+// 上次容量应用的回显材料：申请值、被接受的生效值（可能被预算钳制）与后端说明
+interface CapacityApplyEcho {
+  requested: Record<string, number>
+  applied: Record<string, number>
+  notes: string[]
+}
+
 export default function QueuePage() {
   const { toast } = useToast()
   const confirm = useConfirm()
@@ -39,6 +48,9 @@ export default function QueuePage() {
   const [activeTab, setActiveTab] = useState('overview')
   const [pendingPage, setPendingPage] = useState(1)
   const [deadletterPage, setDeadletterPage] = useState(1)
+  // 队列并发热调：每行一个编辑中的草稿（key=队列名）
+  const [capDrafts, setCapDrafts] = useState<Record<string, number>>({})
+  const [capEcho, setCapEcho] = useState<CapacityApplyEcho | null>(null)
 
   // 获取队列统计
   const { data: statsData, isLoading: statsLoading, refetch: refetchStats } = useQuery({
@@ -77,6 +89,52 @@ export default function QueuePage() {
     enabled: activeTab === 'workers',
   })
 
+  // 队列并发热调状态（概览区）：403（非 master/all 进程）不重试，页面上如实展示
+  const {
+    data: capData,
+    isLoading: capLoading,
+    isError: capIsError,
+    error: capError,
+    refetch: refetchCapacity,
+  } = useQuery({
+    queryKey: ['queue-capacity'],
+    queryFn: queueApi.getCapacity,
+    enabled: activeTab === 'overview',
+    refetchInterval: 10000,
+    retry: false,
+  })
+
+  // 应用队列容量：后端过并发预算钳制，返回每个队列实际接受的值与中文说明
+  const capacityMutation = useMutation({
+    mutationFn: (queues: Record<string, number>) => queueApi.setCapacity(queues),
+    onSuccess: (res, requested) => {
+      const applied: Record<string, number> = {}
+      for (const key of Object.keys(requested)) {
+        applied[key] = res.data?.queues?.[key]?.applied ?? requested[key]
+      }
+      setCapEcho({ requested, applied, notes: res.data?.notes ?? [] })
+      const clamped = Object.keys(requested).filter((k) => applied[k] < requested[k])
+      if (clamped.length > 0) {
+        toast({
+          title: '队列容量已应用（部分被预算钳制）',
+          description: clamped.map((k) => `${k}：申请 ${requested[k]} → 生效 ${applied[k]}`).join('；'),
+        })
+      } else {
+        toast({ title: '队列容量已应用' })
+      }
+      queryClient.invalidateQueries({ queryKey: ['queue-capacity'] })
+    },
+    onError: (e) => {
+      toast({ title: getErrorMessage(e, '调整队列容量失败'), variant: 'destructive' })
+    },
+  })
+
+  const saveQueueCapacity = (key: string) => {
+    const v = capDrafts[key]
+    if (v == null) return
+    capacityMutation.mutate({ [key]: v })
+  }
+
   // 重试死信任务
   const retryMutation = useMutation({
     mutationFn: queueApi.retryDeadLetterTask,
@@ -104,6 +162,9 @@ export default function QueuePage() {
   })
 
   const stats = statsData?.data
+  // 成功率只在有已处理样本时才有意义：0 条样本显示「-」，不能把 0/0 算成 100%。
+  const processed = stats?.totalProcessed ?? 0
+  const successRate = processed > 0 ? Math.round(100 - ((stats?.failed ?? 0) / processed) * 100) : null
   const processing = processingData?.data || []
   const pending = pendingData?.data?.list || []
   const pendingTotal = pendingData?.data?.total || 0
@@ -201,45 +262,61 @@ export default function QueuePage() {
             key: 'overview',
             label: '概览',
             children: (
-              <div className="grid gap-4 md:grid-cols-2">
-                <Card
-                  title={
-                    <div>
-                      队列健康度
-                      <span className="block text-xs font-normal text-muted-foreground">
-                        基于处理效率和失败率
+              <div className="space-y-4">
+                <QueueCapacityPanel
+                  status={capData?.data}
+                  loading={capLoading}
+                  isError={capIsError}
+                  error={capError}
+                  onRetry={() => refetchCapacity()}
+                  drafts={capDrafts}
+                  onDraftChange={(key, v) =>
+                    setCapDrafts((d) => {
+                      const next = { ...d }
+                      if (v == null) delete next[key]
+                      else next[key] = v
+                      return next
+                    })
+                  }
+                  onSave={(key) => saveQueueCapacity(key)}
+                  saving={capacityMutation.isPending}
+                  echo={capEcho}
+                />
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Card
+                    title={
+                      <div>
+                        队列健康度
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          基于处理效率和失败率
+                        </span>
+                      </div>
+                    }
+                  >
+                    <div className="flex items-center gap-4">
+                      <div className="flex-1">
+                        <Progress percent={successRate ?? 0} showInfo={false} />
+                      </div>
+                      <span className="text-2xl font-bold text-green-600">
+                        {successRate === null ? '-' : `${successRate}%`}
                       </span>
                     </div>
-                  }
-                >
-                  <div className="flex items-center gap-4">
-                    <div className="flex-1">
-                      <Progress
-                        percent={
-                          100 - (stats?.failed || 0) / Math.max(stats?.totalProcessed || 1, 1) * 100
-                        }
-                        showInfo={false}
-                      />
+                  </Card>
+                  <Card
+                    title={
+                      <div>
+                        总处理量
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          历史处理任务总数
+                        </span>
+                      </div>
+                    }
+                  >
+                    <div className="text-3xl font-bold">
+                      {stats?.totalProcessed || 0}
                     </div>
-                    <span className="text-2xl font-bold text-green-600">
-                      {Math.round(100 - (stats?.failed || 0) / Math.max(stats?.totalProcessed || 1, 1) * 100)}%
-                    </span>
-                  </div>
-                </Card>
-                <Card
-                  title={
-                    <div>
-                      总处理量
-                      <span className="block text-xs font-normal text-muted-foreground">
-                        历史处理任务总数
-                      </span>
-                    </div>
-                  }
-                >
-                  <div className="text-3xl font-bold">
-                    {stats?.totalProcessed || 0}
-                  </div>
-                </Card>
+                  </Card>
+                </div>
               </div>
             ),
           },
@@ -531,5 +608,166 @@ function TaskTable({
         raw={detailTask ? { payload: detailTask.payload, result: detailTask.result } : undefined}
       />
     </div>
+  )
+}
+
+// 队列并发热调面板（概览区，UI-DESIGN §6.22）：容量芯片显示生效值、悬停见配置值，
+// 行内编辑容量走 PUT /api/queue/capacity（后端过连接池预算钳制，notes 原样透出）。
+// scan 队列不在编辑范围——其并发由节点 max_tasks 决定、预算压减从不动 scan（AGENTS §4.4）。
+function QueueCapacityPanel({
+  status,
+  loading,
+  isError,
+  error,
+  onRetry,
+  drafts,
+  onDraftChange,
+  onSave,
+  saving,
+  echo,
+}: {
+  status?: QueueCapacityStatus
+  loading: boolean
+  isError: boolean
+  error: unknown
+  onRetry: () => void
+  drafts: Record<string, number>
+  onDraftChange: (key: string, v: number | null) => void
+  onSave: (key: string) => void
+  saving: boolean
+  echo: CapacityApplyEcho | null
+}) {
+  const columns: TableProps<QueueCapacityView>['columns'] = [
+    {
+      title: '队列',
+      dataIndex: 'label',
+      key: 'label',
+      render: (_, q) => (
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{q.label}</p>
+          <p className="font-mono text-[11px] text-muted-foreground">{q.queue}</p>
+        </div>
+      ),
+    },
+    {
+      title: '生效容量',
+      dataIndex: 'current',
+      key: 'current',
+      width: 200,
+      render: (_, q) => {
+        const desired = q.current + q.pending
+        const idle = q.current === 0 && q.pending === 0
+        return (
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            {/* Tag 不转发 ref 的教训同样适用于行内 span：这里自带原生节点，Tooltip 可直接定位 */}
+            <Tooltip
+              title={idle ? '未启用（客户端未装配）' : `配置 ${desired}${q.pending > 0 ? `，其中 ${q.pending} 在排水中待生效` : ''}`}
+            >
+              <span className="font-mono text-sm tabular-nums">{q.current}</span>
+            </Tooltip>
+            {q.pending > 0 && (
+              <span className="text-xs text-amber-500">→ {desired} 待生效</span>
+            )}
+            {q.paused && <Tag>换容量进行中</Tag>}
+            {idle && <Tag>未启用</Tag>}
+          </div>
+        )
+      },
+    },
+    {
+      title: '可调范围',
+      key: 'range',
+      width: 90,
+      render: (_, q) => (
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          {q.min}–{q.max}
+        </span>
+      ),
+    },
+    {
+      title: '编辑容量',
+      key: 'edit',
+      width: 240,
+      render: (_, q) => {
+        if (q.queue === 'scan') {
+          return <span className="text-xs text-muted-foreground">由节点 max_tasks 决定，在节点页调整</span>
+        }
+        const desired = q.current + q.pending
+        const draft = drafts[q.queue]
+        const clamped =
+          echo?.requested[q.queue] != null && (echo.applied[q.queue] ?? 0) < (echo.requested[q.queue] ?? 0)
+        return (
+          <div className="flex flex-wrap items-center gap-2">
+            <InputNumber
+              size="small"
+              min={q.min}
+              max={q.max}
+              value={draft ?? desired}
+              onChange={(v) => onDraftChange(q.queue, typeof v === 'number' ? v : null)}
+            />
+            <Button
+              size="small"
+              type="primary"
+              disabled={saving || draft == null || draft === desired}
+              onClick={() => onSave(q.queue)}
+            >
+              保存
+            </Button>
+            {clamped && (
+              <p className="w-full text-xs text-amber-500">
+                申请 {echo?.requested[q.queue]} → 生效 {echo?.applied[q.queue]}（并发预算钳制）
+              </p>
+            )}
+          </div>
+        )
+      },
+    },
+  ]
+
+  return (
+    <Card
+      title={<span className="text-sm font-medium">队列并发（热调）</span>}
+      extra={
+        status?.budget ? (
+          <Tooltip title="代入当前期望值后的并发预算总额 / pgxpool 连接池上限">
+            <Tag className="font-mono tabular-nums">
+              {status.budget.total} / {status.budget.max_conns}
+            </Tag>
+          </Tooltip>
+        ) : undefined
+      }
+      styles={{ body: { paddingTop: 12 } }}
+    >
+      {isError ? (
+        <ErrorPanel error={error} onRetry={onRetry} title="队列容量读取失败" />
+      ) : (
+        <div className="space-y-3">
+          <div className="overflow-hidden rounded-lg border">
+            <Table<QueueCapacityView>
+              columns={columns}
+              dataSource={status?.queues}
+              rowKey="queue"
+              loading={loading}
+              pagination={false}
+              size="small"
+              locale={{
+                emptyText: (
+                  <div className="py-6 text-center text-muted-foreground">
+                    当前进程没有可调队列（队列管理器仅在 master/all 角色装配）
+                  </div>
+                ),
+              }}
+            />
+          </div>
+          {echo?.notes?.length ? (
+            <div className="space-y-1 rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
+              {echo.notes.map((n, i) => (
+                <p key={i}>{n}</p>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      )}
+    </Card>
   )
 }

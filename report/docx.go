@@ -54,7 +54,7 @@ func RenderAssetDocx(r *AssetReport) ([]byte, error) {
 	t := p.AddText(r.Title)
 	t.Bold()
 	t.Size("36")
-	docxPara(f, fmt.Sprintf("项目：%s（%s）  模板：%s  生成时间：%s",
+	docxPara(f, fmt.Sprintf("资产组：%s（%s）  模板：%s  生成时间：%s",
 		r.ProjectName, r.ProjectCode, r.Profile.Name, r.GeneratedAt))
 	if r.Delivery.ClientName != "" {
 		docxPara(f, "客户："+r.Delivery.ClientName)
@@ -73,7 +73,7 @@ func RenderAssetDocx(r *AssetReport) ([]byte, error) {
 	}
 
 	docxHeading(f, "任务执行")
-	docxPara(f, fmt.Sprintf("项目累计 %d 个扫描任务：运行中 %d、排队中 %d、已完成 %d、失败 %d、其他 %d。",
+	docxPara(f, fmt.Sprintf("资产组累计 %d 个扫描任务：运行中 %d、排队中 %d、已完成 %d、失败 %d、其他 %d。",
 		r.TaskSummary.Total, r.TaskSummary.Running, r.TaskSummary.Pending,
 		r.TaskSummary.Completed, r.TaskSummary.Failed, r.TaskSummary.Other))
 	if len(r.Tasks) > 0 {
@@ -121,7 +121,7 @@ func RenderAssetDocx(r *AssetReport) ([]byte, error) {
 			header: []string{"主机", "IP", "入口", "状态", "标题", "指纹", "来源", "首见"}, rows: rows,
 		})
 	} else {
-		docxPara(f, "（该项目暂无站点资产。）")
+		docxPara(f, "（该资产组暂无站点资产。）")
 	}
 
 	docxHeading(f, "限制与说明")
@@ -148,7 +148,7 @@ func RenderVulnDocx(r *Report) ([]byte, error) {
 	t := p.AddText(r.Title)
 	t.Bold()
 	t.Size("36")
-	docxPara(f, fmt.Sprintf("项目：%s  生成时间：%s", r.ProjectName, r.GeneratedAt))
+	docxPara(f, fmt.Sprintf("资产组：%s  生成时间：%s", r.ProjectName, r.GeneratedAt))
 	if r.Range != "" {
 		docxPara(f, "测试范围："+r.Range)
 	}

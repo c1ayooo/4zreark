@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/c1ayooo/4zreark/config"
+	reconfp "github.com/c1ayooo/4zreark/internal/recon/fingerprint"
 	"github.com/c1ayooo/4zreark/internal/safehttp"
 	"github.com/c1ayooo/4zreark/internal/useragent"
 	"github.com/c1ayooo/4zreark/scanner/core"
@@ -50,6 +51,7 @@ type FingerprintResult struct {
 	// 响应富化：一次扫描顺带采集的画像字段（fpmine 挖掘与资产分级用）
 	CertOrg      string        `json:"cert_org,omitempty"`       // TLS 证书 Subject.Organization
 	CertNotAfter time.Time     `json:"cert_not_after,omitempty"` // TLS 证书到期时间（证书到期提醒用）
+	CertSANs     []string      `json:"cert_sans,omitempty"`      // TLS 证书 SAN 域名（已清洗，供子域回灌）
 	CookieNames  []string      `json:"cookie_names,omitempty"`   // Set-Cookie 的 cookie 名集合
 	JSFrameworks []string      `json:"js_frameworks,omitempty"`  // JS bundle 里的框架@版本（vue@3.4.21）
 	APIHosts     []string      `json:"api_hosts,omitempty"`      // JS 里引用的 API/资源域名（跨域归属线索）
@@ -234,6 +236,9 @@ func (s *FingerprintScanner) ScanFingerprint(ctx context.Context, target string)
 		cert := resp.TLS.PeerCertificates[0]
 		result.CertOrg = strings.Join(cert.Subject.Organization, " ")
 		result.CertNotAfter = cert.NotAfter
+		// 证书 SAN（§3.3 回灌子域）：清洗后随结果带回，由指纹模块转交子域
+		// 模块回灌解析；授权过滤在回灌侧（RefeedCertSANs 的 scope/DenyList）。
+		result.CertSANs = reconfp.NormalizeCertSANs(cert.DNSNames)
 	}
 
 	// Use DSL engine for fingerprint detection

@@ -29,7 +29,7 @@ func TestTaskPlanFieldsRoundTrip(t *testing.T) {
 		Name: "分阶段字段回环测试",
 	})
 	if err != nil {
-		t.Fatalf("创建项目失败: %v", err)
+		t.Fatalf("创建资产组失败: %v", err)
 	}
 
 	now := time.Now()

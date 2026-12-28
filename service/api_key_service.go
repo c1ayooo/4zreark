@@ -63,7 +63,7 @@ func normalizeAPIKeyInput(in APIKeyInput) (APIKeyInput, error) {
 		in.ProjectID = nil
 	}
 	if in.ProjectID != nil && *in.ProjectID < 0 {
-		return in, errors.New("项目 ID 非法")
+		return in, errors.New("资产组 ID 非法")
 	}
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(time.Now()) {
 		return in, errors.New("过期时间必须晚于当前时间")
@@ -93,7 +93,7 @@ func (s *APIKeyService) Create(ctx context.Context, in APIKeyInput, createdBy st
 		ar := repo.NewAssetRepo()
 		if _, err := ar.GetProject(ctx, *in.ProjectID); err != nil {
 			if errors.Is(err, repo.ErrNotFound) {
-				return nil, errors.New("绑定的项目不存在")
+				return nil, errors.New("绑定的资产组不存在")
 			}
 			return nil, err
 		}

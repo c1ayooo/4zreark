@@ -112,7 +112,7 @@ export function DiscoveryCandidatesPanel({ projectId }: { projectId: number }) {
     onSuccess: (_res, { ids, accept }) => {
       toast({
         title: accept
-          ? `已接受 ${ids.length} 个候选（已转为项目种子）`
+          ? `已接受 ${ids.length} 个候选（已转为资产组种子）`
           : `已拒绝 ${ids.length} 个候选`,
       })
       setSelectedKeys([])
@@ -156,7 +156,7 @@ export function DiscoveryCandidatesPanel({ projectId }: { projectId: number }) {
     if (selectedIds.length === 0) return
     const ok = await confirm({
       title: `拒绝这 ${selectedIds.length} 个候选？`,
-      description: '拒绝后不再进入项目种子；后续同一候选也不会重复冒出来。',
+      description: '拒绝后不再进入资产组种子；后续同一候选也不会重复冒出来。',
       confirmText: '拒绝',
       destructive: true,
     })
@@ -168,7 +168,7 @@ export function DiscoveryCandidatesPanel({ projectId }: { projectId: number }) {
   const handleRejectOne = async (id: number) => {
     const ok = await confirm({
       title: '拒绝这个候选？',
-      description: '拒绝后不再进入项目种子；后续同一候选也不会重复冒出来。',
+      description: '拒绝后不再进入资产组种子；后续同一候选也不会重复冒出来。',
       confirmText: '拒绝',
       destructive: true,
     })
@@ -336,7 +336,7 @@ export function DiscoveryCandidatesPanel({ projectId }: { projectId: number }) {
             {pendingCount > 0 && <Badge count={pendingCount} size="small" />}
           </span>
           <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-            从证书透明日志与测绘引擎自动发现的疑似资产；接受后转为项目种子，进入常规采集。
+            从证书透明日志与测绘引擎自动发现的疑似资产；接受后转为资产组种子，进入常规采集。
           </span>
         </div>
       }

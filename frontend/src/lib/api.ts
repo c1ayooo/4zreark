@@ -58,6 +58,33 @@ api.interceptors.response.use(
 
 export default api
 
+/**
+ * blob 下载（responseType: 'blob'）失败时的错误还原：拦截器此时 reject 的是
+ * Blob（无 .message），调用方的 toast description 会变成 undefined。后端对
+ * 导出类端点特意在响应头发送前回结构化 JSON 错误（如 /github-leaks/export.csv，
+ * api/github_leak_admin_handler.go），这里把 Blob 读回文本、取 message 包成
+ * Error 再抛；非 JSON / 读不出 message 时回退为通用文案。非 Blob 的原始
+ * axios 错误原样透传。
+ */
+export async function extractBlobError(err: unknown, fallback = '下载失败'): Promise<unknown> {
+  const candidates: Blob[] = []
+  if (err instanceof Blob) candidates.push(err)
+  const anyErr = err as { response?: { data?: unknown } } | null
+  if (anyErr?.response?.data instanceof Blob) candidates.push(anyErr.response.data)
+  for (const blob of candidates) {
+    try {
+      const parsed = JSON.parse(await blob.text()) as { message?: string }
+      if (typeof parsed?.message === 'string' && parsed.message) {
+        return new Error(parsed.message)
+      }
+    } catch {
+      // 不是 JSON（如网关 HTML 错误页）：继续尝试下一个候选
+    }
+  }
+  if (candidates.length > 0) return new Error(fallback)
+  return err
+}
+
 // Types
 export interface ApiResponse<T> {
   code: number

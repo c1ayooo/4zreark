@@ -30,6 +30,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/kernel"
 	"github.com/c1ayooo/4zreark/internal/outbound"
 	"github.com/c1ayooo/4zreark/internal/pocengine"
+	"github.com/c1ayooo/4zreark/internal/recon/cdnmatch"
 	"github.com/c1ayooo/4zreark/internal/recon/spacemap"
 	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/router"
@@ -171,15 +172,35 @@ func main() {
 	if err := repo.Default().Intels().EnsureHuntingSchema(context.Background()); err != nil {
 		log.Printf("[WARN] 高危待捕检索列初始化失败（PoC 检索将不运行）: %v", err)
 	}
+	// GitHub 泄露监控的两张表（github_monitor_rules / github_monitor_settings）不在迁移
+	// 文件里，由运行期 Ensure 创建，读写方法首次调用时自动执行。下面的 M13 凭据迁移
+	// 启动得比监控的首次使用早，全新库上会读到「relation "github_monitor_settings"
+	// does not exist」——这里先建好。失败不阻断启动，各读写方法仍会在首次使用时重试。
+	if err := repo.Default().GitHubMonitor().EnsureSchema(context.Background()); err != nil {
+		log.Printf("[WARN] GitHub 监控表初始化失败（首次使用时重试）: %v", err)
+	}
 
 	if n, err := service.SeedSentinelSkills(context.Background()); err != nil {
 		log.Printf("[WARN] 内置审计技能写入失败（界面将回退到内置清单）: %v", err)
 	} else if n > 0 {
 		log.Printf("[Sentinel] 已写入 %d 个内置审计技能", n)
 	}
+	// 内置技能信号的启动期兜底（与 migration_sentinel_skill_signals.sql 同闸同回填，只做一次）：
+	// 只换二进制、不跑 apply_all 的升级路径上，信号两列是 EnsureChatSchema 补的空数组、seed
+	// 补不回来，选择器会静默失效——技能只能显式指定。失败不阻断启动，但要说清后果。
+	if n, err := service.BackfillBuiltinSkillSignals(context.Background()); err != nil {
+		log.Printf("[WARN] 内置审计技能信号回填失败（未跑 apply_all 的升级会让技能只能显式指定）: %v", err)
+	} else if n > 0 {
+		log.Printf("[Sentinel] 已为 %d 个内置审计技能回填信号（等价于 migration_sentinel_skill_signals；其余迁移仍需执行 docs/sql/apply_all.sh）", n)
+	}
 
 	// 出网代理解析的数据源：规则同步/工具下载/情报等出网点从这里取代理设置。
 	outbound.SetStore(repo.Default().Settings())
+
+	// 代理节点池的出口提供者（P4）：三域策略（network.proxy.policies）引用的
+	// 节点经这里解析成出口 URL（service 层解密凭据、过滤禁用节点）。worker
+	// 在此之前已返回（不连数据库），不会执行到。
+	outbound.SetNodeProvider(service.NewProxyPoolService())
 
 	// spacemap 引擎自定义端点：数据源 endpoint 同步写在 app_settings 的
 	// spacemap.baseurl.<引擎> 键（如 zoomeye 国内账号配 api.zoomeye.org）。
@@ -195,6 +216,14 @@ func main() {
 			}
 			return strings.TrimSpace(v)
 		}
+	}
+
+	// CDN/WAF/云 IP 段外部索引（cdnmatch）加载状态：加载失败会静默退回
+	// 内置精选表（国内 CDN 无段），这里把后果说清。
+	if info := cdnmatch.SourcesInfoOf(); info.Error != "" || !info.Loaded {
+		log.Printf("[WARN] CDN IP 段外部索引不可用（%s），退回内置精选表：国内 CDN 的 IP 判定会大量漏判", info.Error)
+	} else {
+		log.Printf("CDN IP 段外部索引就绪：%d 网段 / %d 厂商", info.Ranges, info.Providers)
 	}
 
 	// 安全审计 M13：存量明文凭据（数据源会话 / Token 池 / 监控 / 通知）启动迁移。
@@ -862,6 +891,11 @@ func main() {
 			wsHub.BroadcastTryNonBlocking(payload)
 		}
 	}
+
+	// 队列并发热调（P4）：管理器持各 River 客户端，PUT /api/queue/capacity 运行期
+	// 换容量（Queues().Remove+Add，受并发预算钳制）；通用队列在路由注册时挂入。
+	// 只加装配：启动顺序与优雅停机链不动，worker 角色（上方已 return）不装配。
+	service.InitQueueCapacityManager(cfg, budget, taskExecutor)
 
 	// Setup router with WebSocket hub
 	r := router.SetupRouterWithWebSocket(wsHub, nodeHub)

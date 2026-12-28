@@ -112,9 +112,9 @@ export interface ProgressDetails {
 export interface ModuleProgress {
   status: string      // pending, running, completed
   progress: number    // 0-100
-  total: number       // 总项目数
-  processed: number   // 已处理项目数
-  output: number      // 输出项目数
+  total: number       // 总条目数
+  processed: number   // 已处理条目数
+  output: number      // 输出条目数
 }
 
 export interface TaskConfig {
@@ -145,6 +145,10 @@ export interface TaskConfig {
   // 扫描节奏（除漏洞扫描外全模块生效）
   rate_per_sec?: number
   target_delay_ms?: number
+  // 跳过 CDN（models.TaskConfig.SkipCDN）：undefined = 未配置（沿用执行器
+  // 默认跳过）；false = 不跳过，探测直达 CDN 边缘节点，请求量与误报放大，
+  // 策略页深度全量档确认后才写（UI-DESIGN §6.6）
+  skip_cdn?: boolean
   // 爬虫保护：每站页数 / 深度上限（留空用引擎默认 100 页 / 3 层）
   max_pages?: number
   max_depth?: number
@@ -168,6 +172,17 @@ export interface TaskLog {
   level: 'info' | 'warn' | 'error' | 'debug'
   message: string
   timestamp: string
+}
+
+// 任务统计（GET /tasks/stats，repo.StatusCounts 按 status 聚合）。
+// paused / cancelled 只出现在 by_status 里，前端统一从 by_status 读。
+export interface TaskStats {
+  total: number
+  running: number
+  completed: number
+  failed: number
+  pending: number
+  by_status: Record<string, number>
 }
 
 export interface TaskTemplate {
@@ -228,6 +243,9 @@ export const taskApi = {
       data: transformTask(response.data),
     }
   },
+
+  // 指标卡数据源（UI-DESIGN §6.9）：按状态聚合的任务计数
+  getStats: (): Promise<ApiResponse<TaskStats>> => api.get('/tasks/stats'),
 
   createTask: (data: {
     name: string
@@ -387,5 +405,44 @@ export const templateApi = {
     name: string
     targets: string[]
     target_type: string
+    /** 可选：只保留模板里的这些模块（必须是模板模块集的子集）；不传＝原样拷贝模板配置 */
+    scan_types?: string[]
   }): Promise<ApiResponse<{ id: string }>> => api.post('/tasks/from-template', data),
+}
+
+// ---- 任务全维度导出（P2 多维导出，后端 api/export_handler.go）----
+// GET /api/exports/tasks/:id.xlsx：概览/站点/子域/IP/服务/证书/文件泄露/WIH/漏洞 九表工作簿，
+// 无查询参数；业务错误约定 HTTP 200 + code≠0（数据层错误 code 1007）。
+
+export const taskExportApi = {
+  /** xlsx 导出地址（axios baseURL 已含 /api）；24 位十六进制 ID，.xlsx 后缀由后端剥掉校验 */
+  url: (taskId: string) => `/exports/tasks/${encodeURIComponent(taskId)}.xlsx`,
+
+  /**
+   * 任务全维度工作簿下载：走 api 实例带 Authorization 拿 blob 再触发保存，
+   * 避免浏览器直接打开 JSON 错误页（同 sentinel / reports 导出套路）。
+   * 业务错误是 HTTP 200 + code≠0，responseType:'blob' 时拦截器认不出 JSON 体，
+   * 借 xlsx 的 zip 魔数（PK）区分：非 PK 开头按错误体解析后抛 message。
+   */
+  exportXlsx: async (taskId: string): Promise<void> => {
+    const blob = await api.get<unknown, Blob>(taskExportApi.url(taskId), { responseType: 'blob' })
+    const head = await blob.slice(0, 2).text()
+    if (head !== 'PK') {
+      let message = '导出失败'
+      try {
+        const body = JSON.parse(await blob.text()) as { message?: string }
+        if (body.message) message = body.message
+      } catch {
+        // 非 JSON 错误体（空响应等），走默认文案
+      }
+      throw new Error(message)
+    }
+    // 文件名与后端 Content-Disposition 同形：task-<id>-<时间戳>.xlsx
+    const ts = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '')
+    const a = document.createElement('a')
+    a.href = window.URL.createObjectURL(blob)
+    a.download = `task-${taskId}-${ts}.xlsx`
+    a.click()
+    window.URL.revokeObjectURL(a.href)
+  },
 }

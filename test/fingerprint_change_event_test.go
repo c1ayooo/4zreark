@@ -27,7 +27,7 @@ func TestFingerprintChangeEvent(t *testing.T) {
 		Code: "fpchg" + suffix, Name: "fingerprint change test",
 	})
 	if err != nil {
-		t.Fatalf("创建测试项目失败: %v", err)
+		t.Fatalf("创建测试资产组失败: %v", err)
 	}
 	t.Cleanup(func() {
 		for _, name := range []string{ruleAlpha, ruleBeta} {

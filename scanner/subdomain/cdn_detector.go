@@ -2,7 +2,6 @@ package subdomain
 
 import (
 	"context"
-	"github.com/c1ayooo/4zreark/internal/useragent"
 	"net"
 	"net/http"
 	"regexp"
@@ -12,6 +11,8 @@ import (
 
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/recon/cdnmatch"
+	"github.com/c1ayooo/4zreark/internal/safehttp"
+	"github.com/c1ayooo/4zreark/internal/useragent"
 )
 
 // CDNResult represents CDN detection result
@@ -41,8 +42,16 @@ type CDNDetector struct {
 func NewCDNDetector() *CDNDetector {
 	return &CDNDetector{
 		Timeout: 10 * time.Second,
+		// 审计 M3：响应头探测是对目标的主动 HTTP 请求，走 safehttp 连接级
+		// 校验（scan 档禁环回/链路本地/云元数据），与其它采集模块同口径。
 		HTTPClient: &http.Client{
 			Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        16,
+				MaxIdleConnsPerHost: 4,
+				IdleConnTimeout:     60 * time.Second,
+				DialContext:         safehttp.NewDialer(safehttp.ModeScan, 10*time.Second).DialContext,
+			},
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -218,7 +227,7 @@ func (d *CDNDetector) checkCNAME(domain string) ([]string, string) {
 	if err == nil && cname != "" {
 		cname = strings.TrimSuffix(cname, ".")
 		cnames = append(cnames, cname)
-		if r := cdnmatch.Classify(cname, nil); r.EdgeType != "" {
+		if r := cdnmatch.Classify(cname, nil); cdnmatch.BlocksScan(r) {
 			cdnName = r.EdgeName
 		}
 	}
@@ -314,7 +323,7 @@ func (d *CDNDetector) checkIPRange(domain string) ([]string, string) {
 			ips = append(ips, ipv4.String())
 		}
 	}
-	if r := cdnmatch.Classify("", ips); r.EdgeType != "" {
+	if r := cdnmatch.Classify("", ips); cdnmatch.BlocksScan(r) {
 		cdnName = r.EdgeName
 	}
 
@@ -466,7 +475,7 @@ func (d *CDNDetector) IsCDNIP(ip string) (bool, string) {
 	if net.ParseIP(ip) == nil {
 		return false, ""
 	}
-	if r := cdnmatch.Classify("", []string{ip}); r.EdgeType != "" {
+	if r := cdnmatch.Classify("", []string{ip}); cdnmatch.BlocksScan(r) {
 		return true, r.EdgeName
 	}
 
@@ -474,7 +483,7 @@ func (d *CDNDetector) IsCDNIP(ip string) (bool, string) {
 	names, err := net.LookupAddr(ip)
 	if err == nil {
 		for _, name := range names {
-			if r := cdnmatch.Classify(name, nil); r.EdgeType != "" {
+			if r := cdnmatch.Classify(name, nil); cdnmatch.BlocksScan(r) {
 				return true, r.EdgeName
 			}
 		}

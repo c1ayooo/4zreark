@@ -26,7 +26,7 @@ func TestIntelMatchEngineIntegration(t *testing.T) {
 	if err := pool.QueryRow(ctx,
 		`INSERT INTO projects (code, name) VALUES ($1, $2) RETURNING id`,
 		"it-match-"+tag, "命中我方测试-"+tag).Scan(&projectID); err != nil {
-		t.Fatalf("建项目失败: %v", err)
+		t.Fatalf("建资产组失败: %v", err)
 	}
 	if err := pool.QueryRow(ctx,
 		`INSERT INTO sites (project_id, site_key, host, value) VALUES ($1, $2, $3, $4) RETURNING id`,

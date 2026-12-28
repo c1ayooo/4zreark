@@ -66,8 +66,10 @@ type Options struct {
 	// TemplatesRoot 动态解析模板物化根目录（调用方传入，如 Recall 侧的
 	// poc-cache 物化产物目录）。引擎从这里加载已召回的模板文件。
 	TemplatesRoot func() string
-	// ProxyURLFunc 动态读取引擎执行的出站代理（nil/空 = 直连）。
-	ProxyURLFunc func() string
+	// ProxyURLFunc 动态读取引擎执行的出站代理；入参是本次任务的目标（nil / 空返回值 =
+	// 直连）。带目标是为了出口旁路判定：scan 域配了节点 / 轮转策略时，内网段字面 IP 与
+	// 自定义 NO_PROXY 命中的目标必须直连（内网资产不该经外部代理节点出网）。
+	ProxyURLFunc func(target string) string
 	// Recall 模板召回（确定性边 + catalog 映射 + severity/http 过滤）。
 	Recall func(ctx context.Context, projectID, product string) ([]TemplateRef, error)
 	// Severities 动态读取参与自动验证的严重级集合（与模板灌库同源：

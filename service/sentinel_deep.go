@@ -164,10 +164,25 @@ func runDeepAnalysis(ctx context.Context, j *SentinelJudge, findingID, commitID 
 		reasoning = judgment.Reasoning
 	}
 
+	// 审计技能：沿用产出这条发现的判定实际注入的技能（取判定记录的 skills_used，按发现自己的
+	// judgment_id 精确取），判定没有记录时按同一选择器、同一上限从 diff 重新选。
+	// 没有技能入选就不加技能段落，深审照常进行——没有默认技能。
+	var recorded []repo.JudgmentSkill
+	if f.JudgmentID != nil {
+		if judgment, jerr := store.GetJudgmentByID(ctx, *f.JudgmentID); jerr == nil {
+			recorded = judgment.SkillsUsed
+		}
+	}
+	diffFiles := ParseDiff(commit.Diff)
+	skills := deepAnalysisSkills(ctx, recorded, diffFiles)
+	if len(skills) > 0 {
+		log.Printf("[Sentinel] 深审沿用判定技能 finding=%d commit=%d: %s", findingID, commitID, selectedSkillNames(skills))
+	}
+
 	// 从 diff 解析变更文件，读全文（跳过删除的文件），最多 deepMaxFiles 个。
 	src := NewSentinelSource(j.sentCfg)
 	var files []string
-	for _, fc := range ParseDiff(commit.Diff) {
+	for _, fc := range diffFiles {
 		if fc.IsDeleted || fc.Path == "" {
 			continue
 		}
@@ -199,19 +214,28 @@ func runDeepAnalysis(ctx context.Context, j *SentinelJudge, findingID, commitID 
 		}
 		return nil, fmt.Errorf("构建模型失败: %w", err)
 	}
+	// 技能调用记录与判定同款：调用前落「运行中」，结束回填（source=judge_deep，与判定分开统计）。
+	usage := startJudgeSkillUsage(ctx, skills, skillUsageSourceJudgeDeep, live.cfg.Model)
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(live.cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
 	msg, err := cm.Generate(callCtx, []*schema.Message{
-		schema.SystemMessage(deepAnalysisSystemPrompt),
+		schema.SystemMessage(deepAnalysisSystemPrompt + deepSkillPromptSuffix(skills)),
 		schema.UserMessage(deepAnalysisUserPrompt(f, commit, reasoning, fileBlocks.String())),
 	})
 	if err != nil {
+		finishJudgeSkillUsage(usage, "error", 0, 0, err.Error(), live.cfg.Model)
 		return nil, fmt.Errorf("模型调用失败: %w", llm.Classify(err))
 	}
 	content := strings.TrimSpace(msg.Content)
 	if content == "" {
+		finishJudgeSkillUsage(usage, "error", 0, 0, "模型返回空内容", live.cfg.Model)
 		return nil, errors.New("模型返回空内容")
 	}
+	tokensIn, tokensOut := 0, 0
+	if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
+		tokensIn, tokensOut = msg.ResponseMeta.Usage.PromptTokens, msg.ResponseMeta.Usage.CompletionTokens
+	}
+	finishJudgeSkillUsage(usage, "finished", tokensIn, tokensOut, "", live.cfg.Model)
 	return AddFindingArtifact(ctx, findingID, "report", deepAnalysisTitle, content)
 }
 

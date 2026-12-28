@@ -126,6 +126,8 @@ func moduleCategory(module string) string {
 		return "sensitive"
 	case "VulnScan":
 		return "vuln_scan"
+	case "WeakCred":
+		return "weak_cred"
 	}
 	return "system"
 }
@@ -138,6 +140,7 @@ func stageLabel(module string) string {
 		"Fingerprint": "指纹识别", "Crawler": "Web 爬虫",
 		"DirScan": "目录扫描", "Sensitive": "敏感信息",
 		"VulnScan": "漏洞扫描", "JSAudit": "JS 审计",
+		"WeakCred": "弱口令验证",
 	}
 	if l, ok := labels[module]; ok {
 		return l

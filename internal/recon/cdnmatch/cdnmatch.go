@@ -155,7 +155,8 @@ func mustCIDR(cidr, edgeType, edgeName string) struct {
 	}{network: network, Result: Result{EdgeType: edgeType, EdgeName: edgeName}}
 }
 
-// Classify 综合判定：CNAME 后缀优先（品牌域最可信），其次 IP 段。
+// Classify 综合判定：CNAME 后缀优先（品牌域最可信），其次内置精选 IP 段，
+// 最后外部 IP 段索引（cdncheck 数据，见 sources.go）。
 // cname 与 ips 任一命中即返回命中结论；全不命中返回零值 Result（local）。
 func Classify(cname string, ips []string) Result {
 	cname = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cname), "."))
@@ -192,7 +193,23 @@ func Classify(cname string, ips []string) Result {
 			}
 		}
 	}
+	// 内置精选表未命中：查外部 IP 段索引（cdncheck 数据，见 sources.go）。
+	// 覆盖国内 CDN / WAF 厂商与云厂商网段；IPv6 也在索引里。
+	for _, ipStr := range ips {
+		if r, ok := classifyBySources(ipStr); ok {
+			return r
+		}
+	}
 	return Result{}
+}
+
+// BlocksScan 判定一个分类结论是否应阻断端口扫描：只有 CDN/WAF 算边缘
+// 覆盖。云厂商 IP（AWS/Azure/GCP/阿里云 ECS…）上的站点是直连的，必须
+// 照常扫端口——外部索引引入十余万云段之后，拿「任何 EdgeType」当阻断
+// 门槛会让云上资产整体漏扫（扩表当天实测复现的行为回归）。
+// cloud 结论仍会进评分（repo.edgeTypeFor）与展示，只是不拦扫描。
+func BlocksScan(r Result) bool {
+	return r.EdgeType == "cdn" || r.EdgeType == "waf"
 }
 
 // Override 外部覆盖条目（configs/cdn-suffixes.json）：同 suffix 覆盖内置结论，

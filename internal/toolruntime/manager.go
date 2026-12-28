@@ -478,7 +478,7 @@ func (m *Manager) Status(ctx context.Context) []ToolStatus {
 		}
 		status.UpdateAvailable = m.newerAvailable(st) && st.PinnedVersion == ""
 		if !status.InProject && status.Path != "" && status.StatusNote == "" {
-			status.StatusNote = "当前使用环境外部工具（PATH/覆盖）；平台项目内未安装，自动补装会装到项目目录"
+			status.StatusNote = "当前使用环境外部工具（PATH/覆盖）；平台内置目录未安装，自动补装会装到内置目录"
 		}
 		out = append(out, status)
 	}
@@ -601,7 +601,7 @@ func (m *Manager) EnsureInstalled(ctx context.Context, name string) (string, err
 
 	st := m.loadState(ctx, name)
 	if !st.AutoUpdate {
-		return "", fmt.Errorf("%s 未安装到项目内且 auto_update 关闭", name)
+		return "", fmt.Errorf("%s 未安装到平台内置目录且 auto_update 关闭", name)
 	}
 	if _, err := m.install(ctx, name, st.PinnedVersion, false); err != nil {
 		// 补装失败但 PATH 仍可用：降级使用系统版本，不阻断扫描。

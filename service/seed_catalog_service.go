@@ -44,7 +44,7 @@ func (s *SeedCatalogService) Capabilities() *SeedCapabilities {
 			{
 				Kind: "domain", Label: "域名", Static: true, Supported: true,
 				Defaults: map[string]any{"ports": []int{443}},
-				Note:     "静态展开取项目内已归并站点的入口；项目内没有站点时回落根域 443",
+				Note:     "静态展开取资产组内已归并站点的入口；资产组内没有站点时回落根域 443",
 			},
 			{
 				Kind: "cidr", Label: "网段", Static: true, Supported: true,

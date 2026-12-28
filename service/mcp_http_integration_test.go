@@ -51,7 +51,7 @@ func TestMCPHTTPIntegration(t *testing.T) {
 	var projectID int64
 	if err := repo.Default().Pool().QueryRow(ctx,
 		`SELECT id FROM projects ORDER BY id LIMIT 1`).Scan(&projectID); err != nil {
-		t.Skipf("库里没有项目，跳过: %v", err)
+		t.Skipf("库里没有资产组，跳过: %v", err)
 	}
 
 	gin.SetMode(gin.TestMode)
@@ -183,15 +183,15 @@ func TestMCPHTTPIntegration(t *testing.T) {
 		}
 	}
 	if isErr, text, _ := call(boundKey, 5, "create_project", map[string]any{"code": "x", "name": "x"}); !isErr || !strings.Contains(text, "projects:write") {
-		t.Fatalf("只读 key 建项目应被 scope 拒绝，实际 isErr=%v text=%s", isErr, text)
+		t.Fatalf("只读 key 建资产组应被 scope 拒绝，实际 isErr=%v text=%s", isErr, text)
 	}
-	if isErr, text, _ := call(boundKey, 6, "list_vulnerabilities", map[string]any{}); !isErr || !strings.Contains(text, "全部项目") {
+	if isErr, text, _ := call(boundKey, 6, "list_vulnerabilities", map[string]any{}); !isErr || !strings.Contains(text, "全部资产组") {
 		t.Fatalf("绑定 key 调漏洞工具应被拒绝，实际 isErr=%v text=%s", isErr, text)
 	}
 	// 目标不在项目资产/种子范围内时，扫描应在发请求前被拦截。
 	if isErr, text, _ := call(boundKey, 7, "scan_ports", map[string]any{
 		"target": fmt.Sprintf("mcp-it-%d.invalid", time.Now().UnixNano()),
-	}); !isErr || !strings.Contains(text, "不在该项目的资产/种子范围内") {
+	}); !isErr || !strings.Contains(text, "不在该资产组的资产/种子范围内") {
 		t.Fatalf("越界扫描目标应被拒绝，实际 isErr=%v text=%s", isErr, text)
 	}
 

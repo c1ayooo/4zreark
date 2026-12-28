@@ -23,7 +23,7 @@ func TestProjectLifecycleAndSeedRestart(t *testing.T) {
 		Name: "project ops test",
 	})
 	if err != nil {
-		t.Fatalf("创建测试项目失败: %v", err)
+		t.Fatalf("创建测试资产组失败: %v", err)
 	}
 	actor := fmt.Sprintf("pops-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
@@ -47,7 +47,7 @@ func TestProjectLifecycleAndSeedRestart(t *testing.T) {
 		t.Fatalf("采集态站点/记录/入口计数不符: %+v", state)
 	}
 	if state.Seeds != 0 || state.Plans != 0 || state.Runs != 0 {
-		t.Fatalf("空项目种子/计划/批次应为 0: %+v", state)
+		t.Fatalf("空资产组种子/计划/批次应为 0: %+v", state)
 	}
 
 	seeds := r.Seeds()
@@ -112,7 +112,7 @@ func TestProjectLifecycleAndSeedRestart(t *testing.T) {
 		t.Fatalf("错误 confirm_code 应被拒绝，实际 %v", err)
 	}
 	if _, err := projOps.CollectionState(ctx, project.ID); err != nil {
-		t.Fatalf("确认码失败后项目不应被删除: %v", err)
+		t.Fatalf("确认码失败后资产组不应被删除: %v", err)
 	}
 
 	// 导入回执没有外键，删除项目时必须显式清理。
@@ -128,7 +128,7 @@ func TestProjectLifecycleAndSeedRestart(t *testing.T) {
 		t.Fatalf("删除回执计数不符: %+v", del)
 	}
 	if _, err := projOps.CollectionState(ctx, project.ID); !errors.Is(err, repo.ErrNotFound) {
-		t.Fatalf("删除后项目应不存在，实际 %v", err)
+		t.Fatalf("删除后资产组应不存在，实际 %v", err)
 	}
 	var batches int
 	if err := r.Pool().QueryRow(ctx,
@@ -136,7 +136,7 @@ func TestProjectLifecycleAndSeedRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if batches != 0 {
-		t.Fatalf("删除项目应清理导入回执，实际剩 %d 条", batches)
+		t.Fatalf("删除资产组应清理导入回执，实际剩 %d 条", batches)
 	}
 
 	var logs int
@@ -146,6 +146,6 @@ func TestProjectLifecycleAndSeedRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if logs < 2 {
-		t.Fatalf("项目删除与计划重建都应落审计，实际 %d 条", logs)
+		t.Fatalf("资产组删除与计划重建都应落审计，实际 %d 条", logs)
 	}
 }

@@ -14,6 +14,8 @@ package brute
 import (
 	"context"
 	"fmt"
+	"math/rand"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +55,8 @@ type Stats struct {
 	Resolved         int    `json:"resolved"`          // 解析成功数(过滤前)
 	Wildcard         bool   `json:"wildcard"`          // 检出泛解析
 	WildcardFiltered int    `json:"wildcard_filtered"` // 因泛解析基线被剔除的命中数
+	ParentProbed     int    `json:"parent_probed"`     // 父域复测发起的随机探针数
+	ParentFiltered   int    `json:"parent_filtered"`   // 因父域级泛解析被剔除的命中数
 	Hits             int    `json:"hits"`              // 最终命中
 }
 
@@ -245,5 +249,202 @@ func Brute(ctx context.Context, domain string, opts Options) ([]Hit, *Stats, err
 		hits = append(hits, Hit{Name: r.name, IPs: r.ans.IPs, CNAME: r.ans.CNAME})
 	}
 	stats.Hits = len(hits)
+	hits = filterParentWildcards(ctx, pool, lm, hits, domain, stats)
+	stats.Hits = len(hits)
 	return hits, stats, nil
+}
+
+// 父域级泛解析复测参数（§3.3「泛解析父域级探测」）：
+//   - 只对命中 ≥ parentWildcardMinHits 个子域的中间父域复测——命中太少的
+//     父域不值得花探针；
+//   - 每个父域发 parentWildcardProbesPer 个随机探针，整任务探针预算
+//     parentWildcardProbeBudget 封顶（对齐 ARL 的 200 上限与预算纪律）；
+//   - 判定规则：探针解析出的 CNAME/IP 与该父域下命中记录值池的交集比例
+//     ≥ 0.5 才判父域泛解析——泛解析应答必须能「解释」命中的存在，父域
+//     指向别处（停放页/独立泛解析）时不误杀真实子域。
+const (
+	parentWildcardMinHits      = 3
+	parentWildcardProbesPer    = 3
+	parentWildcardProbeBudget  = 200
+	parentWildcardIntersectNum = 1 // 交集比例阈值 1/2
+	parentWildcardIntersectDen = 2
+)
+
+// parentOf 去掉最左一个 label 得到中间父域；没有中间层返回空串。
+// mail.example.com → example.com；a.b.example.com → b.example.com。
+func parentOf(name string) string {
+	i := strings.IndexByte(name, '.')
+	if i < 0 {
+		return ""
+	}
+	return name[i+1:]
+}
+
+// clusterParents 按父域聚簇命中，返回子域命中数 ≥ minHits 的父域，
+// 按命中数降序（同数按字典序，保证复测顺序确定、可复现）。
+// 父域本身等于爆破主域的跳过——base 域已在第 1 步探测过。
+func clusterParents(hits []Hit, base string, minHits int) []string {
+	count := make(map[string]int)
+	for _, h := range hits {
+		p := parentOf(h.Name)
+		if p == "" || p == base {
+			continue
+		}
+		count[p]++
+	}
+	type pc struct {
+		name  string
+		count int
+	}
+	var cand []pc
+	for p, n := range count {
+		if n >= minHits {
+			cand = append(cand, pc{p, n})
+		}
+	}
+	sort.Slice(cand, func(i, j int) bool {
+		if cand[i].count != cand[j].count {
+			return cand[i].count > cand[j].count
+		}
+		return cand[i].name < cand[j].name
+	})
+	out := make([]string, 0, len(cand))
+	for _, c := range cand {
+		out = append(out, c.name)
+	}
+	return out
+}
+
+// hitValueSet 单条命中的可比较值集：全部 IP + CNAME 链目标。
+func hitValueSet(h Hit) map[string]bool {
+	set := make(map[string]bool, len(h.IPs)+1)
+	for _, ip := range h.IPs {
+		set[ip] = true
+	}
+	if h.CNAME != "" {
+		set[h.CNAME] = true
+	}
+	return set
+}
+
+// probeParentWildcard 对父域发 n 个随机探针，返回探针值基线（IP∪CNAME）
+// 与解析成功数。探针走与字典解析相同的限速通道。
+func probeParentWildcard(ctx context.Context, pool *dnsres.Pool, parent string, n int, lm *limiter) (map[string]bool, int) {
+	values := make(map[string]bool)
+	resolved := 0
+	for i := 0; i < n; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := lm.wait(ctx); err != nil {
+			break
+		}
+		ans, err := pool.Resolve(ctx, randomProbeLabel()+"."+parent)
+		if err != nil || ans == nil {
+			continue
+		}
+		if len(ans.IPs) == 0 && ans.CNAME == "" {
+			continue // NXDOMAIN 等无值应答不计探针命中
+		}
+		resolved++
+		for _, ip := range ans.IPs {
+			values[ip] = true
+		}
+		if ans.CNAME != "" {
+			values[ans.CNAME] = true
+		}
+	}
+	return values, resolved
+}
+
+// filterParentWildcards 对命中 ≥parentWildcardMinHits 的中间父域做泛解析
+// 复测：随机探针值与命中值池交集 ≥1/2 判该父域为泛解析区，把值全部落在
+// 探针基线内的命中剔除。探针总预算封顶，随时响应 ctx 取消。
+// 深层泛解析区（如 *.dev.example.com）在 base 域探测里不可见——随机探针落
+// 在 base 上不解析，而字典命中恰好在深层全指向同一台服务器。
+func filterParentWildcards(ctx context.Context, pool *dnsres.Pool, lm *limiter, hits []Hit, base string, stats *Stats) []Hit {
+	if len(hits) == 0 {
+		return hits
+	}
+	parents := clusterParents(hits, base, parentWildcardMinHits)
+	if len(parents) == 0 {
+		return hits
+	}
+	// 每个父域的命中值池
+	valuePools := make(map[string]map[string]bool, len(parents))
+	for _, h := range hits {
+		p := parentOf(h.Name)
+		if _, ok := valuePools[p]; !ok {
+			valuePools[p] = make(map[string]bool)
+		}
+		for v := range hitValueSet(h) {
+			valuePools[p][v] = true
+		}
+	}
+	// 复测：判定为泛解析的父域记录其探针基线
+	baselines := make(map[string]map[string]bool, len(parents))
+	budget := parentWildcardProbeBudget
+	for _, parent := range parents {
+		if budget <= 0 || ctx.Err() != nil {
+			break
+		}
+		n := parentWildcardProbesPer
+		if n > budget {
+			n = budget
+		}
+		budget -= n
+		stats.ParentProbed += n
+		values, _ := probeParentWildcard(ctx, pool, parent, n, lm)
+		if len(values) == 0 {
+			continue // 父域非泛解析区：命中保留
+		}
+		intersect, total := 0, 0
+		for v := range values {
+			total++
+			if valuePools[parent][v] {
+				intersect++
+			}
+		}
+		if intersect*parentWildcardIntersectDen < total*parentWildcardIntersectNum {
+			continue // 交集不足 1/2：泛解析应答解释不了这些命中，保留
+		}
+		baselines[parent] = values
+	}
+	if len(baselines) == 0 {
+		return hits
+	}
+	out := hits[:0:0]
+	for _, h := range hits {
+		bl, judged := baselines[parentOf(h.Name)]
+		if judged && allValuesIn(hitValueSet(h), bl) {
+			stats.ParentFiltered++
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// allValuesIn a 的全部值都在 b 里。
+func allValuesIn(a, b map[string]bool) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for v := range a {
+		if !b[v] {
+			return false
+		}
+	}
+	return true
+}
+
+const probeLabelAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// randomProbeLabel 父域复测的随机 label（与字典词几乎不可能撞名）。
+func randomProbeLabel() string {
+	b := make([]byte, 12)
+	for i := range b {
+		b[i] = probeLabelAlphabet[rand.Intn(len(probeLabelAlphabet))]
+	}
+	return string(b)
 }

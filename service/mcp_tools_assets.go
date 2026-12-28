@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/c1ayooo/4zreark/repo"
 )
@@ -14,8 +15,8 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "list_projects",
-				Title:       "列出可访问项目",
-				Description: "列出当前 API key 可访问的项目。绑定项目的 key 只会返回该项目；未绑定的 key 返回全部项目。",
+				Title:       "列出可访问资产组",
+				Description: "列出当前 API key 可访问的资产组。绑定资产组的 key 只会返回该资产组；未绑定的 key 返回全部资产组。",
 				InputSchema: inputSchema(map[string]any{}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -27,10 +28,10 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "get_project",
-				Title:       "项目详情",
-				Description: "读取项目资料与资产计数（资产数、原始记录数、失联数、种子数等）。绑定项目的 key 可省略 project_id。",
+				Title:       "资产组详情",
+				Description: "读取资产组资料与资产计数（资产数、原始记录数、失联数、种子数等）。绑定资产组的 key 可省略 project_id。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
 				}),
 				Annotations: readOnlyAnnotations(),
 			},
@@ -42,19 +43,9 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "list_assets",
-				Title:       "查询项目资产",
-				Description: "按项目分页查询归并后的资产。kind 选择粒度（site/domain/ip/record），catalog 选择是否只看已确认资产，view 切换线索/接口/爬虫/失联视图，q 支持平台 DSL 查询（记录级字段 url/method/content_type/source/is_interface 在站点粒度按「带此类记录」过滤）。",
-				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
-					"q":          map[string]any{"type": "string", "description": "查询串，平台 DSL（如 host=\"example.com\"、status_code=\"200\"、app=\"nginx\"、source=\"katana\"、is_interface=\"true\"、method=\"POST\"）"},
-					"kind":       map[string]any{"type": "string", "enum": []string{"site", "domain", "ip", "record"}, "default": "site", "description": "资产粒度；record=原始记录（不归并）"},
-					"catalog":    map[string]any{"type": "string", "enum": []string{"all", "verified", "candidates"}, "default": "all", "description": "是否只看已确认资产"},
-					"view":       map[string]any{"type": "string", "enum": []string{"", "clues", "candidates", "lost", "interfaces", "crawler"}, "description": "视图：线索/候选/失联/接口候选/爬虫发现，留空为全部"},
-					"site_group": map[string]any{"type": "boolean", "default": true, "description": "true=按站点归并；false=展开到入口（仅 kind=site）"},
-					"sort":       map[string]any{"type": "string", "enum": []string{"first_seen", "risk"}, "description": "排序：first_seen（默认）或 risk"},
-					"page":       map[string]any{"type": "integer", "minimum": 1, "default": 1},
-					"page_size":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
-				}),
+				Title:       "查询资产组资产",
+				Description: "按资产组分页查询归并后的资产。kind 选择粒度（" + strings.Join(assetSearchKindEnum, "/") + "），catalog 选择是否只看已确认资产，view 切换线索/接口/爬虫/失联视图，q 支持平台 DSL 查询（记录级字段 url/method/content_type/source/is_interface 在站点粒度按「带此类记录」过滤）。" + assetSearchKindNote + " P5 起与 search_assets 为同一实现，两者可互换。",
+				InputSchema: assetSearchInputSchema(),
 				Annotations: readOnlyAnnotations(),
 			},
 			Scopes: []string{ScopeAssetsRead},
@@ -97,9 +88,9 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "list_events",
 				Title:       "变更时间线",
-				Description: "读取资产变更事件（首次发现、属性变化、验证结果等）。绑定项目的 key 只能看到该项目的事件。",
+				Description: "读取资产变更事件（首次发现、属性变化、验证结果等）。绑定资产组的 key 只能看到该资产组的事件。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略；全项目 key 省略表示全部"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略；全资产组 key 省略表示全部"},
 					"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
 				}),
 				Annotations: readOnlyAnnotations(),
@@ -113,9 +104,9 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "import_assets",
 				Title:       "导入资产",
-				Description: "把一批原始记录写入项目并归并到站点。写操作，会新增/更新资产与事件。records 每条至少包含 host，可选 port、protocol、value、status_code、title、ip、evidence。",
+				Description: "把一批原始记录写入资产组并归并到站点。写操作，会新增/更新资产与事件。records 每条至少包含 host，可选 port、protocol、value、status_code、title、ip、evidence。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
 					"source":     map[string]any{"type": "string", "description": "来源标识，默认 api", "default": "api"},
 					"records": map[string]any{
 						"type": "array", "minItems": 1, "maxItems": 5000,
@@ -195,7 +186,7 @@ func (s *MCPService) assetTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "archive_lost",
 				Title:       "归档失联资产",
-				Description: "复核失联站点并归档仍不可达的资产。会发起真实探测；仅「全部项目」的 key 可用。建议先 dry_run=true 预演。",
+				Description: "复核失联站点并归档仍不可达的资产。会发起真实探测；仅「全部资产组」的 key 可用。建议先 dry_run=true 预演。",
 				InputSchema: inputSchema(map[string]any{
 					"days":    map[string]any{"type": "integer", "minimum": 1, "default": 30},
 					"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 5000, "default": 100},
@@ -233,13 +224,13 @@ func (s *MCPService) listProjects(ctx context.Context, key *repo.APIKey) *mcpToo
 	if key.ProjectID != nil {
 		p, err := s.assets.GetProject(ctx, *key.ProjectID)
 		if err != nil {
-			return toolError("读取项目失败: " + err.Error())
+			return toolError("读取资产组失败: " + err.Error())
 		}
 		return toolOK(map[string]any{"items": []*repo.Project{p}, "total": 1})
 	}
 	items, err := s.assets.ListProjects(ctx)
 	if err != nil {
-		return toolError("读取项目列表失败: " + err.Error())
+		return toolError("读取资产组列表失败: " + err.Error())
 	}
 	return toolOK(map[string]any{"items": items, "total": len(items)})
 }
@@ -257,32 +248,155 @@ func (s *MCPService) getProject(ctx context.Context, key *repo.APIKey, raw json.
 	}
 	p, err := s.assets.GetProject(ctx, projectID)
 	if errors.Is(err, repo.ErrNotFound) {
-		return toolError("项目不存在或不在该 API key 的授权范围内")
+		return toolError("资产组不存在或不在该 API key 的授权范围内")
 	}
 	if err != nil {
-		return toolError("读取项目失败: " + err.Error())
+		return toolError("读取资产组失败: " + err.Error())
 	}
 	return toolOK(p)
 }
 
-func (s *MCPService) listAssets(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
-	var args struct {
-		ProjectID *int64 `json:"project_id"`
-		Q         string `json:"q"`
-		Kind      string `json:"kind"`
-		Catalog   string `json:"catalog"`
-		View      string `json:"view"`
-		SiteGroup *bool  `json:"site_group"`
-		Sort      string `json:"sort"`
-		Page      int    `json:"page"`
-		PageSize  int    `json:"page_size"`
+// assetSearchKindEnum 是 list_assets / search_assets 的 kind 全集：前四档走既有
+// AssetService.ListAssets（行为与 P5 之前完全一致），后六档走 P2 资产维度页签的同款
+// 仓储方法（repo.AssetDimensionsRepo）。扩展只增不改：既有调用方传原参数结果不变。
+var assetSearchKindEnum = []string{"site", "domain", "ip", "record", "service", "cert", "fileleak", "cip", "statfinger", "wih"}
+
+// assetDimensionKinds 是走维度仓储的 kind → 中文名。这些维度按资产组（project_id）查看，
+// 不跨项目（与 P2 维度端点同一口径），所以绑定项目的 key 固定自己的项目、未绑定的 key 必须传 project_id。
+var assetDimensionKinds = map[string]string{
+	"service":    "服务",
+	"cert":       "证书",
+	"fileleak":   "文件泄露",
+	"cip":        "C 段",
+	"statfinger": "指纹统计",
+	"wih":        "WIH",
+}
+
+// assetSearchKindNote 是新增 kind 的参数口径，两个工具的描述共用。
+const assetSearchKindNote = "kind=site/domain/ip/record 时 q 为平台 DSL，可用 catalog/view/site_group/sort；" +
+	"kind=service/cert/fileleak/cip/statfinger/wih 时 q 为模糊关键字（不解析 DSL），catalog/view/site_group/sort 被忽略，" +
+	"改用各维度自己的筛选参数：service→service/product/version，cert→org/expiring_days，fileleak→severity/file_type，wih→verified，cip→cidr，statfinger→category/enabled。" +
+	"返回 items/total/page/page_size/kind（维度档 page_size 上限 100）。"
+
+// assetSearchArgs 是 list_assets / search_assets 的入参。前九个字段是 list_assets 的既有参数，
+// 原样保留；其后是 P5 为维度 kind 补的筛选参数（只对对应 kind 生效，其余 kind 忽略）。
+type assetSearchArgs struct {
+	ProjectID *int64 `json:"project_id"`
+	Q         string `json:"q"`
+	Kind      string `json:"kind"`
+	Catalog   string `json:"catalog"`
+	View      string `json:"view"`
+	SiteGroup *bool  `json:"site_group"`
+	Sort      string `json:"sort"`
+	Page      int    `json:"page"`
+	PageSize  int    `json:"page_size"`
+
+	// 维度筛选（P5）
+	Service      string `json:"service"`
+	Product      string `json:"product"`
+	Version      string `json:"version"`
+	Org          string `json:"org"`
+	ExpiringDays int    `json:"expiring_days"`
+	Severity     string `json:"severity"`
+	FileType     string `json:"file_type"`
+	CIDR         string `json:"cidr"`
+	Category     string `json:"category"`
+	Verified     *bool  `json:"verified"`
+	Enabled      *bool  `json:"enabled"`
+}
+
+// assetSearchInputSchema 是 list_assets 与 search_assets 共用的入参 schema（同一实现，同一份参数）。
+func assetSearchInputSchema() map[string]any {
+	return inputSchema(map[string]any{
+		"project_id":    map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
+		"q":             map[string]any{"type": "string", "description": "查询串：site/domain/ip/record 为平台 DSL（如 host=\"example.com\"、status_code=\"200\"、app=\"nginx\"、source=\"katana\"、is_interface=\"true\"、method=\"POST\"）；维度 kind 为模糊关键字"},
+		"kind":          map[string]any{"type": "string", "enum": assetSearchKindEnum, "default": "site", "description": "资产粒度；record=原始记录（不归并）；service/cert/fileleak/cip/statfinger/wih 为资产维度页签的同款数据"},
+		"catalog":       map[string]any{"type": "string", "enum": []string{"all", "verified", "candidates"}, "default": "all", "description": "是否只看已确认资产（仅 site/domain/ip/record）"},
+		"view":          map[string]any{"type": "string", "enum": []string{"", "clues", "candidates", "lost", "interfaces", "crawler"}, "description": "视图：线索/候选/失联/接口候选/爬虫发现，留空为全部（仅 site/domain/ip/record）"},
+		"site_group":    map[string]any{"type": "boolean", "default": true, "description": "true=按站点归并；false=展开到入口（仅 kind=site）"},
+		"sort":          map[string]any{"type": "string", "enum": []string{"first_seen", "risk"}, "description": "排序：first_seen（默认）或 risk（仅 site/domain/ip/record）"},
+		"page":          map[string]any{"type": "integer", "minimum": 1, "default": 1},
+		"page_size":     map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "每页条数；维度 kind 上限 100"},
+		"service":       map[string]any{"type": "string", "description": "kind=service：按服务名精确筛选（如 http、ssh、mysql）"},
+		"product":       map[string]any{"type": "string", "description": "kind=service：按产品名精确筛选（如 nginx）"},
+		"version":       map[string]any{"type": "string", "description": "kind=service：按版本精确筛选"},
+		"org":           map[string]any{"type": "string", "description": "kind=cert：证书组织模糊筛选"},
+		"expiring_days": map[string]any{"type": "integer", "minimum": 1, "description": "kind=cert：只看 N 天内到期的证书"},
+		"severity":      map[string]any{"type": "string", "description": "kind=fileleak：按严重度筛选（如 high/medium/low）"},
+		"file_type":     map[string]any{"type": "string", "description": "kind=fileleak：按文件类型筛选（如 backup、log、sql）"},
+		"cidr":          map[string]any{"type": "string", "description": "kind=cip：C 段前缀（如 1.2.3.）"},
+		"category":      map[string]any{"type": "string", "description": "kind=statfinger：按指纹分类筛选"},
+		"verified":      map[string]any{"type": "boolean", "description": "kind=wih：true=只看已验证的接口候选，false=只看未验证"},
+		"enabled":       map[string]any{"type": "boolean", "description": "kind=statfinger：按指纹规则启停筛选"},
+	})
+}
+
+// listDimensionAssets 维度 kind 的检索：与 /api/assets/dimensions/* 端点同一组仓储方法，
+// 返回同一行结构，只是入口换成 MCP。维度口径不跨项目，所以必须落到单个 project_id。
+func (s *MCPService) listDimensionAssets(ctx context.Context, projectID int64, kind string, args assetSearchArgs) *mcpToolResult {
+	label := assetDimensionKinds[kind]
+	if projectID <= 0 {
+		return toolError("kind=" + kind + " 按资产组查看，需要 project_id（维度口径不跨资产组）")
 	}
+	r := repo.Default()
+	if r == nil {
+		return toolError("数据层未初始化")
+	}
+	page, pageSize := normalizeMCPPage(args.Page, args.PageSize, 20, 100)
+	q := repo.DimensionQuery{
+		ProjectID: projectID, Q: args.Q, Page: page, PageSize: pageSize,
+		Service: args.Service, Product: args.Product, Version: args.Version,
+		Org: args.Org, ExpiringDays: args.ExpiringDays,
+		Severity: args.Severity, Kind: args.FileType,
+		CIDR: args.CIDR, Category: args.Category,
+	}
+	if kind == "wih" {
+		q.Verified = args.Verified
+	}
+	if kind == "statfinger" {
+		q.Enabled = args.Enabled
+	}
+
+	dims := r.AssetDimensions()
+	var (
+		items any
+		total int64
+		err   error
+	)
+	switch kind {
+	case "service":
+		items, total, err = dims.ListServices(ctx, q)
+	case "cert":
+		items, total, err = dims.ListCerts(ctx, q)
+	case "fileleak":
+		items, total, err = dims.ListFileLeaks(ctx, q)
+	case "wih":
+		items, total, err = dims.ListWIH(ctx, q)
+	case "cip":
+		items, total, err = dims.ListCIP(ctx, q)
+	case "statfinger":
+		items, total, err = dims.ListFingerprintStats(ctx, q)
+	}
+	if err != nil {
+		return toolError("查询" + label + "维度失败: " + err.Error())
+	}
+	return toolOK(map[string]any{
+		"items": items, "total": total, "page": page, "page_size": pageSize, "kind": kind,
+	})
+}
+
+func (s *MCPService) listAssets(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	var args assetSearchArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return toolError(err.Error())
 	}
 	projectID, err := resolveKeyProject(key, args.ProjectID)
 	if err != nil {
 		return toolError(err.Error())
+	}
+	// P5 多维增强：维度 kind 走 P2 维度仓储；其余 kind 原路不变。
+	if _, ok := assetDimensionKinds[args.Kind]; ok {
+		return s.listDimensionAssets(ctx, projectID, args.Kind, args)
 	}
 
 	siteGroup := true

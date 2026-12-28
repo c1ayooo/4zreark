@@ -30,7 +30,7 @@ func TestAssetDeleteLifecycle(t *testing.T) {
 		Name: "asset delete test",
 	})
 	if err != nil {
-		t.Fatalf("创建测试项目失败: %v", err)
+		t.Fatalf("创建测试资产组失败: %v", err)
 	}
 	actor := fmt.Sprintf("adel-%d", time.Now().UnixNano())
 	t.Cleanup(func() {

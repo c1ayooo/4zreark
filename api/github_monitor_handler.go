@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -21,7 +22,7 @@ func NewGitHubMonitorHandler() *GitHubMonitorHandler { return &GitHubMonitorHand
 func (h *GitHubMonitorHandler) projectID(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return 0, false
 	}
 	return id, true
@@ -283,12 +284,15 @@ func (h *GitHubMonitorHandler) ListFindings(c *gin.Context) {
 	utils.Success(c, result)
 }
 
-// UpdateFindingStatus 处置命中（确认/忽略/误报/已处置）。
+// UpdateFindingStatus 处置命中（状态机：待研判 → 已确认/误报/已处置，处置态可
+// 回退待研判；流转合法性由 githubleak.ValidateStatusTransition 校验，持久层
+// CAS 条件更新防迟到覆盖终态；reason 记入处置审计，changed_by 取会话用户）。
 // 标记误报时自动建指纹前缀抑制规则（迁移自 4zreco 的副作用设计）：
 // 同一密钥值再被扫到会直接静默，省去逐条标记。
 func (h *GitHubMonitorHandler) UpdateFindingStatus(c *gin.Context) {
 	var req struct {
 		Status string `json:"status" binding:"required"`
+		Reason string `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "请求体不合法")
@@ -304,10 +308,27 @@ func (h *GitHubMonitorHandler) UpdateFindingStatus(c *gin.Context) {
 		utils.InternalError(c, "监控服务未就绪")
 		return
 	}
-	finding, err := store.UpdateStatusForProject(c.Request.Context(), c.Param("fid"), req.Status, projectID)
+	current, err := store.Get(c.Request.Context(), c.Param("fid"))
 	if err != nil {
-		if err == githubleak.ErrNotFound {
-			utils.BadRequest(c, "命中不存在或不属于当前项目")
+		if errors.Is(err, githubleak.ErrNotFound) {
+			utils.BadRequest(c, "命中不存在或不属于当前资产组")
+			return
+		}
+		utils.InternalError(c, err.Error())
+		return
+	}
+	if err := githubleak.ValidateStatusTransition(current.Status, req.Status); err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+	finding, err := store.UpdateFindingStatusForProject(c.Request.Context(), c.Param("fid"), req.Status, sessionUser(c), req.Reason, projectID)
+	if err != nil {
+		if errors.Is(err, githubleak.ErrNotFound) {
+			utils.BadRequest(c, "命中不存在或不属于当前资产组")
+			return
+		}
+		if errors.Is(err, githubleak.ErrStatusConflict) {
+			utils.Conflict(c, "该命中刚被其他处置更新（防迟到覆盖），请刷新后重试")
 			return
 		}
 		utils.InternalError(c, err.Error())

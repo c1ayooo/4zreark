@@ -159,10 +159,10 @@ func TestResolveKeyProject(t *testing.T) {
 	}
 	other := int64(8)
 	if _, err := resolveKeyProject(key, &other); err == nil {
-		t.Fatal("绑定 key 访问其它项目应报错")
+		t.Fatal("绑定 key 访问其它资产组应报错")
 	}
 	if _, err := resolveKeyProject(key, &bound); err != nil {
-		t.Fatalf("绑定 key 访问自身项目应放行: %v", err)
+		t.Fatalf("绑定 key 访问自身资产组应放行: %v", err)
 	}
 
 	global := &repo.APIKey{ID: 2}
@@ -170,7 +170,7 @@ func TestResolveKeyProject(t *testing.T) {
 		t.Fatal("未绑定 key 缺省应要求 project_id")
 	}
 	if got, err := resolveKeyProject(global, &other); err != nil || got != 8 {
-		t.Fatalf("未绑定 key 应放行显式项目，实际 %d/%v", got, err)
+		t.Fatalf("未绑定 key 应放行显式资产组，实际 %d/%v", got, err)
 	}
 }
 
@@ -237,8 +237,8 @@ func TestMCPToolScopeEnforcement(t *testing.T) {
 	bound := int64(1)
 	key.ProjectID = &bound
 	key.Scopes = []string{ScopeVulnsRead}
-	if res := call("list_vulnerabilities", map[string]any{}); !res.IsError || !strings.Contains(res.Content[0].Text, "全部项目") {
-		t.Fatalf("绑定项目的 key 调漏洞工具应拒绝，实际 %+v", res)
+	if res := call("list_vulnerabilities", map[string]any{}); !res.IsError || !strings.Contains(res.Content[0].Text, "全部资产组") {
+		t.Fatalf("绑定资产组的 key 调漏洞工具应拒绝，实际 %+v", res)
 	}
 }
 
@@ -269,8 +269,8 @@ func TestMCPEnterpriseToolScopes(t *testing.T) {
 
 	// 项目绑定的 key：即使有写权限也改不了全局上限（requireGlobalKey 在读写库之前拦截）
 	bound := int64(1)
-	if res := call([]string{ScopeEnterpriseWrite}, &bound, "update_enterprise_settings", map[string]any{"max_depth": int64(9)}); !res.IsError || !strings.Contains(res.Content[0].Text, "全部项目") {
-		t.Fatalf("绑定项目的 key 调整全局上限应拒绝，实际 %+v", res)
+	if res := call([]string{ScopeEnterpriseWrite}, &bound, "update_enterprise_settings", map[string]any{"max_depth": int64(9)}); !res.IsError || !strings.Contains(res.Content[0].Text, "全部资产组") {
+		t.Fatalf("绑定资产组的 key 调整全局上限应拒绝，实际 %+v", res)
 	}
 	// 全项目 key + 写权限但一个参数都没给：参数校验应拒绝
 	if res := call([]string{ScopeEnterpriseWrite}, nil, "update_enterprise_settings", map[string]any{}); !res.IsError || !strings.Contains(res.Content[0].Text, "至少提供") {

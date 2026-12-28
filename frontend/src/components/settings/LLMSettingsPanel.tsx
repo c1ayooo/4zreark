@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Input, InputNumber, Tag } from 'antd'
-import { CheckCircle2, Loader2, PlugZap, Save, XCircle } from 'lucide-react'
+import { CheckCircle2, Loader2, PlugZap, RotateCcw, Save, XCircle } from 'lucide-react'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
+import { useConfirm } from '@/components/common/confirm-provider'
+import { useDirtyReporter } from '@/components/settings/useDirtyState'
 import { llmApi, type LLMSettingsInput, type LLMSettingsView } from '@/api/llm'
 
 /**
@@ -32,8 +34,9 @@ const sourceMeta = (source: LLMSettingsView['source']) => {
   }
 }
 
-export function LLMSettingsPanel() {
+export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => void }) {
   const { toast } = useToast()
+  const confirm = useConfirm()
   const queryClient = useQueryClient()
 
   const query = useQuery({ queryKey: ['llm-settings'], queryFn: llmApi.get })
@@ -87,6 +90,37 @@ export function LLMSettingsPanel() {
   const view = query.data
   const meta = sourceMeta(view?.source ?? 'none')
   const busy = save.isPending || test.isPending
+
+  // —— 脏状态（§6.19）：草稿与已保存值逐字段比较；密钥只写不回显，填了即算一项 ——
+  const dirtyCount = useMemo(() => {
+    if (!view) return 0
+    let n = 0
+    if (form.base_url !== view.base_url) n++
+    if (form.model !== view.model) n++
+    if (form.temperature !== view.temperature) n++
+    if (form.max_tokens !== view.max_tokens) n++
+    if (form.timeout_seconds !== view.timeout_seconds) n++
+    if (form.api_key) n++
+    return n
+  }, [form, view])
+  useDirtyReporter(dirtyCount, onDirty)
+
+  const resetDraft = async () => {
+    if (dirtyCount === 0) return
+    const ok = await confirm({
+      title: `放弃 ${dirtyCount} 项改动？`,
+      description: '未保存的修改将被丢弃，恢复为已保存值。',
+    })
+    if (!ok || !view) return
+    setForm({
+      base_url: view.base_url,
+      model: view.model,
+      api_key: '',
+      temperature: view.temperature,
+      max_tokens: view.max_tokens,
+      timeout_seconds: view.timeout_seconds,
+    })
+  }
 
   return (
     <div className="space-y-4">
@@ -219,7 +253,10 @@ export function LLMSettingsPanel() {
 
             <div className="flex flex-wrap items-center gap-2">
               <Button type="primary" icon={<Save className="h-3.5 w-3.5" />} loading={save.isPending} disabled={busy && !save.isPending} onClick={() => save.mutate()}>
-                保存
+                保存{dirtyCount > 0 ? ` ${dirtyCount} 项改动` : ''}
+              </Button>
+              <Button icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={dirtyCount === 0 || busy} onClick={resetDraft}>
+                重置
               </Button>
               <Button icon={<PlugZap className="h-3.5 w-3.5" />} loading={test.isPending} disabled={busy && !test.isPending} onClick={() => test.mutate()}>
                 测试连通

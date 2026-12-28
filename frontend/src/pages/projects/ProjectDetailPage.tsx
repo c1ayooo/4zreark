@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import ProjectAssessmentCard from '@/components/projects/ProjectAssessmentCard'
 import CollectOverviewCard from '@/components/projects/CollectOverviewCard'
@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   Calendar,
   ChevronDown,
   Database,
@@ -24,7 +25,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
-import { Badge, Button, Card, Dropdown, Input, Modal, Select, Skeleton, Table, Tag } from 'antd'
+import { Badge, Button, Card, Dropdown, Input, Modal, Select, Skeleton, Table, Tabs, Tag } from 'antd'
 import type { TableProps } from 'antd'
 
 import {
@@ -62,6 +63,15 @@ import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatNumber } from '@/lib/utils'
 import { statusTagClass } from '@/components/ui/StatusTag'
+import { useProjectGroups } from './useProjectGroups'
+import {
+  CertDimension,
+  CipDimension,
+  FileLeakDimension,
+  ServiceDimension,
+  StatfingerDimension,
+  WihDimension,
+} from '@/components/assets/dimensions'
 
 import { safeExternalURL } from '@/lib/safeUrl'
 const regionLabel = (region: string) => {
@@ -245,6 +255,16 @@ export default function ProjectDetailPage() {
   })
 
   const project = projectQuery.data?.data
+
+  // 集团归属（§6.12）：projects.group_id 只存 id，名称经集团全量列表解析（与列表页同一 hook）；
+  // 集团只归集不授权，徽标点击跳资产搜索的集团档
+  const groupsQuery = useProjectGroups()
+  const groupNameById = useMemo(
+    () => new Map((groupsQuery.data ?? []).map((g) => [g.id, g.name] as const)),
+    [groupsQuery.data],
+  )
+  const groupName = project?.group_id ? groupNameById.get(project.group_id) : undefined
+  const groupAssetsPath = project?.group_id ? `/assets?scope_tier=group&group_id=${project.group_id}` : ''
   const seeds = seedsQuery.data?.data ?? []
   const collectJobs = collectJobsQuery.data?.data?.items ?? []
   const collectActive = collectJobsQuery.data?.data?.active ?? 0
@@ -311,10 +331,10 @@ export default function ProjectDetailPage() {
   const updateMutation = useMutation({
     mutationFn: (input: ProjectInput) => projectApi.update(idNum, input),
     onSuccess: (res) => {
-      toast({ title: res.message || '项目已更新' })
+      toast({ title: res.message || '资产组已更新' })
       invalidateProject()
     },
-    onError: fail('更新项目失败'),
+    onError: fail('更新资产组失败'),
   })
 
   const pauseMutation = useMutation({
@@ -582,7 +602,7 @@ export default function ProjectDetailPage() {
   const uploadIconMutation = useMutation({
     mutationFn: (file: File) => projectApi.uploadIcon(idNum, file),
     onSuccess: () => {
-      toast({ title: '项目图标已更新' })
+      toast({ title: '资产组图标已更新' })
       invalidateProject()
     },
     onError: fail('上传图标失败'),
@@ -591,7 +611,7 @@ export default function ProjectDetailPage() {
   const clearIconMutation = useMutation({
     mutationFn: () => projectApi.clearIcon(idNum),
     onSuccess: () => {
-      toast({ title: '项目图标已移除' })
+      toast({ title: '资产组图标已移除' })
       invalidateProject()
     },
     onError: fail('移除图标失败'),
@@ -619,9 +639,9 @@ export default function ProjectDetailPage() {
     return (
       <Card>
         <div className="text-muted-foreground flex flex-col items-center gap-3 py-10">
-          项目 ID 不合法
+          资产组 ID 不合法
           <Link to="/projects">
-            <Button size="small">返回项目列表</Button>
+            <Button size="small">返回资产组列表</Button>
           </Link>
         </div>
       </Card>
@@ -647,9 +667,9 @@ export default function ProjectDetailPage() {
       <Card>
         <div className="text-muted-foreground flex flex-col items-center gap-3 py-10">
           <AlertTriangle className="text-destructive h-8 w-8" />
-          {projectQuery.isError ? '项目加载失败' : '项目不存在'}
+          {projectQuery.isError ? '资产组加载失败' : '资产组不存在'}
           <Link to="/projects">
-            <Button size="small">返回项目列表</Button>
+            <Button size="small">返回资产组列表</Button>
           </Link>
         </div>
       </Card>
@@ -674,7 +694,7 @@ export default function ProjectDetailPage() {
       {/* 顶部：面包屑 + 项目身份 + 操作 */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <Link to="/projects" aria-label="返回项目列表">
+          <Link to="/projects" aria-label="返回资产组列表">
             <Button type="text" icon={<ArrowLeft className="h-5 w-5" />} />
           </Link>
           <span
@@ -697,6 +717,13 @@ export default function ProjectDetailPage() {
               <Tag className={badgeCls(project.collection_paused ? 'warning' : 'success')}>
                 {project.collection_paused ? '已暂停' : '采集中'}
               </Tag>
+              {groupName && (
+                <Link to={groupAssetsPath} aria-label={`查看集团「${groupName}」的资产`}>
+                  <Tag className={badgeCls('info')} icon={<Building2 className="h-3 w-3" />}>
+                    集团 · {groupName}
+                  </Tag>
+                </Link>
+              )}
             </div>
             <p className="text-muted-foreground mt-1 font-mono text-sm">
               {project.code} · {regionLabel(project.region)}
@@ -707,7 +734,7 @@ export default function ProjectDetailPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Link to={projectPath}>
             <Button size="small" icon={<Database className="h-4 w-4" />}>
-              项目资产
+              资产组资产
             </Button>
           </Link>
           <Button size="small" icon={<Pencil className="h-4 w-4" />} onClick={() => setEditOpen(true)}>
@@ -754,7 +781,7 @@ export default function ProjectDetailPage() {
             </Button>
           </Dropdown>
           <Button danger type="text" size="small" icon={<Trash2 className="h-4 w-4" />} onClick={handleDeleteProject}>
-            删除项目
+            删除资产组
           </Button>
         </div>
       </div>
@@ -781,13 +808,32 @@ export default function ProjectDetailPage() {
         <StatCard icon={Calendar} label="采集周期" value={`${project.cycle_interval_days} 天`} />
       </div>
 
+      {/* 资产维度页签（§6.12）：六维组件复用资产搜索页的同一套，口径锁定本项目（uncontrolled 自持筛选） */}
+      <Card>
+        <SectionHeader
+          title="资产维度"
+          description="服务 / 证书 / 文件泄露 / C段 / 指纹统计 / WIH 六个维度，只统计本资产组资产。"
+        />
+        <Tabs
+          className="mt-3"
+          items={[
+            { key: 'service', label: '服务', children: <ServiceDimension projectId={idNum} /> },
+            { key: 'cert', label: '证书', children: <CertDimension projectId={idNum} /> },
+            { key: 'fileleak', label: '文件泄露', children: <FileLeakDimension projectId={idNum} /> },
+            { key: 'cip', label: 'C段', children: <CipDimension projectId={idNum} /> },
+            { key: 'statfinger', label: '指纹统计', children: <StatfingerDimension projectId={idNum} /> },
+            { key: 'wih', label: 'WIH', children: <WihDimension projectId={idNum} /> },
+          ]}
+        />
+      </Card>
+
       <div className="grid gap-4 xl:grid-cols-3">
         {/* 左：任务 + 持续监控 */}
         <div className="space-y-4 xl:col-span-2">
           <Card>
             <SectionHeader
               title="关联任务"
-              description="归属于本项目的扫描任务；任务结果会自动并入项目资产。"
+              description="归属于本资产组的扫描任务；任务结果会自动并入资产组资产。"
               action={
                 <div className="flex items-center gap-2">
                   <Button
@@ -816,7 +862,7 @@ export default function ProjectDetailPage() {
               ) : tasks.length === 0 ? (
                 <div className="text-muted-foreground flex flex-col items-center gap-3 py-6 text-sm">
                   <ListTodo className="h-8 w-8 opacity-40" />
-                  <p>本项目还没有任务</p>
+                  <p>本资产组还没有任务</p>
                   <Link to={`/tasks/new?project_id=${project.id}`}>
                     <Button size="small">
                       <Plus className="mr-2 h-4 w-4" />
@@ -847,7 +893,7 @@ export default function ProjectDetailPage() {
           <Card>
             <SectionHeader
               title="监控种子"
-              description="种子决定持续监控的范围；暂停项目后，种子保留但不会到期执行。"
+              description="种子决定持续监控的范围；暂停资产组后，种子保留但不会到期执行。"
               action={
                 <span className="flex gap-2">
                   <Button
@@ -974,12 +1020,25 @@ export default function ProjectDetailPage() {
         {/* 右：项目资料 + 巡航/队列状态（sticky 吸顶，滚动时右侧始终有内容） */}
         <div className="space-y-4 xl:sticky xl:top-4 xl:self-start">
           <Card>
-            <SectionHeader title="项目资料" description="项目的基本信息与采集状态。" />
+            <SectionHeader title="资产组资料" description="资产组的基本信息与采集状态。" />
             <div className="divide-y">
-              <InfoRow label="项目编码">
+              <InfoRow label="资产组编码">
                 <span className="font-mono">{project.code}</span>
               </InfoRow>
               <InfoRow label="地区">{regionLabel(project.region)}</InfoRow>
+              <InfoRow label="归属集团">
+                {groupName ? (
+                  <Link
+                    to={groupAssetsPath}
+                    className="text-primary inline-flex items-center gap-1 hover:underline"
+                  >
+                    {groupName}
+                    <Building2 className="size-3" />
+                  </Link>
+                ) : (
+                  '未归集'
+                )}
+              </InfoRow>
               <InfoRow label="采集周期">{project.cycle_interval_days} 天</InfoRow>
               <InfoRow label="采集状态">
                 <Tag className={badgeCls(project.collection_paused ? 'warning' : 'success')}>
@@ -1006,7 +1065,7 @@ export default function ProjectDetailPage() {
               </InfoRow>
               <InfoRow label="更新时间">{fmtDate(project.updated_at)}</InfoRow>
               <div className="pt-3">
-                <div className="text-muted-foreground mb-1 text-xs">项目说明</div>
+                <div className="text-muted-foreground mb-1 text-xs">资产组说明</div>
                 <p className="whitespace-pre-wrap text-sm leading-relaxed">
                   {project.description || '暂无说明'}
                 </p>

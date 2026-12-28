@@ -113,6 +113,14 @@ func TestCheckHost(t *testing.T) {
 	if err := CheckHost(ModePermissive, "127.0.0.1"); err != nil {
 		t.Fatalf("Permissive 应放行: %v", err)
 	}
+	// DNS 解析后逐 IP 复检（PoC 工作台调试端点的目标闸口依赖这条）：
+	// localhost 解析落回环 → 拒绝；不可解析的主机名 → 拒绝（不放行任何未知目标）。
+	if err := CheckHost(ModeScan, "localhost"); err == nil {
+		t.Fatalf("localhost 解析到回环应拒绝")
+	}
+	if err := CheckHost(ModeScan, "this-host-does-not-exist-zre.invalid"); err == nil {
+		t.Fatalf("不可解析主机应拒绝")
+	}
 }
 
 // resetProxyCache 让测试可以重算代理出口集合（生产只在首次调用时读环境变量）。

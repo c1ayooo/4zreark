@@ -19,11 +19,11 @@ import (
 // （与 service/probe_test.go 同款）。
 func init() { os.Setenv("ZRE_SAFEHTTP_ALLOW_PRIVATE", "1") }
 
-// newTestJSAuditModule 构造不走 nuclei 的审计模块（scanner 为 nil 不影响
+// newTestJSAuditModule 构造未接检测器的审计模块（analyzer 为空不影响
 // restoreSourceMap——它只依赖 client/scope/files）。
 func newTestJSAuditModule(t *testing.T) (*JSAuditModule, string) {
 	t.Helper()
-	m := NewJSAuditModule(t.Context(), nil, 1, "")
+	m := NewJSAuditModule(t.Context(), nil, 1)
 	workDir := t.TempDir()
 	return m, workDir
 }

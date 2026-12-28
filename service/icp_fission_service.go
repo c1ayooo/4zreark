@@ -104,7 +104,7 @@ type ICPFissionRunResult struct {
 
 // Summary 人类可读的一行汇总（日志用）。
 func (r *ICPFissionRunResult) Summary() string {
-	return fmt.Sprintf("项目 %d，备案号 %d，新候选 %d，引擎 %s",
+	return fmt.Sprintf("资产组 %d，备案号 %d，新候选 %d，引擎 %s",
 		r.Projects, r.ICPs, r.Candidates, firstNonEmptyStr(r.Engine, "无可用 key"))
 }
 
@@ -150,7 +150,7 @@ func (s *ICPFissionService) RunOnce(ctx context.Context, projectID int64) (*ICPF
 	if projectID > 0 {
 		p, err := assets.GetProject(ctx, projectID)
 		if err != nil {
-			return nil, fmt.Errorf("项目不存在: %w", err)
+			return nil, fmt.Errorf("资产组不存在: %w", err)
 		}
 		projects = append(projects, p)
 	} else {
@@ -190,13 +190,13 @@ func (s *ICPFissionService) RunOnce(ctx context.Context, projectID int64) (*ICPF
 		added, queried, skip, err := s.fissionProject(ctx, r, p.ID, engine, keys, perRun, wm)
 		if err != nil {
 			log.Printf("[ICPFission] 项目 %d 裂变失败: %v", p.ID, err)
-			out.Skipped = append(out.Skipped, fmt.Sprintf("项目 %d: %v", p.ID, err))
+			out.Skipped = append(out.Skipped, fmt.Sprintf("资产组 %d: %v", p.ID, err))
 			continue
 		}
 		out.ICPs += queried
 		out.Candidates += added
 		if skip != "" {
-			out.Skipped = append(out.Skipped, fmt.Sprintf("项目 %d: %s", p.ID, skip))
+			out.Skipped = append(out.Skipped, fmt.Sprintf("资产组 %d: %s", p.ID, skip))
 		}
 	}
 

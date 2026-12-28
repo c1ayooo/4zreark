@@ -117,6 +117,8 @@ type DiscoverySummary struct {
 	FromEngines int   `json:"from_engines"`
 	FromPassive int   `json:"from_passive"`
 	NewCount    int64 `json:"new_count"`
+	// HistoryRecords 本轮写入 dns_history 的历史解析记录数（插入或合并）。
+	HistoryRecords int `json:"history_records"`
 }
 
 // discoveryRootsCap 发现轮每项目最多展开的根域数（与 crt.sh 配额共用，
@@ -288,6 +290,23 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 				summary.FromPassive++
 			}
 		}
+		// 历史解析记录落 dns_history（挂 CDN 之前的 A 记录是源站发现的首选
+		// 证据，此前 OTX 已返回却只取了主机名）。master 本地直写；失败只记
+		// 日志，不影响候选产出。
+		if len(res.History) > 0 {
+			recs := make([]repo.DNSHistoryInput, 0, len(res.History))
+			for _, h := range res.History {
+				recs = append(recs, repo.DNSHistoryInput{
+					Host: h.Host, IP: h.IP, Source: h.Source,
+					FirstSeen: nonZeroTime(h.FirstSeen), LastSeen: nonZeroTime(h.LastSeen),
+				})
+			}
+			if n, err := IngestDNSHistory(ctx, projectID, recs); err != nil {
+				log.Printf("[Discovery] 历史解析入库 %s 失败（跳过）: %v", root, err)
+			} else {
+				summary.HistoryRecords += n
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -349,7 +368,7 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 			name = p.Name
 		}
 		content := fmt.Sprintf(
-			"项目「%s」本轮新增 %d 条资产候选（其中高置信 %d 条），当前待确认 %d 个。前往项目「发现候选」面板批量确认。",
+			"资产组「%s」本轮新增 %d 条资产候选（其中高置信 %d 条），当前待确认 %d 个。前往资产组「发现候选」面板批量确认。",
 			name, inserted, insertedHigh, pending)
 		if dnsDropped > 0 {
 			content += fmt.Sprintf("另有 %d 个域名因解析失败未入候选。", dnsDropped)

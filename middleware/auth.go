@@ -135,6 +135,14 @@ func SelfOrPermission(code string) gin.HandlerFunc {
 }
 
 func RequirePermission(code string) gin.HandlerFunc {
+	return RequireAnyPermission(code)
+}
+
+// RequireAnyPermission 组合权限校验：任一权限码满足即放行（OR 语义），admin 始终放行。
+// 用于聚合视图端点——它并排呈现多个各自受权限码保护的源，档位不能取其中最松的源，
+// 也不能比所有源都严（任一源的读者都该能进聚合页，看不到的源由产品口径收敛），
+// 所以取「至少能读其中一个源」。单权限码场景与 RequirePermission 等价。
+func RequireAnyPermission(codes ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		role, exists := c.Get("role")
 		if !exists {
@@ -153,13 +161,15 @@ func RequirePermission(code string) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		ok, err := r.Roles().HasPermission(c.Request.Context(), roleName, code)
-		if err != nil || !ok {
-			utils.Forbidden(c, "缺少权限："+code)
-			c.Abort()
-			return
+		for _, code := range codes {
+			ok, err := r.Roles().HasPermission(c.Request.Context(), roleName, code)
+			if err == nil && ok {
+				c.Next()
+				return
+			}
 		}
-		c.Next()
+		utils.Forbidden(c, "缺少权限："+strings.Join(codes, " 或 "))
+		c.Abort()
 	}
 }
 

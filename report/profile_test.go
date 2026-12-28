@@ -83,11 +83,11 @@ func TestAssetSectionNumbersContiguous(t *testing.T) {
 
 func TestRenderAssetHTMLHidesEmptyListsAndShowsDelivery(t *testing.T) {
 	doc := &AssetReport{
-		Title:       "示例项目 信息收集报告",
-		ProjectName: "示例项目",
+		Title:       "示例资产组 信息收集报告",
+		ProjectName: "示例资产组",
 		ProjectCode: "demo",
 		GeneratedAt: "2026-10-21 12:00:00",
-		Range:       "项目全量资产（域名种子 1 条）",
+		Range:       "资产组全量资产（域名种子 1 条）",
 		Delivery: DeliveryInfo{
 			ClientName:     "示例客户",
 			ReportNo:       "RPT-001",
@@ -125,10 +125,10 @@ func TestRenderAssetHTMLHidesEmptyListsAndShowsDelivery(t *testing.T) {
 
 func TestRenderAssetMarkdownRespectsProfile(t *testing.T) {
 	doc := &AssetReport{
-		Title:       "示例项目 资产简报",
-		ProjectName: "示例项目",
+		Title:       "示例资产组 资产简报",
+		ProjectName: "示例资产组",
 		ProjectCode: "demo",
-		Range:       "项目全量资产",
+		Range:       "资产组全量资产",
 		Profile:     assetProfiles["asset-brief"],
 		Summary:     AssetSummary{Domains: 1, Sites: 1, CollectState: "采集中"},
 		Domains:     []AssetDomainRow{{Host: "example.com", SiteCount: 1, Reachable: 1, IsSeedBase: true}},
@@ -149,7 +149,7 @@ func TestRenderAssetMarkdownRespectsProfile(t *testing.T) {
 func TestRenderVulnHTMLOmitsEvidenceForBrief(t *testing.T) {
 	doc := &Report{
 		Title:       "漏洞简报",
-		ProjectName: "示例项目",
+		ProjectName: "示例资产组",
 		GeneratedAt: "2026-10-21",
 		Profile:     vulnProfiles["brief"],
 		Stats:       Stats{Total: 1, BySeverity: map[string]int{"high": 1}, TopSeverity: "high"},

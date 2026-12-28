@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"log"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,10 @@ type WihConfig struct {
 	Concurrency int
 	// MaxPageBytes 页面抓取大小上限（字节），默认 512KiB
 	MaxPageBytes int64
+	// FetchChunks 是否自己做 chunk 瀑布展开。链上游有 JS 审计模块时关掉：
+	// JS 正文的接口候选由 JSEndpoints 事件送达（那批 JS 审计已抓过一遍），
+	// 瀑布再抓就是同一文件第二遍。默认开（单开 WIH 时的独立形态）。
+	FetchChunks bool
 	// Probe 同源受控探测配置，零值字段自动补默认值
 	Probe wih.Config
 }
@@ -37,6 +42,7 @@ func DefaultWihConfig() WihConfig {
 		Enabled:      true,
 		Concurrency:  4,
 		MaxPageBytes: 512 << 10,
+		FetchChunks:  true,
 		Probe:        wih.DefaultConfig(),
 	}
 }
@@ -58,6 +64,9 @@ type WihProbeModule struct {
 	workerWg   sync.WaitGroup
 	done       chan struct{}
 	enabled    atomic.Bool
+	// probed 模块级探测去重（host|path → struct{}）。页面流程与 JS 事件
+	// 可能把同一路径带进来，探测有真实请求，只做一次。
+	probed sync.Map
 }
 
 // NewWihProbeModule 创建 WIH 探测模块。
@@ -193,6 +202,9 @@ func (m *WihProbeModule) forward(data interface{}) bool {
 func (m *WihProbeModule) dispatch(data interface{}) {
 	var target string
 	switch v := data.(type) {
+	case JSEndpoints:
+		m.dispatchJSEndpoints(v)
+		return
 	case AssetHttp:
 		target = v.URL
 	case UrlResult:
@@ -223,6 +235,29 @@ func (m *WihProbeModule) dispatch(data interface{}) {
 	}(target)
 }
 
+// dispatchJSEndpoints 处理 JS 审计模块送来的候选：只探测，不重新抓 JS。
+func (m *WihProbeModule) dispatchJSEndpoints(evt JSEndpoints) {
+	if len(evt.Endpoints) == 0 || !m.enabled.Load() {
+		return
+	}
+	cands := make([]wih.EndpointCandidate, 0, len(evt.Endpoints))
+	for _, p := range evt.Endpoints {
+		cands = append(cands, wih.EndpointCandidate{Path: p, Source: "js"})
+	}
+	m.workerWg.Add(1)
+	go func() {
+		defer m.workerWg.Done()
+		m.sem <- struct{}{}
+		defer func() { <-m.sem }()
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[%s] Recovered from panic while probing JS candidates: %v", m.name, r)
+			}
+		}()
+		m.probeCandidates(evt.Target, cands)
+	}()
+}
+
 // process 抓取页面文本 → 词法提取候选 → 同源受控探测 → 产出 WihResult。
 func (m *WihProbeModule) process(target string) {
 	// 抓页面的超时独立于探测预算
@@ -240,23 +275,75 @@ func (m *WihProbeModule) process(target string) {
 	}
 
 	candidates := wih.ExtractEndpoints(target, body)
+	// chunk 瀑布展开（§3.3）：同源 JS 正文喂给同一套提取器，HTML → chunk
+	// → chunk 四级展开 Webpack/Vite/Next 按需加载产物，把藏在深层 chunk 里
+	// 的接口候选捞出来。入口页候选优先、瀑布候选按路径去重追加；预算在
+	// wih.Waterfall 内封顶（每站 50 个 chunk、单文件 1MiB、4 级深度）。
+	// FetchChunks=false：链上游 JS 审计已抓过这批 JS，候选走 JSEndpoints
+	// 事件，这里不再抓第二遍。
+	if m.cfg.FetchChunks {
+		fetcher := wih.ChunkFetcher(func(ctx context.Context, u string, maxBytes int64) (string, string, bool) {
+			return m.prober.FetchPage(ctx, u, maxBytes)
+		})
+		seen := make(map[string]struct{}, len(candidates))
+		for _, c := range candidates {
+			seen[c.Path] = struct{}{}
+		}
+		for _, c := range wih.Waterfall(ctx, target, body, fetcher) {
+			if _, dup := seen[c.Path]; dup {
+				continue
+			}
+			seen[c.Path] = struct{}{}
+			candidates = append(candidates, c)
+		}
+	}
+	m.probeCandidates(target, candidates)
+}
+
+// probeCandidates 受控探测一组候选并把结论推给下游。页面流程与 JS 事件
+// 共用；模块级 probed 去重保证同站同路径只探测一次。
+func (m *WihProbeModule) probeCandidates(target string, candidates []wih.EndpointCandidate) {
 	if len(candidates) == 0 {
 		return
 	}
+	host := hostOfURL(target)
+	if host == "" {
+		return
+	}
+	filtered := make([]wih.EndpointCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		k := host + "|" + c.Path
+		if _, loaded := m.probed.LoadOrStore(k, struct{}{}); loaded {
+			continue
+		}
+		filtered = append(filtered, c)
+	}
+	if len(filtered) == 0 {
+		return
+	}
 
-	result := m.prober.ProbeSite(m.ctx, target, candidates)
+	result := m.prober.ProbeSite(m.ctx, target, filtered)
 	if result == nil || len(result.Endpoints) == 0 {
 		return
 	}
 
 	log.Printf("[%s] %s: %d candidates, %d probed, %d verified",
-		m.name, target, len(candidates), result.Probed, countVerified(result.Endpoints))
+		m.name, target, len(filtered), result.Probed, countVerified(result.Endpoints))
 
 	m.ReportOutput(1)
 	select {
 	case <-m.ctx.Done():
 	case m.resultChan <- WihResult{Target: target, Endpoints: result.Endpoints}:
 	}
+}
+
+// hostOfURL 取 URL 的小写 host（解析失败返回空串）。
+func hostOfURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if u, err := url.Parse(raw); err == nil {
+		return strings.ToLower(u.Host)
+	}
+	return ""
 }
 
 // countVerified 统计可验证的端点数，仅用于日志。

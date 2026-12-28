@@ -68,6 +68,15 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 	registerPublicRoutes(r, apiGroup)
 	registerAccountRoutes(protected)
 	registerAssetRoutes(protected)
+	// 站点协作（P2：站点笔记 / 截图）：注册函数在 api 包内自建 handler、
+	// 自带权限档位（笔记登录即可，截图写 asset:write），不改中间件链。
+	api.RegisterSiteCollabRoutes(protected)
+	// 站点截图开关（app_settings assets.screenshot.enabled）：读登录即可，
+	// 写仅 admin（UI-DESIGN §6.15：内容采集类危险能力，开启需管理员）。
+	api.RegisterScreenshotSettingsRoutes(protected)
+	// 多维导出（P2：任务 / 资产 xlsx 工作簿）：/exports 命名空间，
+	// 权限档位（task:read / asset:read）在注册函数内，对齐既有导出端点。
+	api.RegisterExportRoutes(protected)
 	registerGovernanceRoutes(protected)
 	registerUserRoutes(protected)
 	registerTaskRoutes(protected)
@@ -81,6 +90,8 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 	registerToolRuntimeRoutes(protected)
 	registerSentinelRoutes(protected)
 	registerCruiseAndQueueRoutes(protected)
+	registerScheduleRoutes(protected)
+	registerQueueCapacityRoutes(protected)
 
 	return r
 }
@@ -92,6 +103,8 @@ func registerPublicRoutes(r *gin.Engine, apiGroup *gin.RouterGroup) {
 	apiGroup.POST("/mcp", middleware.APIKeyMiddleware(), mcpHandler.Serve)
 	apiGroup.GET("/mcp", middleware.APIKeyMiddleware(), mcpHandler.Serve)
 	apiGroup.DELETE("/mcp", middleware.APIKeyMiddleware(), mcpHandler.Serve)
+	// SKILL.md 导出：工具清单由注册表生成，与 /api/mcp 同一套 API key 鉴权。
+	apiGroup.GET("/mcp/skill.md", middleware.APIKeyMiddleware(), mcpHandler.SkillDoc)
 
 	// Auth routes (no auth required)
 	authHandler := api.NewAuthHandler()
@@ -170,6 +183,14 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.DELETE("/projects/:id/icon", middleware.RequirePermission("project:write"), projectOpsHandler.DeleteIcon)
 		protected.GET("/projects/:id/collection-state", middleware.RequirePermission("project:read"), projectOpsHandler.CollectionState)
 		protected.GET("/projects/:id/collect-overview", middleware.RequirePermission("project:read"), api.NewCollectOverviewHandler().GetCollectOverview)
+		// 集团层（ARL-Next 基线 contract §2/§8）：集团只归集不授权，不设新权限码，
+		// 档位与 /projects 对齐（读 project:read、写 project:write、删 project:delete）。
+		projectGroupHandler := api.NewProjectGroupHandler()
+		protected.GET("/project-groups", middleware.RequirePermission("project:read"), projectGroupHandler.ListGroups)
+		protected.POST("/project-groups", middleware.RequirePermission("project:write"), projectGroupHandler.CreateGroup)
+		protected.PUT("/project-groups/:id", middleware.RequirePermission("project:write"), projectGroupHandler.UpdateGroup)
+		protected.DELETE("/project-groups/:id", middleware.RequirePermission("project:delete"), projectGroupHandler.DeleteGroup)
+		protected.POST("/project-groups/:id/assign", middleware.RequirePermission("project:write"), projectGroupHandler.AssignProjects)
 		protected.GET("/system/update/status", middleware.RequirePermission("settings:write"), api.NewSystemUpdateHandler().UpdateStatus)
 		protected.GET("/task-logs", middleware.RequirePermission("task:read"), api.NewTaskLogHandler().List)
 		protected.GET("/task-logs/settings", middleware.RequirePermission("task:read"), api.NewTaskLogHandler().GetSettings)
@@ -188,6 +209,17 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.PUT("/llm/settings", middleware.RequirePermission("settings:write"), llmSettingsHandler.Save)
 		protected.POST("/llm/settings/test", middleware.RequirePermission("settings:write"), llmSettingsHandler.Test)
 		protected.POST("/system/update", middleware.RequirePermission("settings:write"), api.NewSystemUpdateHandler().StartUpdate)
+		// 备份与恢复（P4）：pg_dump/pg_restore 编排，备份含平台全部数据、恢复
+		// 会整库重建，五条只给管理员；恢复/上传即恢复走 confirm 门
+		// （system_backup_handler）。备份/恢复与自更新在 service 层共用一把维护
+		// 互斥位（maintenanceMu）：更新在途拒绝备份/恢复，备份/恢复在途拒绝触发更新，
+		// 两边冲突都回 409。
+		backupHandler := api.NewSystemBackupHandler()
+		protected.GET("/system/backups", middleware.AdminMiddleware(), backupHandler.List)
+		protected.POST("/system/backups", middleware.AdminMiddleware(), backupHandler.Create)
+		protected.GET("/system/backups/:name/download", middleware.AdminMiddleware(), backupHandler.Download)
+		protected.POST("/system/backups/restore", middleware.AdminMiddleware(), backupHandler.Restore)
+		protected.POST("/system/backups/upload", middleware.AdminMiddleware(), backupHandler.Upload)
 		protected.DELETE("/projects/:id", middleware.RequirePermission("project:delete"), projectOpsHandler.DeleteProject)
 		protected.GET("/assets", middleware.RequirePermission("asset:read"), assetHandler.ListAssets)
 		protected.GET("/assets/export", middleware.RequirePermission("asset:read"), assetHandler.ExportAssets)
@@ -199,6 +231,15 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.GET("/assets/technologies", middleware.RequirePermission("asset:read"), assetHandler.TechClusters)
 		protected.GET("/assets/apps", middleware.RequirePermission("asset:read"), assetHandler.AppOptions)
 		protected.GET("/assets/fingerprint-scores", middleware.RequirePermission("asset:read"), assetHandler.ListFingerprintScores)
+		// 资产补充维度（ARL-Next 12 维视图）：服务 / 证书 / 文件泄露 / WIH / C 段 / 指纹统计，
+		// 静态段 /assets/dimensions/* 与参数段 /assets/:id 同级，gin 静态优先（既有 /assets/export 已证明）。
+		dimHandler := api.NewAssetDimensionHandler()
+		protected.GET("/assets/dimensions/service", middleware.RequirePermission("asset:read"), dimHandler.ListServices)
+		protected.GET("/assets/dimensions/cert", middleware.RequirePermission("asset:read"), dimHandler.ListCerts)
+		protected.GET("/assets/dimensions/fileleak", middleware.RequirePermission("asset:read"), dimHandler.ListFileLeaks)
+		protected.GET("/assets/dimensions/wih", middleware.RequirePermission("asset:read"), dimHandler.ListWIH)
+		protected.GET("/assets/dimensions/cip", middleware.RequirePermission("asset:read"), dimHandler.ListCIP)
+		protected.GET("/assets/dimensions/statfinger", middleware.RequirePermission("asset:read"), dimHandler.ListFingerprintStats)
 		protected.POST("/assets/import", middleware.RequirePermission("asset:write"), assetHandler.ImportAssets)
 		protected.POST("/assets/import/preview", middleware.RequirePermission("asset:write"), assetHandler.PreviewImport)
 		protected.POST("/assets/import/commit", middleware.RequirePermission("asset:write"), assetHandler.CommitImport)
@@ -210,6 +251,8 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 		protected.POST("/verifications/batches", middleware.RequirePermission("asset:write"), verificationHandler.ExecuteBatch)
 		protected.GET("/assets/:id", middleware.RequirePermission("asset:read"), assetHandler.GetAsset)
 		protected.GET("/assets/:id/records", middleware.RequirePermission("asset:read"), assetHandler.ListSiteRecords)
+		// 资产画像（ARL-Next assetOverview）：以站点为中心聚合 11 维计数与样例。
+		protected.GET("/assets/:id/profile", middleware.RequirePermission("asset:read"), assetHandler.GetAssetProfile)
 		protected.POST("/assets/:id/verify", middleware.RequirePermission("asset:write"), assetHandler.VerifyAsset)
 		protected.GET("/events", middleware.RequirePermission("asset:read"), assetHandler.ListEvents)
 		protected.GET("/changes", compatHandler.Changes)
@@ -319,6 +362,9 @@ func registerGovernanceRoutes(protected *gin.RouterGroup) {
 		protected.POST("/github-monitor/rules/auto", middleware.RequirePermission("asset:write"), ghLeakAdmin.AddAutoRules)
 		protected.POST("/github-monitor/cleanup/preview", middleware.RequirePermission("asset:write"), ghLeakAdmin.CleanupPreview)
 		protected.POST("/github-monitor/cleanup/apply", middleware.RequirePermission("asset:write"), ghLeakAdmin.CleanupApply)
+		// 全局命中导出与原文查看（读侧：仅元数据 + 脱敏摘录，明文不进响应）
+		protected.GET("/github-leaks/export.csv", middleware.RequirePermission("asset:read"), ghLeakAdmin.ExportFindingsCSV)
+		protected.GET("/github-leaks/findings/:fid/content", middleware.RequirePermission("asset:read"), ghLeakAdmin.GlobalFindingContent)
 		// GitHub Token 池管理（多账号轮换 + 配额采集）
 		ghTokensHandler := api.NewGitHubTokensHandler()
 		protected.GET("/github-tokens", middleware.RequirePermission("asset:read"), ghTokensHandler.List)
@@ -639,6 +685,21 @@ func registerInfraRoutes(protected *gin.RouterGroup, nodeHub *api.NodeHub) {
 		proxyGroup.POST("/test", networkProxyHandler.TestProxy)
 	}
 
+	// 代理节点池与三域（scan/osint/intel）出口策略（P4）：节点凭据 secretbox
+	// 加密落库、接口只出掩码视图；复用同组 AdminMiddleware——改全局出网
+	// 行为只给管理员，与上面的代理设置同档位。
+	proxyPoolHandler := api.NewProxyPoolHandler()
+	{
+		proxyGroup.GET("/nodes", proxyPoolHandler.ListNodes)
+		proxyGroup.POST("/nodes", proxyPoolHandler.CreateNode)
+		proxyGroup.PUT("/nodes/:id", proxyPoolHandler.UpdateNode)
+		proxyGroup.DELETE("/nodes/:id", proxyPoolHandler.DeleteNode)
+		proxyGroup.POST("/nodes/:id/probe", proxyPoolHandler.ProbeNode)
+		proxyGroup.POST("/probe-all", proxyPoolHandler.ProbeAll)
+		proxyGroup.GET("/policies", proxyPoolHandler.GetPolicies)
+		proxyGroup.PUT("/policies", proxyPoolHandler.UpdatePolicies)
+	}
+
 	// 数据源会话托管（扫码/Cookie/账号密码）+ 无头托管扫码登录
 	dsSessionHandler := api.NewDatasourceSessionHandler()
 	qrSessionHandler := api.NewQrSessionHandler()
@@ -853,6 +914,8 @@ func registerSourcesRoutes(protected *gin.RouterGroup) {
 	protected.DELETE("/enterprise-entities/:id", middleware.RequirePermission("digital:write"), enterpriseHandler.Delete)
 	protected.GET("/enterprise-entities/:id/assets", middleware.RequirePermission("digital:read"), enterpriseHandler.AlignedAssets)
 	protected.POST("/enterprise-entities/purge-dead", middleware.RequirePermission("digital:write"), enterpriseHandler.PurgeDead)
+	// 企业候选一键建组：候选转种子 + 资产组 + 可选首扫（编排复用既有建组/建种子/建任务链）
+	protected.POST("/enterprise/wizard", middleware.RequirePermission("digital:write"), enterpriseHandler.Wizard)
 	protected.GET("/projects/:id/assessment", middleware.RequirePermission("asset:read"), assessmentHandler.GetProjectAssessment)
 	protected.GET("/projects/:id/assessment/sites", middleware.RequirePermission("asset:read"), assessmentHandler.ListAssessmentSites)
 
@@ -924,6 +987,11 @@ func registerNucleiRoutes(protected *gin.RouterGroup) {
 
 		// 扫描：真实执行 nuclei 打目标，与任务同权限
 		nucleiGroup.POST("/scan", middleware.RequirePermission("task:write"), nucleiHandler.ScanTarget)
+
+		// 模板调试台：单模板 × 单目标，经 pocengine 进程内引擎执行（30s 墙钟在服务层注入）。
+		// body 里的模板 YAML 不可信、target 会真实发包：先过元数据守卫（与 /api/scan/* 同款），
+		// 再按 task:write 与 /scan 同档放行。
+		nucleiGroup.POST("/workbench/debug", middleware.MetadataTargetGuard(), middleware.RequirePermission("task:write"), nucleiHandler.DebugWorkbench)
 
 		// PoC 引擎状态：进程内 neutron 引擎，模板来自模板仓同步进 PoC 库，
 		// 扫描前自动物化。路径沿用 /runtime/status（设置页在用），没有
@@ -1012,7 +1080,6 @@ func registerSentinelRoutes(protected *gin.RouterGroup) {
 		sentinelGroup.GET("/skills/usage", middleware.RequirePermission("sentinel:read"), chatHandler.SkillUsage)
 		sentinelGroup.POST("/skills/import", middleware.RequirePermission("sentinel:write"), chatHandler.ImportSkill)
 		sentinelGroup.POST("/skills", middleware.RequirePermission("sentinel:write"), chatHandler.SaveSkill)
-		sentinelGroup.POST("/skills/default", middleware.RequirePermission("sentinel:write"), sentinelChatHandler.SetDefaultSkill)
 		sentinelGroup.DELETE("/skills/:id", middleware.RequirePermission("sentinel:write"), chatHandler.DeleteSkill)
 
 		sentinelGroup.GET("/conversations", middleware.RequirePermission("sentinel:read"), chatHandler.ListConversations)
@@ -1026,6 +1093,19 @@ func registerSentinelRoutes(protected *gin.RouterGroup) {
 		// 兼容旧版单轮调用与脚本
 		sentinelGroup.POST("/chat", middleware.RequirePermission("sentinel:write"), sentinelChatHandler.Chat)
 	}
+}
+
+// registerScheduleRoutes 计划与调度门面（只读聚合视图）。档位取三源中较严者：
+// 巡航源（GET /cruises）只受登录态约束，但巡检计划（GET /plans，governance:read）
+// 与采集计划（GET /collection/plans，task:read）的源端点都挂了权限码，user/viewer
+// 两角色只有 project:read + asset:read（docs/sql/migration_rbac_roles.sql）——
+// 聚合端点若只挂登录态，等于把这两源的行（含种子值等授权目标信息）降级给全角色。
+// 故挂 governance:read OR task:read 的组合校验：能读任一受保护源的账号才进得来；
+// 巡航源无独立权限码，不构成更严约束。启停 / 立即执行等变更由前端直调各源既有
+// API（cruise:write 等档位不变），不经过这里。
+func registerScheduleRoutes(protected *gin.RouterGroup) {
+	scheduleHandler := api.NewScheduleHandler()
+	protected.GET("/schedule", middleware.RequireAnyPermission("governance:read", "task:read"), scheduleHandler.List)
 }
 
 func registerCruiseAndQueueRoutes(protected *gin.RouterGroup) {
@@ -1084,6 +1164,31 @@ func registerCruiseAndQueueRoutes(protected *gin.RouterGroup) {
 		log.Printf("[Router] Queue handler not available: %v", err)
 	}
 }
+
+// registerQueueCapacityRoutes 队列并发热调（P4）：运行期改各队列的 MaxWorkers。
+// 读挂登录态即可（容量状态不含敏感数据）；写仅 admin——容量关乎全平台吞吐与
+// pgxpool 连接预算，不给操作员。River 队列由 main 装配的 QueueCapacityManager
+// 处理；通用队列（task_jobs，进程内 worker 池）不是 River，在这里把它的
+// SetWorkers 闭包挂进管理器（数据层未就绪 / 管理器未装配时跳过，其余组照常）。
+func registerQueueCapacityRoutes(protected *gin.RouterGroup) {
+	capHandler := api.NewQueueCapacityHandler()
+	capGroup := protected.Group("/queue/capacity")
+	{
+		capGroup.GET("", capHandler.Get)
+		capGroup.PUT("", middleware.AdminMiddleware(), capHandler.Put)
+	}
+
+	if h := api.DefaultQueueHandler(); h != nil && h.GetTaskQueue() != nil {
+		if mgr := service.DefaultQueueCapacityManager(); mgr != nil {
+			tq := h.GetTaskQueue()
+			mgr.RegisterLegacyQueueCapacity(
+				func(n int) error { tq.SetWorkers(n); return nil },
+				func() int { return tq.Workers() },
+			)
+		}
+	}
+}
+
 func SetupRouterWithWebSocket(hub *api.Hub, nodeHub *api.NodeHub) *gin.Engine {
 	r := setupRouter(nodeHub)
 

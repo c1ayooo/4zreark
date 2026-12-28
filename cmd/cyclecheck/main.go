@@ -44,7 +44,7 @@ func main() {
 	// 借一个已有项目做宿主（种子必须挂在项目上）
 	var projectID int64
 	if err := r.Pool().QueryRow(ctx, `select id from projects order by id limit 1`).Scan(&projectID); err != nil {
-		fmt.Println("没有可用项目:", err)
+		fmt.Println("没有可用资产组:", err)
 		os.Exit(1)
 	}
 	tag := oid.NewObjectID().Hex()[:8]

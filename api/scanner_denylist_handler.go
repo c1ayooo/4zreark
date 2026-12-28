@@ -50,10 +50,20 @@ func (h *ScannerDenylistHandler) GetNucleiDenylist(c *gin.Context) {
 		fileCfg = cfg.Scanner.NucleiDenyTemplateIDs
 	}
 	utils.Success(c, gin.H{
-		"ids":        service.ResolveNucleiDenyTemplateIDs(c.Request.Context()),
+		"ids":        nonNilIDs(service.ResolveNucleiDenyTemplateIDs(c.Request.Context())),
 		"kv_ids":     kvIDs,
-		"config_ids": fileCfg,
+		"config_ids": nonNilIDs(fileCfg),
 	})
+}
+
+// nonNilIDs 把「没有数据」统一成空数组。生效黑名单在未配置时是 nil，直接
+// 序列化成 null；前端按 string[] 取 length，设置页「扫描与武器库」域曾因此
+// 在全新安装下整页崩溃。
+func nonNilIDs(ids []string) []string {
+	if ids == nil {
+		return []string{}
+	}
+	return ids
 }
 
 // UpdateNucleiDenylist PUT /api/nuclei/denylist
@@ -71,6 +81,6 @@ func (h *ScannerDenylistHandler) UpdateNucleiDenylist(c *gin.Context) {
 		return
 	}
 	utils.SuccessWithMessage(c, "已保存 nuclei 误报黑名单（新任务创建时生效）", gin.H{
-		"ids": service.ResolveNucleiDenyTemplateIDs(c.Request.Context()),
+		"ids": nonNilIDs(service.ResolveNucleiDenyTemplateIDs(c.Request.Context())),
 	})
 }

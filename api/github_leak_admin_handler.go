@@ -1,10 +1,12 @@
 package api
 
 import (
+	"encoding/csv"
 	"errors"
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/c1ayooo/4zreark/internal/githubleak"
 	"github.com/c1ayooo/4zreark/service"
@@ -273,11 +275,15 @@ func (h *GitHubLeakAdminHandler) GlobalFindings(c *gin.Context) {
 	utils.Success(c, result)
 }
 
-// GlobalUpdateFindingStatus 全局命中处置（确认/误报/忽略/已处置）。
-// 与项目级处置共用 silenceFalsePositive 副作用，行为保持一致。
+// GlobalUpdateFindingStatus 全局命中处置（状态机：待研判 new → 已确认 triaged /
+// 误报 false_positive / 已处置 resolved，处置态可回退待研判；流转合法性由
+// status.go 校验，持久层 CAS 条件更新防迟到覆盖终态）。请求体可带 reason 记入
+// 处置审计（changed_by 取会话用户）。标记误报仍触发 silenceFalsePositive 副作用，
+// 与项目级处置行为一致。
 func (h *GitHubLeakAdminHandler) GlobalUpdateFindingStatus(c *gin.Context) {
 	var req struct {
 		Status string `json:"status" binding:"required"`
+		Reason string `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "请求体不合法（需要 status 字段）")
@@ -292,8 +298,25 @@ func (h *GitHubLeakAdminHandler) GlobalUpdateFindingStatus(c *gin.Context) {
 		utils.InternalError(c, "监控服务未就绪")
 		return
 	}
-	finding, err := store.UpdateStatus(c.Request.Context(), c.Param("fid"), req.Status)
+	current, err := store.Get(c.Request.Context(), c.Param("fid"))
 	if err != nil {
+		if errors.Is(err, githubleak.ErrNotFound) {
+			utils.NotFound(c, "命中记录不存在")
+			return
+		}
+		utils.InternalError(c, err.Error())
+		return
+	}
+	if err := githubleak.ValidateStatusTransition(current.Status, req.Status); err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+	finding, err := store.UpdateFindingStatus(c.Request.Context(), c.Param("fid"), req.Status, sessionUser(c), req.Reason)
+	if err != nil {
+		if errors.Is(err, githubleak.ErrStatusConflict) {
+			utils.Conflict(c, "该命中刚被其他处置更新（防迟到覆盖），请刷新后重试")
+			return
+		}
 		utils.InternalError(c, err.Error())
 		return
 	}
@@ -301,6 +324,108 @@ func (h *GitHubLeakAdminHandler) GlobalUpdateFindingStatus(c *gin.Context) {
 		silenceFalsePositive(c, svc, finding)
 	}
 	utils.SuccessWithMessage(c, "已更新", finding)
+}
+
+// GlobalFindingContent 代码阅读器内容：按 blob_sha 经既有 provider 取原文，
+// 整体脱敏后返回（命中值与其余可识别凭据形态替换为 <redacted:...>；明文不进
+// 响应、不缓存、不落日志）。全局口径：与全局命中列表同一可见性，不受回溯窗口过滤。
+func (h *GitHubLeakAdminHandler) GlobalFindingContent(c *gin.Context) {
+	svc := h.leak(c)
+	if svc == nil {
+		return
+	}
+	content, err := svc.FindingContentGlobal(c.Request.Context(), c.Param("fid"))
+	if err != nil {
+		switch {
+		case errors.Is(err, githubleak.ErrNotFound):
+			utils.NotFound(c, "命中记录不存在")
+		case errors.Is(err, githubleak.ErrUnconfigured):
+			utils.BadRequest(c, "监控未配置（没有启用规则或可用 token）")
+		default:
+			utils.InternalError(c, err.Error())
+		}
+		return
+	}
+	utils.Success(c, content)
+}
+
+// ExportFindingsCSV 服务端 CSV 导出（GET …/export.csv）：按当前筛选分页遍历，
+// 单页 100（ListFilter 上限）、上限 10 万行；单元格统一 sanitizeCSVCell 防 CSV
+// 公式注入（与资产导出同一消毒函数，见 api/assets_handler.go）。明文 secret_value
+// 永不导出——列白名单里没有这一列，双重保险（序列化层 json:"-" 之外再挡一层）。
+func (h *GitHubLeakAdminHandler) ExportFindingsCSV(c *gin.Context) {
+	store := service.GitHubMonitorStore()
+	if store == nil {
+		utils.InternalError(c, "监控服务未就绪")
+		return
+	}
+	const exportPageSize = 100
+	const maxRows = 100000
+	projectID, _ := strconv.ParseInt(c.Query("project_id"), 10, 64)
+	baseFilter := githubleak.ListFilter{
+		Status:    c.Query("status"),
+		Keyword:   c.Query("keyword"),
+		Query:     c.Query("q"),
+		ProjectID: projectID,
+		PageSize:  exportPageSize,
+	}
+	if err := baseFilter.Validate(); err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+	w := csv.NewWriter(c.Writer)
+	headerWritten := false
+	writeHeader := func() {
+		// 首页成功后才发响应头，让校验/查询错误能作为结构化 JSON 返回。
+		c.Header("Content-Type", "text/csv; charset=utf-8")
+		c.Header("Content-Disposition", `attachment; filename="github-leak-findings-`+time.Now().Format("20060102-150405")+`.csv"`)
+		_ = w.Write([]string{"id", "status", "rule_name", "keyword", "repository", "path", "line",
+			"secret_type", "secret_key", "confidence", "severity", "score", "verify_status",
+			"fingerprint", "masked_excerpt", "status_changed_by", "status_reason", "status_changed_at",
+			"html_url", "first_seen_at", "last_seen_at"})
+		headerWritten = true
+	}
+	written := 0
+	for page := 1; written < maxRows; page++ {
+		filter := baseFilter
+		filter.Page = page
+		result, err := store.List(c.Request.Context(), filter)
+		if err != nil {
+			if !headerWritten {
+				utils.InternalError(c, err.Error())
+			}
+			return // 头已发出时中断流即可
+		}
+		if !headerWritten {
+			writeHeader()
+		}
+		if len(result.Items) == 0 {
+			break
+		}
+		for _, f := range result.Items {
+			if written >= maxRows {
+				break
+			}
+			written++
+			_ = w.Write([]string{
+				f.ID, f.Status,
+				sanitizeCSVCell(f.RuleName), sanitizeCSVCell(f.Keyword),
+				sanitizeCSVCell(f.Repository), sanitizeCSVCell(f.Path),
+				strconv.Itoa(f.Line),
+				sanitizeCSVCell(f.SecretType), sanitizeCSVCell(f.SecretKey),
+				f.Confidence, f.Severity, strconv.Itoa(f.Score), f.VerifyStatus,
+				sanitizeCSVCell(f.Fingerprint), sanitizeCSVCell(f.MaskedExcerpt),
+				sanitizeCSVCell(f.StatusChangedBy), sanitizeCSVCell(f.StatusReason),
+				csvTimePtr(f.StatusChangedAt),
+				sanitizeCSVCell(f.HTMLURL),
+				csvTime(f.FirstSeenAt), csvTime(f.LastSeenAt),
+			})
+		}
+		if result.Total > 0 && page*exportPageSize >= result.Total {
+			break
+		}
+	}
+	w.Flush()
 }
 
 // GlobalRecordVerifyResult 回写命中验证结论（valid/invalid/restricted/unverifiable）。

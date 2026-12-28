@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,12 +83,29 @@ func findingStatus(s string) string {
 // 超过这个量级说明筛选太宽，应让用户收窄条件而不是生成几百页 PDF。
 const ExportFindingsLimit = 500
 
+// ErrUnsupportedExportFormat 表示调用方传了 md / pdf 之外的格式：这是参数错误，
+// 接口层映射成 400，而不是当成服务端故障回 500。
+var ErrUnsupportedExportFormat = errors.New("不支持的导出格式")
+
+// normalizeExportFormat 归一化导出格式：不传按 md，大小写与首尾空白不敏感，其余报
+// ErrUnsupportedExportFormat。直接访问导出地址（人或 Agent）不带参数是最常见的调用方式，
+// 此前会得到 500「不支持的导出格式 ""」。
+func normalizeExportFormat(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "md":
+		return "md", nil
+	case "pdf":
+		return "pdf", nil
+	}
+	return "", fmt.Errorf("%w %q（仅支持 md / pdf）", ErrUnsupportedExportFormat, raw)
+}
+
 // ExportSentinelFindings 按筛选条件导出发现报告。
-// format 仅支持 md / pdf；返回文件名、MIME 与内容字节。
+// format 支持 md / pdf，不传按 md；返回文件名、MIME 与内容字节。
 func ExportSentinelFindings(ctx context.Context, filter repo.FindingFilter, format string) (string, string, []byte, error) {
-	format = strings.ToLower(strings.TrimSpace(format))
-	if format != "md" && format != "pdf" {
-		return "", "", nil, fmt.Errorf("不支持的导出格式 %q（仅支持 md / pdf）", format)
+	format, err := normalizeExportFormat(format)
+	if err != nil {
+		return "", "", nil, err
 	}
 
 	rows, err := repo.Default().Sentinel().ListFindingsForExport(ctx, filter, ExportFindingsLimit)

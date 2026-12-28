@@ -294,7 +294,7 @@ order by s.content_checked_at asc nulls first, s.id limit $2`, 24, 200, project.
 		t.Fatal(err)
 	}
 	if w := findSelected(siteAID); w != nil {
-		t.Fatal("项目暂停后不应选中其站点")
+		t.Fatal("资产组暂停后不应选中其站点")
 	}
 	_, _ = assets.SetProjectPaused(ctx, project.ID, false, "")
 }

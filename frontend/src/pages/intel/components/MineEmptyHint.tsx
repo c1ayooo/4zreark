@@ -94,7 +94,7 @@ export default function MineEmptyHint() {
               ) : (
                 <>
                   <span className="text-warn-text">
-                    还没有带指纹的站点——资产来自「信息收集」里项目种子的扫描结果
+                    还没有带指纹的站点——资产来自「信息收集」里资产组种子的扫描结果
                   </span>
                   <Link to={PROJECTS_PATH} className="shrink-0 text-primary underline-offset-2 hover:underline">
                     去信息收集

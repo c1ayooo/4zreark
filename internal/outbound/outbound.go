@@ -202,6 +202,13 @@ type Resolver struct {
 	mu     sync.Mutex
 	cached *Config
 	at     time.Time
+
+	// 出口分域（P4，见 policy.go）：三域策略快照与节点提供者。
+	pmu     sync.Mutex
+	pat     time.Time
+	pcached *compiledPolicy
+	nodes   NodeProvider
+	rotate  uint64
 }
 
 // NewResolver 构造解析器；store 可为 nil（视为未配置，全部走环境变量语义）。
@@ -215,16 +222,20 @@ var defaultResolver = NewResolver(nil)
 // SetStore 注入进程级存储（可替换）。
 func SetStore(s Store) {
 	defaultResolver.mu.Lock()
-	defer defaultResolver.mu.Unlock()
 	defaultResolver.store = s
 	defaultResolver.cached = nil
+	defaultResolver.mu.Unlock()
+	defaultResolver.InvalidatePolicies()
 }
 
 // Default 返回进程级解析器。
 func Default() *Resolver { return defaultResolver }
 
-// Reload 让进程级缓存立即失效（保存配置后调用）。
-func Reload() { defaultResolver.Invalidate() }
+// Reload 让进程级缓存立即失效（保存配置后调用）。出口分域的策略缓存一并失效。
+func Reload() {
+	defaultResolver.Invalidate()
+	defaultResolver.InvalidatePolicies()
+}
 
 // Invalidate 标记缓存过期，下次读取重查存储（不丢上次配置，存储读不到时沿用）。
 func (r *Resolver) Invalidate() {
@@ -258,35 +269,57 @@ func (r *Resolver) config(ctx context.Context) *Config {
 
 // resolve 返回模块的生效模式与代理地址（u=nil 表示无代理）。
 func (r *Resolver) resolve(ctx context.Context, module string) (string, *url.URL, error) {
+	mode, u, _, err := r.resolveFull(ctx, module)
+	return mode, u, err
+}
+
+// resolveFull 在 resolve 之上额外返回 fromPolicy：出口是否来自域策略
+// （ProxyFuncFor 据此给策略出口附加逐请求旁路判定；存量 custom 代理保持
+// 原语义，不加旁路）。
+func (r *Resolver) resolveFull(ctx context.Context, module string) (string, *url.URL, bool, error) {
 	if !ValidModule(module) {
-		return "", nil, fmt.Errorf("未知出网模块 %q", module)
+		return "", nil, false, fmt.Errorf("未知出网模块 %q", module)
+	}
+	// 域策略优先（P4）：模块所属业务域配置了显式出口策略（直连/指定节点/轮转）
+	// 时用策略出口覆盖存量模块配置；解析失败记日志并回落存量解析（坏配置不断网，
+	// 与 ProxyFuncFor 的容错同哲学）。mode 空表示域未配置策略，直接走存量。
+	if dom := domainOf(module); dom != "" {
+		if u, hit, perr := r.resolveDomainExit(ctx, dom); hit {
+			if perr != nil {
+				log.Printf("[outbound] 域 %s 出口解析失败，模块 %s 回落存量配置: %v", dom, module, perr)
+			} else if u != nil {
+				return ModeCustom, u, true, nil
+			} else {
+				return ModeDirect, nil, true, nil
+			}
+		}
 	}
 	cfg := r.config(ctx)
 	if cfg == nil {
-		return ModeGlobal, nil, nil
+		return ModeGlobal, nil, false, nil
 	}
 	ov := cfg.Modules[module] // 零值 Mode="" 按跟随全局处理
 	switch strings.TrimSpace(ov.Mode) {
 	case ModeDirect:
-		return ModeDirect, nil, nil
+		return ModeDirect, nil, false, nil
 	case ModeCustom:
 		u, err := ParseProxyURL(ov.URL)
 		if err != nil {
-			return ModeCustom, nil, fmt.Errorf("模块 %s: %w", module, err)
+			return ModeCustom, nil, false, fmt.Errorf("模块 %s: %w", module, err)
 		}
-		return ModeCustom, u, nil
+		return ModeCustom, u, false, nil
 	default:
 		if cfg.Global.Enabled {
 			if strings.TrimSpace(cfg.Global.URL) == "" {
-				return ModeGlobal, nil, errors.New("全局代理已启用但地址为空")
+				return ModeGlobal, nil, false, errors.New("全局代理已启用但地址为空")
 			}
 			u, err := ParseProxyURL(cfg.Global.URL)
 			if err != nil {
-				return ModeGlobal, nil, fmt.Errorf("全局代理: %w", err)
+				return ModeGlobal, nil, false, fmt.Errorf("全局代理: %w", err)
 			}
-			return ModeGlobal, u, nil
+			return ModeGlobal, u, false, nil
 		}
-		return ModeGlobal, nil, nil
+		return ModeGlobal, nil, false, nil
 	}
 }
 
@@ -307,12 +340,12 @@ func (r *Resolver) ModeFor(ctx context.Context, module string) string {
 }
 
 // ProxyFuncFor 返回可直接放进 http.Transport.Proxy 的函数：
-//   - 解析到代理 → 恒定返回该代理；
+//   - 解析到代理 → 恒定返回该代理（域策略出口另加逐请求旁路判定）；
 //   - direct → nil（真直连，忽略环境变量）；
 //   - 跟随全局且全局未开启 → http.ProxyFromEnvironment（保持既有行为）；
 //   - 配置非法 → 记日志并回退环境变量，不让坏配置断网。
 func (r *Resolver) ProxyFuncFor(ctx context.Context, module string) func(*http.Request) (*url.URL, error) {
-	mode, u, err := r.resolve(ctx, module)
+	mode, u, fromPolicy, err := r.resolveFull(ctx, module)
 	if err != nil {
 		log.Printf("[outbound] 模块 %s 代理配置无效，暂按环境变量处理: %v", module, err)
 		return http.ProxyFromEnvironment
@@ -321,6 +354,17 @@ func (r *Resolver) ProxyFuncFor(ctx context.Context, module string) func(*http.R
 	case mode == ModeDirect:
 		return nil
 	case u != nil:
+		if fromPolicy {
+			// 域策略出口：目标命中旁路（内网段/自定义 NO_PROXY）时逐请求直连。
+			// 条目快照在 TTL 内只读；nil 代理返回后连接级 Control 仍会校验直连目标。
+			entries := r.bypassEntries()
+			return func(req *http.Request) (*url.URL, error) {
+				if bypassHost(entries, req.URL.Hostname()) {
+					return nil, nil
+				}
+				return u, nil
+			}
+		}
 		return func(*http.Request) (*url.URL, error) { return u, nil }
 	default:
 		return http.ProxyFromEnvironment

@@ -89,10 +89,10 @@ export default function RelationsPage() {
           <Select
             className="w-[190px]"
             value={projectId}
-            placeholder="全部项目"
+            placeholder="全部资产组"
             onChange={(v) => setProjectId(v)}
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...(projects.data?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
             ]}
           />
@@ -150,8 +150,8 @@ export default function RelationsPage() {
           className="h-[68vh]"
           rootLabel={
             projectId === '0'
-              ? '全部项目'
-              : projects.data?.data.find((p) => String(p.id) === projectId)?.name ?? '项目'
+              ? '全部资产组'
+              : projects.data?.data.find((p) => String(p.id) === projectId)?.name ?? '资产组'
           }
           typeFilter={type}
           resetKey={`${projectId}|${type}`}

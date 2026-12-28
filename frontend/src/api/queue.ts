@@ -19,15 +19,23 @@ export interface QueueTask {
   completedAt?: string
 }
 
-// 队列统计
+// 队列统计（GET /api/queue/stats）。现役作业都在 River，口径见
+// service/queue_stats.go：totalProcessed = completed + failed，为 0 时成功率无意义。
 export interface QueueStats {
+  /** 还没开跑的作业：等待领取 ＋ 延迟未到期 ＋ 待重试 */
   pending: number
+  /** 其中延迟未到期的明细 */
+  scheduled?: number
   processing: number
   completed: number
+  /** 非成功终态：重试耗尽 ＋ 人工取消 */
   failed: number
+  /** 重试耗尽的作业，死信页签按它计数 */
   deadletter: number
   totalProcessed: number
+  /** 已完成作业的平均耗时（毫秒），无样本为 0 */
   averageProcessTime: number
+  /** 执行中的作业数 / 当前生效的并发预算总量（未装配时为 0） */
   workersActive: number
   workersTotal: number
 }
@@ -47,6 +55,43 @@ export interface WorkerInfo {
   currentTask?: string
   processedCount: number
   startedAt: string
+}
+
+// 队列并发热调（GET/PUT /api/queue/capacity）。读登录即可，写仅 admin；
+// 管理器未装配（非 master/all 进程）时 GET 返回 403 中文错误。
+export interface QueueCapacityView {
+  queue: string
+  label: string
+  /** 当前生效并发 */
+  current: number
+  /** 排空中待生效的增量（>0 表示有后台换容量在途） */
+  pending: number
+  /** 请求下限（intel 聚合为 6，其余 1） */
+  min: number
+  /** 请求上限（单进程硬上限） */
+  max: number
+  /** River 队列是否处于换容量排水 / 等空窗 */
+  paused: boolean
+}
+
+export interface QueueBudgetView {
+  /** 代入当前期望值后的预算总额 */
+  total: number
+  /** pgxpool 连接池上限 */
+  max_conns: number
+}
+
+export interface QueueCapacityStatus {
+  queues: QueueCapacityView[]
+  budget: QueueBudgetView
+}
+
+export interface QueueCapacityApplyResult {
+  /** key 为队列名：applied=本次接受的容量（含排水待生效），current=当前已生效 */
+  queues: Record<string, { applied: number; current: number }>
+  /** 被钳制 / 在跑作业 / 未启用等中文说明 */
+  notes: string[]
+  budget: QueueBudgetView
 }
 
 // 辅助函数：处理队列不可用的情况
@@ -131,4 +176,11 @@ export const queueApi = {
       return handleQueueError(err, { active: 0, total: 0, workers: [] })
     }
   },
+
+  // 队列并发热调状态。不吞错误：管理器未装配的 403 要在页面上如实展示
+  getCapacity: (): Promise<ApiResponse<QueueCapacityStatus>> => api.get('/queue/capacity'),
+
+  // 应用队列容量请求；返回生效值（可能被连接池预算钳制）与中文说明
+  setCapacity: (queues: Record<string, number>): Promise<ApiResponse<QueueCapacityApplyResult>> =>
+    api.put('/queue/capacity', { queues }),
 }

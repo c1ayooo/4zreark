@@ -161,9 +161,16 @@ type TaskConfig struct {
 	LearnedPaths          []string `json:"learned_paths,omitempty" bson:"learned_paths,omitempty"`
 
 	// Bruteforce Config
-	ServiceType string `json:"service_type,omitempty" bson:"service_type,omitempty"`
-	UserDict    string `json:"user_dict,omitempty" bson:"user_dict,omitempty"`
-	PassDict    string `json:"pass_dict,omitempty" bson:"pass_dict,omitempty"`
+	// UserDict/PassDict 指向字典库的凭据字典（dictionaries.id，类型
+	// username/password）；UserWordlist/PassWordlist 是 master 派单前物化好的
+	// 词表内容——worker 不连数据库，只消费随任务下发的词表（与
+	// SubdomainWordlist/DirWordlist 同机制）。弱口令验证（WeakCred）默认关，
+	// 只有 scan_types 显式勾选 weak_pwd/bruteforce 的任务才消费这些词表。
+	ServiceType  string   `json:"service_type,omitempty" bson:"service_type,omitempty"`
+	UserDict     string   `json:"user_dict,omitempty" bson:"user_dict,omitempty"`
+	PassDict     string   `json:"pass_dict,omitempty" bson:"pass_dict,omitempty"`
+	UserWordlist []string `json:"user_wordlist,omitempty" bson:"user_wordlist,omitempty"`
+	PassWordlist []string `json:"pass_wordlist,omitempty" bson:"pass_wordlist,omitempty"`
 
 	// Crawler Config
 	MaxDepth int `json:"max_depth,omitempty" bson:"max_depth,omitempty"`
@@ -177,6 +184,12 @@ type TaskConfig struct {
 	// Rate Control 节奏控制（除漏洞扫描外全模块生效；0 表示用默认值）
 	RatePerSec    int `json:"rate_per_sec,omitempty" bson:"rate_per_sec,omitempty"`       // 每秒请求上限
 	TargetDelayMs int `json:"target_delay_ms,omitempty" bson:"target_delay_ms,omitempty"` // 单目标间隔（毫秒）
+
+	// SkipCDN 任务级「跳过 CDN」开关（UI-DESIGN §6.6 策略页「端口与服务」面板）。
+	// nil = 未显式配置，沿用调用方分支的预设（历史行为：各任务类型与 custom
+	// 默认都跳过）；显式 false = 不跳过 CDN，探测会直达 CDN 边缘节点——请求量
+	// 与误报显著放大，只有策略页「深度全量」档经二次确认后才写 false。
+	SkipCDN *bool `json:"skip_cdn,omitempty" bson:"skip_cdn,omitempty"`
 
 	// General Config
 	Threads     int      `json:"threads,omitempty" bson:"threads,omitempty"`

@@ -58,7 +58,7 @@ export default function AlignedAssetsModal({ entity, onClose }: {
       }
     >
       <p className="text-muted-foreground mb-4 text-sm">
-        同项目内 `company` 与企业名完全一致的名单；不同主体同名需人工核对。
+        同资产组内 `company` 与企业名完全一致的名单；不同主体同名需人工核对。
       </p>
       <div className="rounded-md border">
         <Table<AlignedDigitalAsset>

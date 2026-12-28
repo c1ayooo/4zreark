@@ -8,14 +8,15 @@ import (
 	"time"
 )
 
-// 站点资产治理：星标 / 标签 / 备注，以及 TLS 证书到期时间。
+// 站点资产治理：星标 / 标签 / 备注，TLS 证书到期时间，风险评分落库。
 //
-// 字段由 docs/sql/migration_site_governance.sql / migration_site_cert_expiry.sql
-// 落库；这里是启动兜底（ADD COLUMN IF NOT EXISTS 幂等），老库跑一次新代码也能用。
+// 字段由 docs/sql/migration_site_governance.sql / migration_site_cert_expiry.sql /
+// migration_site_risk_score.sql 落库；这里是启动兜底（ADD COLUMN IF NOT EXISTS
+// 幂等），老库跑一次新代码也能用。
 
 var siteExtendedSchemaOnce sync.Once
 
-// ensureSiteExtendedSchema 保证治理与证书字段存在。进程内只跑一次；
+// ensureSiteExtendedSchema 保证治理、证书与风险评分字段存在。进程内只跑一次；
 // 失败时清掉 once 标记让下次调用重试。
 func (a *AssetRepo) ensureSiteExtendedSchema(ctx context.Context) error {
 	var err error
@@ -27,10 +28,16 @@ alter table sites add column if not exists note text not null default '';
 alter table sites add column if not exists ignored boolean not null default false;
 alter table sites add column if not exists cert_not_after timestamptz;
 alter table sites add column if not exists url text not null default '';
+alter table sites add column if not exists screenshot_sha256 text not null default '';
+alter table sites add column if not exists risk_score int not null default 0;
+alter table sites add column if not exists risk_level text not null default 'p4';
+alter table sites add column if not exists risk_factors jsonb not null default '[]'::jsonb;
+alter table sites add column if not exists risk_computed_at timestamptz;
 create index if not exists idx_sites_starred on sites (project_id, last_seen desc) where starred;
 create index if not exists idx_sites_tags on sites using gin (tags jsonb_path_ops);
 create index if not exists idx_sites_ignored on sites (project_id, last_seen desc) where ignored;
-create index if not exists idx_sites_cert_expiry on sites (cert_not_after) where cert_not_after is not null;`)
+create index if not exists idx_sites_cert_expiry on sites (cert_not_after) where cert_not_after is not null;
+create index if not exists sites_risk_score_idx on sites (risk_score desc, id desc);`)
 		if err != nil {
 			siteExtendedSchemaOnce = sync.Once{}
 		}

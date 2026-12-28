@@ -6,20 +6,36 @@ import type { MenuProps, TableProps } from 'antd'
 import {
   assetApi,
   AssetCatalog,
+  AssetDimension,
   AssetKind,
+  AssetScopeTier,
   AssetView,
+  AssetXlsxExportParams,
   DomainRow,
   EndpointRow,
   IPRow,
   RawRecordRow,
   Site,
 } from '@/api/assets'
+import { useProjectGroups } from '@/pages/projects/useProjectGroups'
 import EmptyState from '@/components/common/EmptyState'
 import { useConfirm } from '@/components/common/confirm-provider'
 import CreateTaskFromAssetsDialog from '@/components/tasks/CreateTaskFromAssetsDialog'
+import ProfileDrawer, { type ProfileJumpTarget } from '@/components/assets/ProfileDrawer'
+import {
+  CertDimension,
+  CipDimension,
+  FileLeakDimension,
+  ServiceDimension,
+  StatfingerDimension,
+  WihDimension,
+} from '@/components/assets/dimensions'
 import { useToast } from '@/components/ui/use-toast'
 import { formatDate } from '@/lib/utils'
+import { useAuthStore } from '@/store/auth'
 import {
+  ChevronDown,
+  FileSpreadsheet,
   Loader2,
   RefreshCw,
   Search,
@@ -35,6 +51,8 @@ import {
   RotateCcw,
   Filter,
   Info,
+  StickyNote,
+  Building2,
 } from 'lucide-react'
 import { statusTagClass } from '@/components/ui/StatusTag'
 import AssetDetailDrawer, { stateLabel, type DrawerTab } from './components/AssetDetailDrawer'
@@ -72,6 +90,40 @@ const CATALOGS: { value: AssetCatalog; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'verified', label: '已验证' },
   { value: 'candidates', label: '候选' },
+]
+
+// —— 12 维页签（UI-DESIGN §6.10）：页签即筛选 ——
+// 站点/子域/IP/记录与端点展开共用既有 /api/assets 的 kind × site_group；
+// 服务/证书/文件泄露/C段/指纹统计/WIH 六档走 /assets/dimensions/*（组件在 components/assets/dimensions/）。
+// 「风险」「Nuclei」两档的数据出口 P2 设计稿未定（与端点同源问题），先不出口。
+type DimTab = AssetKind | AssetDimension | 'endpoint'
+
+const DIM_TABS: { value: DimTab; label: string }[] = [
+  { value: 'site', label: '站点' },
+  { value: 'domain', label: '子域' },
+  { value: 'ip', label: 'IP' },
+  { value: 'service', label: '服务' },
+  { value: 'cert', label: '证书' },
+  { value: 'fileleak', label: '文件泄露' },
+  { value: 'endpoint', label: '端点' },
+  { value: 'cip', label: 'C段' },
+  { value: 'statfinger', label: '指纹统计' },
+  { value: 'wih', label: 'WIH' },
+  { value: 'record', label: '记录' },
+]
+
+const isDimensionTab = (v: string): v is AssetDimension =>
+  v === 'service' || v === 'cert' || v === 'fileleak' || v === 'cip' || v === 'statfinger' || v === 'wih'
+
+// —— 四档范围胶囊（UI-DESIGN §6.10；写 ?scope_tier=，读它并兼容 ?scope= 别名，
+// 与后端 normalizeScopeParam 同一口径；默认档不写 URL）——
+// project=指定资产组（默认，行为与四档引入前一致）；group=按集团（需 group_id）；
+// managed=已纳管；all=全库（仅 admin/operator 可见，与后端 403 口径一致）。
+const SCOPES: { value: AssetScopeTier; label: string; title?: string }[] = [
+  { value: 'project', label: '指定资产组' },
+  { value: 'group', label: '按集团' },
+  { value: 'managed', label: '已纳管', title: '只看已确认可达的资产' },
+  { value: 'all', label: '全库', title: '跨资产组全量检索，仅管理员与操作员可用' },
 ]
 
 const VIEWS: { value: AssetView; label: string; title?: string }[] = [
@@ -210,7 +262,7 @@ type ColumnResponsive = NonNullable<
 const RESPONSIVE_BY_KIND: Record<string, Record<string, ColumnResponsive>> = {
   // 站点展开（入口粒度）：入口/连通常显
   siteExpanded: {
-    项目: ['lg'],
+    资产组: ['lg'],
     最近发现: ['md'],
     记录数: ['sm'],
     协议: ['md'],
@@ -218,20 +270,20 @@ const RESPONSIVE_BY_KIND: Record<string, Record<string, ColumnResponsive>> = {
   // 原始记录：记录本体 + 状态码常显
   record: {
     'IP / 服务': ['xl'],
-    项目: ['lg'],
+    资产组: ['lg'],
     观察时间: ['lg'],
     标题: ['md'],
     '来源 / 方法': ['md'],
     状态码: ['sm'],
   },
   domain: {
-    项目: ['lg'],
+    资产组: ['lg'],
     最近发现: ['md'],
     可达: ['md'],
     站点数: ['sm'],
   },
   ip: {
-    项目: ['lg'],
+    资产组: ['lg'],
     最近发现: ['md'],
     域名数: ['sm'],
     站点数: ['sm'],
@@ -244,6 +296,8 @@ export default function AssetsPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
+  // 全库档可见性与后端 roleAllowsAllScope 同口径：admin/operator（其余角色不出口该档）
+  const canAllScope = useAuthStore((s) => s.user?.role === 'admin' || s.user?.role === 'operator')
   const [q, setQ] = useState(() => searchParams.get('q') || '')
   const [appliedQ, setAppliedQ] = useState(() => searchParams.get('q') || '')
   const [projectId, setProjectId] = useState<string>(() => searchParams.get('project_id') || '0')
@@ -261,6 +315,33 @@ export default function AssetsPage() {
     GOVERN_VIEW_VALUES.includes((searchParams.get('view') as AssetView) || '') ? 'govern' : 'explore',
   )
   const [siteGroup, setSiteGroup] = useState(() => searchParams.get('site_group') !== '0')
+  // 四档范围：读 scope_tier，兼容 ?scope= 记法（UI-DESIGN §6.10 深链与后端别名同口径，
+  // scope=scope 即默认 project 档）；写 URL 时统一 scope_tier。group 档需 group_id。
+  const [scope, setScope] = useState<AssetScopeTier>(() => {
+    const v = searchParams.get('scope_tier') ?? searchParams.get('scope')
+    return v === 'group' || v === 'managed' || v === 'all' ? v : 'project'
+  })
+  const [groupId, setGroupId] = useState(() => searchParams.get('group_id') || '')
+  // 站点笔记筛选芯片（?has_note=1/0，缺省不过滤）
+  const [hasNote, setHasNote] = useState<'' | '0' | '1'>(() => {
+    const v = searchParams.get('has_note')
+    return v === '1' || v === '0' ? v : ''
+  })
+  // 六个补充维度页签（?dim=service|cert|fileleak|cip|statfinger|wih）；激活时接管内容区
+  const [dim, setDim] = useState<AssetDimension | ''>(() =>
+    isDimensionTab(searchParams.get('dim') || '') ? (searchParams.get('dim') as AssetDimension) : '',
+  )
+  // 激活维度的自有筛选（?df=JSON，仅一个维度可见所以共用一个参数；页签切换时清空）
+  const [dimFilters, setDimFilters] = useState<Record<string, string>>(() => {
+    try {
+      const raw = searchParams.get('df')
+      if (!raw) return {}
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' ? parsed : {}
+    } catch {
+      return {}
+    }
+  })
   const [starredOnly, setStarredOnly] = useState(() => searchParams.get('starred') === '1')
   const [sort, setSort] = useState<AssetSort>(() => (searchParams.get('sort') === 'risk' ? 'risk' : 'first_seen'))
   const [page, setPage] = useState(() => Math.max(1, Number(searchParams.get('page')) || 1))
@@ -269,9 +350,12 @@ export default function AssetsPage() {
     return [20, 50, 100, 200, 500].includes(n) ? n : 50
   })
   // 次要筛选收进「更多筛选」默认收起；深链 q/kind/catalog/view 进来时自动展开，
-  // 保证外部链接带进来的条件对用户可见。
+  // 保证外部链接带进来的条件对用户可见。四档范围与维度页签是主筛选条常驻控件
+  // （§6.10），不依赖这里的展开状态。
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(() => {
     if (searchParams.get('q')) return true
+    if (searchParams.get('has_note')) return true
+    if (searchParams.get('dim') || searchParams.get('df')) return true
     const k = searchParams.get('kind')
     if (k && k !== 'site') return true
     const c = searchParams.get('catalog')
@@ -281,6 +365,8 @@ export default function AssetsPage() {
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined])
   const [detailSite, setDetailSite] = useState<Site | null>(null)
   const [detailTab, setDetailTab] = useState<DrawerTab>('overview')
+  // 资产画像抽屉（行级「画像」按钮打开，UI-DESIGN §6.10/§6.11）
+  const [profileSite, setProfileSite] = useState<Site | null>(null)
   const [savedViews, setSavedViews] = useState<SavedAssetView[]>(loadSavedViews)
   const [saveViewOpen, setSaveViewOpen] = useState(false)
   const [viewName, setViewName] = useState('')
@@ -288,6 +374,8 @@ export default function AssetsPage() {
   const [expandedSiteIDs, setExpandedSiteIDs] = useState<Set<number>>(new Set())
   const cursor = cursorStack[cursorStack.length - 1]
   const clusterView = view === 'icons' || view === 'technologies'
+  // 12 维页签当前值：dim 激活时即页签；否则由 kind × site_group 推导（站点/端点共用 kind=site）
+  const currentTab: DimTab = dim || (kind === 'site' ? (siteGroup ? 'site' : 'endpoint') : kind)
   // 当前 tab 可见的视图选项；view 变化时 tab 自动归位（含 kind 切换重置 view 的场景）。
   const viewOptions = VIEWS.filter((v) =>
     pageTab === 'govern' ? GOVERN_VIEW_VALUES.includes(v.value) : EXPLORE_VIEW_VALUES.includes(v.value),
@@ -324,7 +412,7 @@ export default function AssetsPage() {
   useEffect(() => {
     setPage(1)
     setCursorStack([undefined])
-  }, [appliedQ, projectId, kind, catalog, view, siteGroup, sort, pageSize, starredOnly])
+  }, [appliedQ, projectId, kind, catalog, view, siteGroup, sort, pageSize, starredOnly, scope, groupId, hasNote, dim])
 
   useEffect(() => {
     // URL 上的 q 还没被应用时先跳过回写，否则会把外部传来的查询条件立即冲掉。
@@ -332,21 +420,37 @@ export default function AssetsPage() {
     const next = new URLSearchParams()
     if (appliedQ) next.set('q', appliedQ)
     if (projectId !== '0') next.set('project_id', projectId)
-    if (kind !== 'site') next.set('kind', kind)
-    if (catalog !== 'all') next.set('catalog', catalog)
-    if (view) next.set('view', view)
-    if (!siteGroup) next.set('site_group', '0')
+    if (scope !== 'project') next.set('scope_tier', scope)
+    if (scope === 'group' && groupId) next.set('group_id', groupId)
+    if (hasNote) next.set('has_note', hasNote)
+    if (dim) {
+      // 维度页签接管内容区：kind/catalog/view/site_group 不随 URL（回站点页签时由状态还原）
+      next.set('dim', dim)
+      if (Object.keys(dimFilters).length > 0) next.set('df', JSON.stringify(dimFilters))
+    } else {
+      if (kind !== 'site') next.set('kind', kind)
+      if (catalog !== 'all') next.set('catalog', catalog)
+      if (view) next.set('view', view)
+      if (!siteGroup) next.set('site_group', '0')
+    }
     if (starredOnly) next.set('starred', '1')
     if (sort === 'risk') next.set('sort', 'risk')
     if (pageSize !== 50) next.set('page_size', String(pageSize))
     if (!cursorMode && page > 1) next.set('page', String(page))
     setSearchParams(next, { replace: true })
-  }, [appliedQ, urlQ, projectId, kind, catalog, view, siteGroup, sort, pageSize, page, cursorMode, starredOnly, setSearchParams])
+  }, [appliedQ, urlQ, projectId, kind, catalog, view, siteGroup, sort, pageSize, page, cursorMode, starredOnly, scope, groupId, hasNote, dim, dimFilters, setSearchParams])
 
   const overview = useQuery({ queryKey: ['asset-overview'], queryFn: () => assetApi.overview() })
   const projects = useQuery({ queryKey: ['asset-projects'], queryFn: () => assetApi.projects() })
 
+  // 集团下拉（按集团档才拉取）：复用 useProjectGroups 的翻页取齐——后端对
+  // page_size>100 直接重置为 10，单页大 page_size 会静默截断下拉
+  // （queryKey ['project-groups'] 与集团管理弹窗同缓存）。
+  const groups = useProjectGroups({ enabled: scope === 'group' })
+
   const hasFilters = !!appliedQ || kind !== 'site' || catalog !== 'all' || !!view
+  // 按集团档没选集团时不发请求（后端会 400），给选择器引导而不是报错
+  const groupTierReady = scope !== 'group' || !!groupId
 
   // 站点默认/域名/IP 用 keyset；风险排序、展开入口和聚类仍走 page。
   const listKey = [
@@ -355,10 +459,11 @@ export default function AssetsPage() {
     pageSize, appliedQ, projectId, kind, catalog, view, siteGroup, riskSort,
     recentLoaded ? 'recent' : 'plain',
     starredOnly ? 'starred' : 'all',
+    scope, groupId, hasNote,
   ] as const
   const list = useQuery({
     queryKey: listKey,
-    enabled: !clusterView,
+    enabled: !clusterView && !dim && groupTierReady,
     staleTime: 30_000,
     // 切粒度/视图/排序时保留上一份数据渲染，列表不塌陷成加载态（消除按钮点击时的页面闪烁）。
     placeholderData: keepPreviousData,
@@ -367,11 +472,15 @@ export default function AssetsPage() {
         ...(cursorMode ? { cursor: cursor ?? '' } : { page }),
         page_size: pageSize,
         q: appliedQ || undefined,
-        project_id: Number(projectId) || undefined,
+        // 集团/全库档不带 project_id：集团档按 group_id 聚合，全库档无项目条件
+        project_id: scope === 'group' || scope === 'all' ? undefined : Number(projectId) || undefined,
         kind,
         catalog,
         view,
         site_group: siteGroup ? 1 : 0,
+        scope_tier: scope !== 'project' ? scope : undefined,
+        group_id: scope === 'group' && groupId ? Number(groupId) : undefined,
+        has_note: hasNote === '' ? undefined : hasNote === '1',
         sort: riskSort ? 'risk' : undefined,
         ...(recentLoaded ? { with_recent: 1 as const, recent_limit: 3 } : {}),
         starred: starredOnly || undefined,
@@ -608,6 +717,70 @@ export default function AssetsPage() {
     setSort('first_seen')
     setPage(1)
   }
+
+  // 12 维页签切换：维度档接管内容区（自有筛选随之清空）；kind 档还原站点/端点/子域/IP/记录。
+  const changeTab = (v: DimTab) => {
+    if (isDimensionTab(v)) {
+      setDim(v)
+      setDimFilters({})
+      setView('')
+      setCatalog('all')
+      setPage(1)
+      setCursorStack([undefined])
+      return
+    }
+    setDim('')
+    setDimFilters({})
+    if (v === 'endpoint') {
+      // 端点＝kind site 展开（site_group=0），同 kind 不重置排序
+      if (kind !== 'site') changeKind('site')
+      setSiteGroup(false)
+    } else if (v === 'site') {
+      if (kind !== 'site') changeKind('site')
+      setSiteGroup(true)
+    } else if (v !== kind) {
+      changeKind(v as AssetKind)
+      setSiteGroup(true)
+    }
+    setPage(1)
+    setCursorStack([undefined])
+  }
+
+  const changeScope = (v: AssetScopeTier) => {
+    setScope(v)
+    setPage(1)
+    setCursorStack([undefined])
+  }
+  const changeGroup = (v: string) => {
+    setGroupId(v ?? '')
+    setPage(1)
+    setCursorStack([undefined])
+  }
+
+  // 画像条目跳转：dim/kind 跳转写本页状态（Drawer 内 onJump 接管）；站点/漏洞跳转由 Drawer 自己走路由
+  const handleProfileJump = (t: ProfileJumpTarget) => {
+    if (t.siteId || t.path) return
+    const qv = t.q ?? ''
+    setMoreFiltersOpen(true)
+    if (t.dim) {
+      setDim(t.dim)
+      setDimFilters({ q: qv })
+    } else {
+      setDim('')
+      setDimFilters({})
+      setKind(t.kind ?? 'site')
+      if ((t.kind ?? 'site') === 'site') setSiteGroup(true)
+      setView('')
+      setCatalog('all')
+      setQ(qv)
+      setAppliedQ(qv)
+    }
+    setPage(1)
+    setCursorStack([undefined])
+  }
+
+  // 维度组件受控筛选的统一落点：六维筛选对象收进一个 Record（?df= 只服务当前激活维度）
+  const applyDimFilters = (f: unknown) => setDimFilters(f as Record<string, string>)
   const changeView = (v: AssetView) => {
     setView(v)
     setCatalog('all')
@@ -691,7 +864,7 @@ export default function AssetsPage() {
     if (kind === 'site') {
       const sites = siteSubset ?? (items as Site[])
       rows = [
-        ['域名', '标题', 'IP', '协议', '端口', '状态码', '状态', '风险', '记录数', '项目'],
+        ['域名', '标题', 'IP', '协议', '端口', '状态码', '状态', '风险', '记录数', '资产组'],
         ...sites.map((s) => [
           s.host, s.title, s.ip, s.protocol, s.port, s.http_status,
           stateLabel[s.state] ?? s.state, `${priorityLabel(s.priority)} ${s.risk_score}`,
@@ -700,7 +873,7 @@ export default function AssetsPage() {
       ]
     } else if (kind === 'record') {
       rows = [
-        ['URL', '方法', '接口', '爬虫', '来源', '采集器', '状态码', '主机', 'IP', '观察时间', '项目'],
+        ['URL', '方法', '接口', '爬虫', '来源', '采集器', '状态码', '主机', 'IP', '观察时间', '资产组'],
         ...(items as RawRecordRow[]).map((r) => [
           r.value, r.method || 'GET', r.is_interface ? '是' : '否', r.is_crawler ? '是' : '否',
           r.source, r.collector || '', r.status_code, `${r.host}:${r.port}`, r.ip, r.observed_at, r.project_name,
@@ -709,7 +882,7 @@ export default function AssetsPage() {
     } else if (kind === 'domain') {
       rows = [
         ...(riskSort ? [['风险分']] : []),
-        ['域名', '站点数', '可达', '项目', '最近发现'],
+        ['域名', '站点数', '可达', '资产组', '最近发现'],
         ...(items as DomainRow[]).map((d) => {
           const risk = riskSort ? (d.risk_score ? `${d.priority} · ${d.risk_score}` : '') : null
           const cells: unknown[] = risk === null ? [] : [risk]
@@ -730,7 +903,7 @@ export default function AssetsPage() {
       ]
     } else {
       rows = [
-        ['入口', '协议', '标题', '记录数', '状态', '项目', '最近发现'],
+        ['入口', '协议', '标题', '记录数', '状态', '资产组', '最近发现'],
         ...(items as EndpointRow[]).map((e) => [
           `${e.host}:${e.port}`, e.protocol, e.title, e.record_count, e.state, e.project_name, e.last_seen,
         ]),
@@ -743,13 +916,30 @@ export default function AssetsPage() {
     downloadCSV(`assets-${kind}-${stamp}.csv`, rows)
   }
 
+  // 当前范围与筛选的导出参数——CSV 与 XLSX 同一份（§6.10 导出同口径）：
+  // 范围档（scope_tier/group_id）与笔记筛选两者都带，不让同名下拉出现两个范围口径。
+  // project 档 projectId=0（「全部项目」）不带 project_id，属显式跨项目选择。
+  const exportScopeParams = (): AssetXlsxExportParams => {
+    const params: AssetXlsxExportParams = {
+      q: appliedQ || undefined,
+      starred: starredOnly || undefined,
+      has_note: hasNote === '' ? undefined : hasNote === '1',
+    }
+    if (scope === 'group') {
+      params.scope_tier = 'group'
+      if (groupId) params.group_id = Number(groupId)
+    } else if (scope === 'all') {
+      params.scope_tier = 'all'
+    } else {
+      if (scope === 'managed') params.scope_tier = 'managed'
+      if (projectId !== '0') params.project_id = Number(projectId)
+    }
+    return params
+  }
+
   // 导出全部：走服务端 CSV（分页遍历 + 公式注入消毒），不受当前页限制。
   const exportAll = useMutation({
-    mutationFn: () => {
-      const q: Record<string, unknown> = { q: appliedQ || undefined, starred: starredOnly || undefined }
-      if (projectId && projectId !== '0') q.project_id = Number(projectId)
-      return assetApi.exportCsv(q)
-    },
+    mutationFn: () => assetApi.exportCsv(exportScopeParams()),
     onSuccess: (res) => {
       saveBlob(`assets-all-${new Date().toISOString().slice(0, 10)}.csv`, new Blob([res as unknown as BlobPart], { type: 'text/csv;charset=utf-8' }))
       toast({ title: '全量导出完成' })
@@ -757,6 +947,27 @@ export default function AssetsPage() {
     onError: () => {
       toast({ title: '导出失败', variant: 'destructive' })
     },
+  })
+
+  // 导出 XLSX 工作簿（ARL-Next P2）：与列表同参的服务端多工作表导出（概览/站点/子域/IP/服务/证书/文件泄露/WIH/漏洞）
+  const exportXlsx = useMutation({
+    mutationFn: () => {
+      const params = exportScopeParams()
+      params.catalog = catalog
+      params.view = view || undefined
+      params.sort = riskSort ? 'risk' : undefined
+      return assetApi.exportAssetsXlsx(params)
+    },
+    onSuccess: (res) => {
+      saveBlob(
+        `assets-${new Date().toISOString().slice(0, 10)}.xlsx`,
+        new Blob([res as unknown as BlobPart], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+      )
+      toast({ title: 'XLSX 工作簿已导出（超 5 万行的工作表会被截断）' })
+    },
+    onError: (e: any) => toast({ title: '导出失败', description: e?.message, variant: 'destructive' }),
   })
 
   // 资产多选：选中后可直接对这些资产派新任务（选资产 → 选类型 → 起任务）
@@ -792,6 +1003,7 @@ export default function AssetsPage() {
     star,
     ignore,
     setDetailSite,
+    onOpenProfile: (site) => setProfileSite(site),
     navigate,
   })
   // 按当前粒度补齐次要列的 responsive 断点（columns.tsx 已标注的列不被覆盖）
@@ -965,9 +1177,10 @@ export default function AssetsPage() {
     : total
 
   // 「更多筛选」里生效中的次要条件数，给收起态的开关按钮一个一眼可见的信号
+  // （范围/维度已上主筛选条，不再计入）
   const activeMoreCount =
-    (projectId !== '0' ? 1 : 0) +
     (activeFp ? 1 : 0) +
+    (hasNote ? 1 : 0) +
     (kind !== 'site' ? 1 : 0) +
     (catalog !== 'all' ? 1 : 0) +
     (siteGroup ? 0 : 1) +
@@ -980,7 +1193,7 @@ export default function AssetsPage() {
       {/* 标题行：裸 h1（§3 不放说明副标题），统计与判定口径收进 Tooltip 图标 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <h1 className="text-2xl font-semibold">资产探索</h1>
+          <h1 className="text-2xl font-semibold">资产搜索</h1>
           <Tooltip
             title={
               <div className="space-y-1">
@@ -1021,10 +1234,35 @@ export default function AssetsPage() {
           <Button onClick={() => exportCurrent()} disabled={items.length === 0}>
             <Download className="mr-2 h-4 w-4" /> 导出本页
           </Button>
-          <Button onClick={() => exportAll.mutate()} disabled={exportAll.isPending}>
-            <Download className="mr-2 h-4 w-4" />
-            {exportAll.isPending ? '导出中…' : '导出全部'}
-          </Button>
+          {/* 导出全部＝当前筛选的全量导出：CSV 单文件或 XLSX 多工作簿（按当前范围+页签口径） */}
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                {
+                  key: 'csv',
+                  label: 'CSV（站点明细）',
+                  icon: <Download className="h-4 w-4" style={{ fontSize: 0 }} />,
+                  onClick: () => exportAll.mutate(),
+                },
+                {
+                  key: 'xlsx',
+                  label: 'XLSX 工作簿（全维度）',
+                  icon: <FileSpreadsheet className="h-4 w-4" style={{ fontSize: 0 }} />,
+                  onClick: () => exportXlsx.mutate(),
+                },
+              ],
+            }}
+          >
+            <Button
+              disabled={exportAll.isPending || exportXlsx.isPending || !groupTierReady}
+              title={groupTierReady ? undefined : '按集团导出前先选择集团'}
+            >
+              <Download className="mr-2 h-4 w-4" />
+              {exportAll.isPending || exportXlsx.isPending ? '导出中…' : '导出全部'}
+              <ChevronDown className="ml-1 h-3.5 w-3.5 text-muted-foreground" />
+            </Button>
+          </Dropdown>
           <Button onClick={() => list.refetch()}>
             <RefreshCw className="mr-2 h-4 w-4" /> 刷新
           </Button>
@@ -1073,14 +1311,20 @@ export default function AssetsPage() {
         >
           清空
         </Button>
-        <div className="flex items-center gap-2">
-          <span className="text-[13px] text-muted-foreground">视图</span>
-          <Segmented value={view} options={viewOptions} onChange={changeView} />
-        </div>
-        <span className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
-          {list.isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="加载中" />}
-          {cursorMode ? `已加载 ${items.length} 条` : `共 ${total.toLocaleString()} 条`}
-        </span>
+        {/* 维度页签没有「视图」概念（聚类/线索视图只作用于资产列表） */}
+        {!dim && (
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] text-muted-foreground">视图</span>
+            <Segmented value={view} options={viewOptions} onChange={changeView} />
+          </div>
+        )}
+        {!dim && (
+          <span className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
+            {list.isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="加载中" />}
+            {cursorMode ? `已加载 ${items.length} 条` : `共 ${total.toLocaleString()} 条`}
+          </span>
+        )}
+        {dim && list.isFetching && <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin" aria-label="加载中" />}
         <Button
           onClick={() => setMoreFiltersOpen((v) => !v)}
           aria-expanded={moreFiltersOpen}
@@ -1091,22 +1335,64 @@ export default function AssetsPage() {
         </Button>
       </div>
 
-      {/* 更多筛选：次要筛选项默认收起，深链 q/kind/catalog/view 进来时自动展开 */}
-      {moreFiltersOpen && (
-        <div id="assets-more-filters" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {/* 主筛选条（§6.10）：四档范围胶囊筛选条最左、12 维页签是页面主形态——
+          常驻不收进「更多筛选」，默认访问 /assets 两个主控件直接可见 */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {/* 全库档仅 admin/operator 可见（与后端 403 同口径） */}
+        <div className="flex items-center gap-2">
+          <span className="text-[13px] text-muted-foreground">范围</span>
+          <Segmented
+            value={scope}
+            options={SCOPES.filter((s) => s.value !== 'all' || canAllScope)}
+            onChange={(v) => changeScope(v)}
+          />
+        </div>
+        {scope === 'group' && (
+          groups.isError ? (
+            <Button size="small" onClick={() => groups.refetch()} title={groups.error?.message}>
+              集团列表加载失败，点击重试
+            </Button>
+          ) : (
+            <Select
+              className="w-[200px]"
+              value={groupId || undefined}
+              onChange={changeGroup}
+              placeholder="选择集团"
+              allowClear={false}
+              showSearch
+              optionFilterProp="label"
+              loading={groups.isLoading}
+              options={(groups.data ?? []).map((g) => ({
+                value: String(g.id),
+                label: `${g.name}（${g.project_count}）`,
+              }))}
+            />
+          )
+        )}
+        {(scope === 'project' || scope === 'managed') && (
           <Select
             className="w-[180px]"
             value={projectId}
             onChange={changeProject}
-            placeholder="全部项目"
+            placeholder="全部资产组"
             options={[
-              { value: '0', label: '全部项目' },
+              { value: '0', label: '全部资产组' },
               ...(projects.data?.data ?? []).map((p) => ({
                 value: String(p.id),
                 label: `${p.name}（${p.asset_count}）`,
               })),
             ]}
           />
+        )}
+        <div className="flex items-center gap-2">
+          <span className="text-[13px] text-muted-foreground">维度</span>
+          <Segmented value={currentTab} options={DIM_TABS} onChange={(v) => changeTab(v)} />
+        </div>
+      </div>
+
+      {/* 更多筛选：次要筛选项默认收起，深链 q/kind/catalog/view 进来时自动展开 */}
+      {moreFiltersOpen && (
+        <div id="assets-more-filters" className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Select
             className="w-[180px]"
             value={activeFp || undefined}
@@ -1122,29 +1408,25 @@ export default function AssetsPage() {
             }))}
           />
           <div className="flex items-center gap-2">
-            <span className="text-[13px] text-muted-foreground">粒度</span>
-            <Segmented value={kind} options={KINDS} onChange={changeKind} />
-          </div>
-          <div className="flex items-center gap-2">
             <span className="text-[13px] text-muted-foreground">口径</span>
             <Segmented value={catalog} options={CATALOGS} onChange={(v) => { setCatalog(v); setPage(1) }} />
           </div>
-          <span
-            className="flex items-center gap-2 text-[13px] text-muted-foreground"
-            title={kind === 'site' ? undefined : '仅站点粒度支持按站点归并'}
-          >
-            <Checkbox
-              checked={siteGroup}
-              disabled={kind !== 'site'}
-              onChange={(e) => { setSiteGroup(e.target.checked); setPage(1) }}
-            >
-              按站点归并
-            </Checkbox>
-          </span>
           <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
             <Checkbox checked={starredOnly} onChange={(e) => { setStarredOnly(e.target.checked); setPage(1) }}>
               只看星标
             </Checkbox>
+          </span>
+          <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
+            <StickyNote className="h-3.5 w-3.5" aria-hidden />
+            <Segmented
+              value={hasNote}
+              options={[
+                { value: '', label: '笔记不限' },
+                { value: '1', label: '有笔记' },
+                { value: '0', label: '无笔记' },
+              ]}
+              onChange={(v) => { setHasNote(v as '' | '0' | '1'); setPage(1) }}
+            />
           </span>
           <div className="flex items-center gap-2">
             <span className={'text-[13px] ' + (sortApplicable ? 'text-muted-foreground' : 'text-muted-foreground/50')}>
@@ -1200,13 +1482,37 @@ export default function AssetsPage() {
         drillDown={drillDown}
       />
 
-      {!clusterView && data && data.view_supported === false && (
+      {/* 六个补充维度页签（ARL-Next 12 维视图）：自带筛选与三态，project_id 直传当前所选资产组 */}
+      {dim && (
+        <div>
+          {dim === 'service' && (
+            <ServiceDimension projectId={Number(projectId)} filters={dimFilters} onFiltersChange={applyDimFilters} />
+          )}
+          {dim === 'cert' && (
+            <CertDimension projectId={Number(projectId)} filters={dimFilters} onFiltersChange={applyDimFilters} />
+          )}
+          {dim === 'fileleak' && (
+            <FileLeakDimension projectId={Number(projectId)} filters={dimFilters} onFiltersChange={applyDimFilters} />
+          )}
+          {dim === 'cip' && (
+            <CipDimension projectId={Number(projectId)} filters={dimFilters} onFiltersChange={applyDimFilters} />
+          )}
+          {dim === 'statfinger' && (
+            <StatfingerDimension projectId={Number(projectId)} filters={dimFilters} onFiltersChange={applyDimFilters} />
+          )}
+          {dim === 'wih' && (
+            <WihDimension projectId={Number(projectId)} filters={dimFilters} onFiltersChange={applyDimFilters} />
+          )}
+        </div>
+      )}
+
+      {!dim && !clusterView && data && data.view_supported === false && (
         <div className="rounded border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           {data.note || '这个视图还没实现'}
         </div>
       )}
 
-      {kind === 'site' && !expanded && selectedHosts.size > 0 && (
+      {!dim && kind === 'site' && !expanded && selectedHosts.size > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
           <span className="text-muted-foreground">
             已选 <span className="text-foreground font-medium">{selectedHosts.size}</span> 个资产
@@ -1229,7 +1535,7 @@ export default function AssetsPage() {
         </div>
       )}
 
-      {!clusterView && (!data || data.view_supported !== false) && (
+      {!dim && !clusterView && (!data || data.view_supported !== false) && (
         <div
           className={
             'rounded-md border' +
@@ -1253,7 +1559,14 @@ export default function AssetsPage() {
             expandable={expandable as TableProps<AssetRow>['expandable']}
             onRow={onRow}
             locale={{
-              emptyText: hasFilters ? (
+              emptyText: !groupTierReady ? (
+                <EmptyState
+                  icon={Building2}
+                  title="选择一个集团"
+                  description="按集团查看资产前，先在上方的「范围 · 按集团」旁选择要聚合的集团。"
+                  className="border-0"
+                />
+              ) : hasFilters ? (
                 <EmptyState
                   icon={Search}
                   title="没有匹配的资产"
@@ -1261,7 +1574,7 @@ export default function AssetsPage() {
                   hints={[
                     appliedQ ? `关键词：${appliedQ}` : '关键词：无',
                     `资产类型：${KINDS.find((k) => k.value === kind)?.label ?? '全部'}`,
-                    '清空筛选后能看到项目内的全部资产',
+                    '清空筛选后能看到资产组内的全部资产',
                   ]}
                   actions={
                     <Button
@@ -1281,8 +1594,8 @@ export default function AssetsPage() {
               ) : (
                 <EmptyState
                   icon={Radar}
-                  title="这个项目还没有资产"
-                  description="资产是任务跑出来的：子域、端口、URL 结果经入口探测与指纹识别后归并成站点。项目刚建、还没跑任务时为空是正常的。"
+                  title="这个资产组还没有资产"
+                  description="资产是任务跑出来的：子域、端口、URL 结果经入口探测与指纹识别后归并成站点。资产组刚建、还没跑任务时为空是正常的。"
                   hints={[
                     '第一步：建一个侦察任务，选子域枚举 + 端口指纹，目标填主域名',
                     '任务开始后，原始结果先落「本次任务资产」之外的明细页签',
@@ -1306,7 +1619,7 @@ export default function AssetsPage() {
         </div>
       )}
 
-      {cursorMode ? (
+      {!dim && (cursorMode ? (
         // 游标分页：只有上一页/下一页（keyset 无法跳页），页码即游标栈深度
         <div className="flex items-center justify-between text-sm">
           <span className="text-muted-foreground">
@@ -1342,7 +1655,7 @@ export default function AssetsPage() {
             onChange={(p) => setPage(p)}
           />
         </div>
-      )}
+      ))}
 
       {detailSite && (
         <AssetDetailDrawer
@@ -1351,6 +1664,15 @@ export default function AssetsPage() {
           onTabChange={setDetailTab}
           onClose={() => setDetailSite(null)}
           onOpenFullPage={(id) => navigate(`/assets/${id}`)}
+        />
+      )}
+
+      {/* 资产画像抽屉（行级「画像」按钮；条目跳转由 handleProfileJump 写本页页签状态） */}
+      {profileSite && (
+        <ProfileDrawer
+          site={profileSite}
+          onClose={() => setProfileSite(null)}
+          onJump={handleProfileJump}
         />
       )}
 
@@ -1367,7 +1689,7 @@ export default function AssetsPage() {
         }
       >
         <p className="mb-3 text-sm text-muted-foreground">
-          保存查询串、粒度、视图、项目、排序与每页条数；不保存页码。
+          保存查询串、粒度、视图、资产组、排序与每页条数；不保存页码。
         </p>
         <Input
           autoFocus

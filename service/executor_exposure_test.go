@@ -93,7 +93,12 @@ func TestExposureScanFindsAnonymousVNC(t *testing.T) {
 		Config:  models.TaskConfig{Timeout: 2, Threads: 8, PortRange: strconv.Itoa(port)},
 	}
 	e := &TaskExecutor{}
-	results := e.runExposureScan(context.Background(), task)
+	results, svcFindings := e.runExposureScan(context.Background(), task)
+
+	// 服务识别结论随暴露面探测一起返回（并入 site_endpoints 用），至少应识别出 VNC。
+	if len(svcFindings) == 0 {
+		t.Fatalf("期望至少 1 条服务识别结论，实际 0 条")
+	}
 
 	if len(results) != 1 {
 		t.Fatalf("期望 1 条暴露面 finding，实际 %d 条: %+v", len(results), results)
@@ -118,7 +123,11 @@ func TestServiceIdentifyUsesRealHandshake(t *testing.T) {
 		Config:  models.TaskConfig{Timeout: 2, Threads: 8, PortRange: strconv.Itoa(port)},
 	}
 	e := &TaskExecutor{}
-	results := e.runServiceIdentify(context.Background(), task)
+	results, svcFindings := e.runServiceIdentify(context.Background(), task)
+
+	if len(svcFindings) != 1 || svcFindings[0].Protocol != "vnc" {
+		t.Fatalf("服务识别落库结论不符: %+v", svcFindings)
+	}
 
 	if len(results) != 1 {
 		t.Fatalf("期望 1 条服务识别结果，实际 %d 条: %+v", len(results), results)

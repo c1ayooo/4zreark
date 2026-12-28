@@ -4,9 +4,17 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/c1ayooo/4zreark/internal/infrafp"
+	reconpipeline "github.com/c1ayooo/4zreark/internal/recon/pipeline"
+	"github.com/c1ayooo/4zreark/internal/recon/vhostdedup"
+	"github.com/c1ayooo/4zreark/internal/safehttp"
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/scanner/scope"
 )
@@ -53,6 +61,15 @@ type PipelineConfig struct {
 	// 默认 false：信息收集任务不应通过端口模块旁路产出漏洞条目。
 	GogoPOC bool `json:"gogo_poc"`
 
+	// WeakCred 弱口令验证（SSH/MySQL/Redis，吃端口扫描产出的服务端口）。
+	// 硬规则 4 危险能力默认关：仅 scan_types 显式勾选 weak_pwd/bruteforce
+	// 的任务启用；「信息收集」预设与 DefaultPipelineConfig 均不含它。
+	WeakCred bool `json:"weak_cred"`
+	// WeakUserDict/WeakPassDict 任务物化的凭据词表（master 派单前从字典库
+	// 展开随任务下发，worker 无库只消费下发内容）；为空时回落全局默认小字典。
+	WeakUserDict []string `json:"weak_user_dict,omitempty"`
+	WeakPassDict []string `json:"weak_pass_dict,omitempty"`
+
 	// HTTPProbeScan 启用独立探活模块（S2）。与 SubdomainHTTPProbe 不同：
 	// 前者是链上独立入口，专门吃上一阶段落库的域名/URL；后者是子域枚举内嵌富化。
 	HTTPProbeScan bool `json:"http_probe_scan"`
@@ -84,11 +101,8 @@ type PipelineConfig struct {
 	// WIH 接口候选探测：从页面/JS 词法提取接口候选，同源受控探测后落档
 	ApiProbe bool `json:"api_probe"`
 
-	// JS 产物审计：爬虫拿到的 JS 下载落盘后，用 nuclei file 模板查密钥泄露。
-	// 进程内引擎（neutron）不支持 file 协议模板，任务执行器已停止注入
-	// NucleiCustomTemplatesDir，本模块当前不会被装配（见 task_executor）。
-	JsAudit                  bool   `json:"js_audit"`
-	NucleiCustomTemplatesDir string `json:"-"`
+	// JS 产物审计：爬虫拿到的 JS 下载落盘后，用进程内规则检测器查密钥泄露。
+	JsAudit bool `json:"js_audit"`
 
 	// 节奏控制：除漏洞扫描外，所有会主动发请求的模块都受这两个参数约束。
 	// 默认值刻意保守，宁可慢，也不要因为高频请求把出口 IP 打进黑名单。
@@ -171,6 +185,8 @@ func DefaultPipelineConfig() *PipelineConfig {
 		SkipCDN:                true,
 		Fingerprint:            true,
 		VulnScan:               false,
+		GogoPOC:                false,
+		WeakCred:               false, // 弱口令验证：默认关（硬规则 4）
 		WebCrawler:             false,
 		DirScan:                false,
 		SensitiveScan:          false,
@@ -201,8 +217,11 @@ type StreamingPipeline struct {
 	sensitiveModule   *SensitiveModule
 	fileLeakModule    *FileLeakModule
 	vhostModule       *VhostModule
+	weakCredModule    *WeakCredModule
 	wihModule         *WihProbeModule
 	httpProbeModule   *HttpProbeModule
+	screenshotHook    *ScreenshotHookModule
+	siteDenoiseModule *SiteDenoiseModule
 
 	// 进度追踪
 	progressTracker *ProgressTracker
@@ -274,8 +293,17 @@ func (p *StreamingPipeline) wireModuleLogSink() {
 	if p.sensitiveModule != nil {
 		p.sensitiveModule.SetLogSink(sinkFor("Sensitive"))
 	}
+	if p.weakCredModule != nil {
+		p.weakCredModule.SetLogSink(sinkFor("WeakCred"))
+	}
 	if p.vulnScanModule != nil {
 		p.vulnScanModule.SetLogSink(sinkFor("VulnScan"))
+	}
+	if p.screenshotHook != nil {
+		p.screenshotHook.SetLogSink(sinkFor("ScreenshotHook"))
+	}
+	if p.siteDenoiseModule != nil {
+		p.siteDenoiseModule.SetLogSink(sinkFor("SiteDenoise"))
 	}
 }
 
@@ -300,6 +328,9 @@ func (p *StreamingPipeline) getEnabledModules() []string {
 	}
 	if p.config.Fingerprint {
 		modules = append(modules, "Fingerprint")
+	}
+	if p.config.WeakCred {
+		modules = append(modules, "WeakCred")
 	}
 	if p.config.VulnScan {
 		modules = append(modules, "VulnScan")
@@ -482,6 +513,11 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// out 直接指向下游输入；nextModule 仅用于链式拉起下游 ModuleRun。
 	if p.config.ApiProbe {
 		wihCfg := DefaultWihConfig()
+		// 链上游有 JS 审计（同一次下载已在它那边完成）时，JS 正文的接口
+		// 候选走 JSEndpoints 事件送达，瀑布展开关闭，同一文件不抓第二遍。
+		// JS 审计降级（worker 无签名密钥透传）时接口面只剩 HTML 候选，
+		// 属可接受的降级；不为此在两模块间做运行期协商。
+		wihCfg.FetchChunks = !p.config.JsAudit
 		p.wihModule = NewWihProbeModule(p.ctx, make(chan interface{}, 500), lastModule.GetInput(), wihCfg)
 		p.wihModule.SetProgressTracker(p.progressTracker)
 		p.wihModule.nextModule = lastModule
@@ -490,8 +526,13 @@ func (p *StreamingPipeline) buildModuleChain() error {
 
 	// JS 产物审计：接在爬虫下游，爬虫产出的 JS URL 直接落盘做密钥检查。
 	// 放在接口探测之前——密钥是静态内容，不必等接口面刻画完再动手。
-	if p.config.JsAudit && p.config.NucleiCustomTemplatesDir != "" {
-		p.jsAuditModule = NewJSAuditModule(p.ctx, lastModule, p.config.moduleConcurrency(4), p.config.NucleiCustomTemplatesDir)
+	// 检测后端是进程内规则引擎（githubleak 检测器），不依赖外部工具。
+	if p.config.JsAudit {
+		p.jsAuditModule = NewJSAuditModule(p.ctx, lastModule, p.config.moduleConcurrency(4))
+		if p.config.ApiProbe {
+			// 下游 WIH 在等候选：JS 正文词法提取的接口候选随事件送达
+			p.jsAuditModule.SetEmitEndpointCandidates(true)
+		}
 		p.jsAuditModule.SetScope(p.scope)
 		p.jsAuditModule.SetInput(make(chan interface{}, 500))
 		p.jsAuditModule.SetProgressTracker(p.progressTracker)
@@ -540,6 +581,30 @@ func (p *StreamingPipeline) buildModuleChain() error {
 		lastModule = p.vulnScanModule
 	}
 
+	// 站点截图钩子：指纹/探活产物的可选旁路（assets.screenshot.enabled，默认关）。
+	// 链位置在指纹与下游之间：fingerprint 与 httpProbe 产出的 AssetHttp 全部
+	// 流经这里（链是线性的，探活产物也会穿过指纹段往下走）。开关关闭、任务
+	// 无项目归属或 worker 侧（无库）时构造返回 nil，链路零开销。
+	if hook := NewScreenshotHookModule(p.ctx, lastModule, p.task); hook != nil {
+		hook.SetInput(make(chan interface{}, 500))
+		// 纵深防御必须真的接上：截图是浏览器导航（主动发包），ModuleRun 以
+		// m.scope != nil 为前提做 URL 授权检查；漏接这行检查就是空操作，
+		// 红线 1 的范围守卫在新出站路径上只剩上游单层（评审 2026-12-27）。
+		hook.SetScope(p.scope)
+		p.screenshotHook = hook
+		lastModule = hook
+	}
+
+	// 站点去噪模块（catch-all 默认页收口，§3.3）：链位置在所有 AssetHttp
+	// 生产者（独立探活 S2 / 指纹）与截图钩子之间——两者产出的站点在写库
+	// 前全部流经这里，按 IP 做默认后端基线去噪并按跨 IP 桶打标（只打标
+	// 不剔除，业务指纹站点特赦）。开关关闭时链路零开销。
+	if p.config.Fingerprint || p.config.HTTPProbeScan {
+		p.siteDenoiseModule = NewSiteDenoiseModule(p.ctx, lastModule, nil)
+		p.siteDenoiseModule.SetInput(make(chan interface{}, 500))
+		lastModule = p.siteDenoiseModule
+	}
+
 	// 指纹识别模块
 	if p.config.Fingerprint {
 		p.fingerprintModule = NewFingerprintModule(p.ctx, lastModule, p.config.moduleConcurrency(4))
@@ -557,6 +622,18 @@ func (p *StreamingPipeline) buildModuleChain() error {
 		p.vhostModule.SetInput(make(chan interface{}, 500))
 		p.vhostModule.SetProgressTracker(p.progressTracker)
 		lastModule = p.vhostModule
+	}
+
+	// 弱口令验证模块：与 vhost 同层吃 PortAlive，只碰 SSH/MySQL/Redis 端口。
+	// 硬规则 4：仅 scan_types 显式勾选 weak_pwd/bruteforce 才装配；
+	// 凭据词表来自任务物化（master 派单前展开），空则用全局默认小字典。
+	if p.config.WeakCred {
+		p.weakCredModule = NewWeakCredModule(p.ctx, lastModule, p.config.moduleConcurrency(2))
+		p.weakCredModule.SetScope(p.scope)
+		p.weakCredModule.SetCredDicts(p.config.WeakUserDict, p.config.WeakPassDict)
+		p.weakCredModule.SetInput(make(chan interface{}, 500))
+		p.weakCredModule.SetProgressTracker(p.progressTracker)
+		lastModule = p.weakCredModule
 	}
 
 	// 端口扫描模块
@@ -626,6 +703,13 @@ func (p *StreamingPipeline) buildModuleChain() error {
 		p.subdomainModule.SetInput(make(chan interface{}, 500))
 		p.subdomainModule.SetProgressTracker(p.progressTracker)
 		lastModule = p.subdomainModule
+	}
+
+	// 证书 SAN 回灌接线（§3.3）：指纹阶段采集的证书 SAN 交子域模块做
+	// scope/DenyList 过滤与一轮解析（source=ssl_cert），产物由指纹模块经
+	// 自己的结果通道下发进既有 domain 落点。回灌侧再过一遍 scope（硬规则 1）。
+	if p.subdomainModule != nil && p.fingerprintModule != nil {
+		p.fingerprintModule.SetCertSANFeed(p.subdomainModule.CollectCertSANs)
 	}
 
 	return nil
@@ -706,4 +790,244 @@ func (m *ResultCollectorModule) ModuleRun() error {
 			}
 		}
 	}
+}
+
+// 站点去噪（catch-all 默认页收口）的批参数：
+//   - denoiseBatchSize 攒够即清的批大小。批越大跨 IP 桶越准（阈值 10），
+//     但单批基线探针越多；100 个站点按 2 探针/IP 折算约数十个请求，可控。
+//   - denoiseFlushInterval 流式批间最长等待：探活/指纹产流稀疏时靠它保持
+//     站点及时下发，不把资产憋到任务尾。
+//   - denoiseFlushTimeout 单批基线探测的墙钟预算：超时后剩余 IP 放弃探测
+//     全部放行（跨 IP 桶不受影响，它不发探针）——去噪是筛不是闸，任何
+//     情况下都不给下游添显著延迟。
+const (
+	denoiseBatchSize     = 100
+	denoiseFlushInterval = 3 * time.Second
+	denoiseFlushTimeout  = 15 * time.Second
+)
+
+// SiteDenoiseModule 站点去噪模块：流水线写库前最后一道筛。
+//
+// 复用 internal/recon/pipeline.DenoiseSites（同 IP 随机 Host 基线剔除 +
+// 同 IP 同形态聚类兜底），并补跨 IP 桶：(状态码, 长度桶, 标题, Server) 完全
+// 相同的站点在批内聚到 vhostdedup.ClusterMinGroup 以上时整组打
+// CatchAllSuspect 标（只打标不剔除）。命中业务指纹（infra 特赦，
+// internal/infrafp）的站点不参与任何剔除与打标。
+//
+// 判定哲学与蜜罐护栏一致：宁可漏杀不可误杀。探针失败/超时/取消一律放行；
+// 非站点数据（端口结果等）原样透传，不影响链路。
+type SiteDenoiseModule struct {
+	BaseModule
+	client        *http.Client
+	maxBuffer     int
+	flushInterval time.Duration
+	buffer        []AssetHttp
+	// 累计动作量，任务日志汇总用。
+	filtered, clusterMarked, crossIPMarked, baselineFailed int
+}
+
+// NewSiteDenoiseModule 创建站点去噪模块。client 为 nil 时用与 recon stage 4
+// 同款的安全客户端（scan 档拨号 + 不跟随重定向）；测试经参数注入 httptest
+// 客户端。
+func NewSiteDenoiseModule(ctx context.Context, nextModule ModuleRunner, client *http.Client) *SiteDenoiseModule {
+	if client == nil {
+		client = safehttp.Client(safehttp.ModeScan, 10*time.Second)
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return &SiteDenoiseModule{
+		BaseModule: BaseModule{
+			name:       "SiteDenoise",
+			ctx:        ctx,
+			nextModule: nextModule,
+			dupChecker: NewDuplicateChecker(),
+		},
+		client:        client,
+		maxBuffer:     denoiseBatchSize,
+		flushInterval: denoiseFlushInterval,
+	}
+}
+
+// SetFlushParams 覆盖批参数（测试用：调小批大小、关掉定时器）。
+func (m *SiteDenoiseModule) SetFlushParams(maxBuffer int, flushInterval time.Duration) {
+	if maxBuffer > 0 {
+		m.maxBuffer = maxBuffer
+	}
+	m.flushInterval = flushInterval
+}
+
+// ModuleRun 运行模块：站点攒批去噪，其余数据透传。
+func (m *SiteDenoiseModule) ModuleRun() error {
+	m.ReportModuleStart(0)
+	defer m.ReportModuleComplete()
+
+	var nextWg sync.WaitGroup
+	if m.nextModule != nil {
+		nextWg.Add(1)
+		go func() {
+			defer nextWg.Done()
+			if err := m.nextModule.ModuleRun(); err != nil {
+				log.Printf("[%s] Next module error: %v", m.name, err)
+			}
+		}()
+	}
+
+	// 转发通道：去噪后的幸存站点与非站点数据都从这里交给下游。
+	fwd := make(chan interface{}, 500)
+	var fwdWg sync.WaitGroup
+	fwdWg.Add(1)
+	go func() {
+		defer fwdWg.Done()
+		for data := range fwd {
+			if m.nextModule == nil {
+				continue
+			}
+			select {
+			case <-m.ctx.Done():
+				return
+			case m.nextModule.GetInput() <- data:
+			}
+		}
+	}()
+
+	var tickerC <-chan time.Time
+	if m.flushInterval > 0 {
+		ticker := time.NewTicker(m.flushInterval)
+		defer ticker.Stop()
+		tickerC = ticker.C
+	}
+
+	for {
+		select {
+		case <-m.ctx.Done():
+			m.flush(fwd) // 取消后 DenoiseSites 不再发探针，整批放行
+			close(fwd)
+			fwdWg.Wait()
+			if m.nextModule != nil {
+				m.nextModule.CloseInput()
+			}
+			nextWg.Wait()
+			return nil
+		case data, ok := <-m.input:
+			if !ok {
+				m.flush(fwd)
+				close(fwd)
+				fwdWg.Wait()
+				if m.nextModule != nil {
+					m.nextModule.CloseInput()
+				}
+				nextWg.Wait()
+				return nil
+			}
+			switch v := data.(type) {
+			case AssetHttp:
+				m.buffer = append(m.buffer, v)
+				if len(m.buffer) >= m.maxBuffer {
+					m.flush(fwd)
+				}
+			default:
+				// 端口结果等非站点数据原样透传，不参与去噪。
+				select {
+				case <-m.ctx.Done():
+				case fwd <- v:
+				}
+			}
+		case <-tickerC:
+			m.flush(fwd)
+		}
+	}
+}
+
+// flush 对攒批做一轮去噪并把幸存站点（含打标）交给转发通道。
+func (m *SiteDenoiseModule) flush(fwd chan<- interface{}) {
+	if len(m.buffer) == 0 {
+		return
+	}
+	batch := m.buffer
+	m.buffer = nil
+
+	obs := make([]reconpipeline.SiteObservation, len(batch))
+	for i := range batch {
+		a := &batch[i]
+		scheme, port := denoiseTarget(a)
+		mmh3 := ""
+		if a.IconMMH3 != 0 {
+			mmh3 = strconv.FormatInt(a.IconMMH3, 10)
+		}
+		names := make([]string, 0, len(a.Fingerprints)+len(a.Technologies))
+		names = append(names, a.Fingerprints...)
+		names = append(names, a.Technologies...)
+		obs[i] = reconpipeline.SiteObservation{
+			URL:    a.URL,
+			Scheme: scheme,
+			IP:     a.IP,
+			Port:   port,
+			Response: vhostdedup.Response{
+				StatusCode:  a.StatusCode,
+				BodyLen:     int(a.BodyLength),
+				Title:       a.Title,
+				FaviconMMH3: mmh3,
+			},
+			Server:   a.Server,
+			Business: infrafp.HasBusinessFingerprint(names),
+		}
+	}
+
+	// 单批探测预算：超时后 DenoiseSites 对剩余 IP 放弃探测、候选照常放行。
+	fctx, cancel := context.WithTimeout(m.ctx, denoiseFlushTimeout)
+	drop, mark, st := reconpipeline.DenoiseSites(fctx, m.client, obs)
+	cancel()
+	m.filtered += st.Filtered
+	m.clusterMarked += st.ClusterMarked
+	m.crossIPMarked += st.CrossIPMarked
+	m.baselineFailed += st.BaselineFailed
+	if dropped := st.Filtered; dropped > 0 || st.CrossIPMarked > 0 || st.ClusterMarked > 0 {
+		m.Logf("info", "catch-all 去噪：基线剔除 %d，同 IP 打标 %d，跨 IP 打标 %d（基线失败 IP %d 个）",
+			st.Filtered, st.ClusterMarked, st.CrossIPMarked, st.BaselineFailed)
+	}
+
+	for i := range batch {
+		if drop[i] {
+			continue // 基线同形的 catch-all 默认页：写库前剔除
+		}
+		a := batch[i]
+		if mark[i] {
+			a.CatchAllSuspect = true // 只打标不剔除，交下游与人工复核
+		}
+		select {
+		case <-m.ctx.Done():
+			return
+		case fwd <- a:
+		}
+	}
+}
+
+// denoiseTarget 从资产里拆去噪基线探测所需的 scheme 与端口：URL 优先，
+// 兜底 AssetHttp.Port。scheme 缺省按 http（AssetHttp.Port 为 443/8443 时
+// 由端口模块保证 https 语义缺失可容忍——基线探测失败即放行，不误杀）。
+func denoiseTarget(a *AssetHttp) (scheme string, port int) {
+	if u, err := url.Parse(a.URL); err == nil && u.Host != "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			scheme = "https"
+		case "http":
+			scheme = "http"
+		}
+		if p := u.Port(); p != "" {
+			port, _ = strconv.Atoi(p)
+		}
+	}
+	if port == 0 {
+		port, _ = strconv.Atoi(strings.TrimSpace(a.Port))
+	}
+	if port == 0 {
+		switch scheme {
+		case "https":
+			port = 443
+		case "http":
+			port = 80
+		}
+	}
+	return scheme, port
 }

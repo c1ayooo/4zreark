@@ -42,7 +42,7 @@ func TestNormalizeAPIKeyInputProjectScope(t *testing.T) {
 		t.Fatalf("normalizeAPIKeyInput: %v", err)
 	}
 	if in.ProjectID != nil {
-		t.Fatal("project_id=0 应归一成 nil（全部项目）")
+		t.Fatal("project_id=0 应归一成 nil（全部资产组）")
 	}
 	if in.Name != "mcp" {
 		t.Fatalf("名称未 trim: %q", in.Name)
@@ -50,7 +50,7 @@ func TestNormalizeAPIKeyInputProjectScope(t *testing.T) {
 
 	neg := int64(-1)
 	if _, err := normalizeAPIKeyInput(APIKeyInput{Name: "x", ProjectID: &neg}); err == nil {
-		t.Fatal("负数项目 ID 应报错")
+		t.Fatal("负数资产组 ID 应报错")
 	}
 	if _, err := normalizeAPIKeyInput(APIKeyInput{Name: "   "}); err == nil {
 		t.Fatal("空名称应报错")

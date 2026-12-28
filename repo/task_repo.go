@@ -75,8 +75,6 @@ var taskUpdatable = map[string]string{
 	"targets":            "targets",
 	"target_type":        "target_type",
 	"config":             "config",
-	"is_scheduled":       "is_scheduled",
-	"cron_expr":          "cron_expr",
 	"progress":           "progress",
 	"node_id":            "node_id",
 	"plan_id":            "plan_id",

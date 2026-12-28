@@ -32,6 +32,12 @@
 导航层术语「漏洞情报」改「威胁情报」（§3.2 能力编号章节的「漏洞情报」字样不动），
 统一首页 `/` 三视角（UI-DESIGN §3、§6.1；唯一事实源 `frontend/src/components/layout/nav.ts`）。
 
+**产品形态基准**（✅ 2026-12-27 用户定案：P0–P5 全做）：产品形态对齐 **ARL-Next v1.6.1**，
+[docs/contracts/arl-baseline.md](docs/contracts/arl-baseline.md) 是唯一事实源（只借产品设计形态、不搬 GPL 代码；
+季度按上游 CHANGELOG 重基线，只对齐新能力）。界面术语映射：项目 → **资产组**、任务模板 → **策略**、
+巡航 / 监测计划 / 采集计划 → **计划与调度**，新增集团层 `project_groups`；
+术语只改界面文案与文档，不改表名、路由路径、代码标识符（契约 §4）。
+
 ## 2. 硬规则
 
 1. **项目种子就是授权边界。** 所有会发包的信息收集（子域、端口、爬虫、目录、探测）只在项目范围内执行。
@@ -366,14 +372,23 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 # 后端
 gofmt -l .                               # 必须为空
 go build ./... && go vet ./...
-go test ./... -count=1                   # 需要数据库的用例：先设置 ZRE_PG_PASSWORD
 go build -trimpath -ldflags="-s -w" -o 4zreark .
 
-# 数据库
-PGURL='postgres://zre:pass@127.0.0.1:25433/zreark?sslmode=disable' bash docs/sql/apply_all.sh
+# 带库测试（需要数据库的用例未设置 ZRE_PG_PASSWORD 时自动跳过，所以完整门禁必须带库跑）
+bash scripts/ci_db.sh test               # 起库 → 建表 → go test ./... -count=1
+bash scripts/ci_db.sh test ./repo/...    # 参数透给 go test
+bash scripts/ci_db.sh up && bash scripts/ci_db.sh apply && eval "$(bash scripts/ci_db.sh env)"
+                                         # 只要一个库自己跑：127.0.0.1:25433，连接变量一并导出
+bash scripts/ci_db.sh psql -c '\dt zre.*'              # 进容器查库
+bash scripts/ci_db.sh down                            # 收尾删容器
+# 镜像是部署镜像（取自 docker-compose.yml，现 postgres:16-alpine）：musl 下 en_US.utf8 按码点排、
+# 大小写敏感，Debian 系镜像排法不同，门禁必须跑在部署真正用的镜像上。镜像拉不下来直接失败、不回退；
+# 25433 被占（含 docker compose 起的 postgres）也直接失败。
+# env 同时导出 TEST_POSTGRES_DSN：githubleak 的 store 用例只认它，不设就静默跳过。
 
 # 路由快照（改路由必跑）
-CONFIG_PATH=config/config.yaml ZRE_ROUTE_SNAPSHOT=/tmp/routes.tsv go test ./router -run TestRouteSnapshot -v
+# CONFIG_PATH 必须写 ../：go test 的工作目录是包目录 router/，写 config/config.yaml 读不到文件直接 FAIL（本地实测复现）
+CONFIG_PATH=../config/config.yaml ZRE_ROUTE_SNAPSHOT=/tmp/routes.tsv go test ./router -run TestRouteSnapshot -v
 
 # 前端
 cd frontend
@@ -383,7 +398,8 @@ npm run lint
 npm run build
 
 # 本地起全栈
-docker compose up -d postgres            # 再执行上面的 apply_all.sh
+docker compose up -d postgres            # 再执行下面这行建表
+PGURL='postgres://zre:pass@127.0.0.1:25433/zreark?sslmode=disable' bash docs/sql/apply_all.sh
 docker compose up -d --build app
 ```
 
@@ -414,6 +430,13 @@ docker compose up -d --build app
    UI-DESIGN §3、§6.1；导航模型唯一事实源 `frontend/src/components/layout/nav.ts`）。
 8. **原型未覆盖页面**：推送渠道、通知中心、登录/设置按 UI-DESIGN §6.4.3 / §6.5 建议实现；
    全局搜索 v1 做跳转占位（回车跳 `/intel?q=`）。
+9. **产品形态基准**（2026-12-27）：钉 **ARL-Next v1.6.1**，季度按上游 CHANGELOG 重基线（只对齐新能力，
+   不追溯已拒绝项）；唯一事实源 [docs/contracts/arl-baseline.md](docs/contracts/arl-baseline.md)。
+10. **界面术语与导航**（2026-12-27）：按契约执行——项目改称「资产组」、新增集团层 `project_groups`；
+    导航成员与界面术语按契约 §3/§4 分阶段落地（UI-DESIGN §3/§4/§8 同步标注）。
+11. **重构范围按「三刀」**（2026-12-27）：`service/task_executor.go` 按阶段拆文件、调度收
+    `service/schedule` 门面、`main.go` 按域装配；不做全量重排。
+12. **代码审计技能按需调用**（2026-12-27）：无默认技能；技能自带信号，由确定性选择器按代码内容匹配。
 
 ## 11. 参考文档
 

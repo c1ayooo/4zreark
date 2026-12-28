@@ -1,9 +1,11 @@
 // Package backup 实现 4zreark 平台的全量备份与恢复（ARL-Next 一键迁移理念的 PG 版）。
 //
-// 备份产物是单个 <名>.zrebackup 文件（本质是 tar.gz），内含三个成员：
+// 备份产物是单个 <名>.zrebackup 文件（本质是 tar.gz），内含四个成员：
 //   - manifest.json  备份元信息（格式版本、pg_dump 版本、源库信息、文件清单+sha256）
 //   - db.dump        pg_dump --format=custom 的业务库转储（只针对配置的 schema）
 //   - files.tar.gz   文件卷（config/dicts、pocs、configs 等目录，保留相对路径）
+//   - settings.sql   app_settings 的回填脚本（v2 起）：行不进 db.dump，导出时逐值
+//     剥离 URL 内嵌凭据后以脚本形式随归档走，恢复时回填
 //
 // 与 PostgreSQL 的交互全部 shell out 到 pg_dump/pg_restore/psql（CommandContext 带超时，
 // 密码走 PGPASSWORD 环境变量），不直连数据库，因此本包不依赖任何驱动。
@@ -19,8 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/c1ayooo/4zreark/internal/datadir"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,17 +30,29 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/c1ayooo/4zreark/internal/datadir"
 )
 
-// 备份格式版本与产物扩展名。manifest.version 与 FormatVersion 不一致时拒绝恢复。
+// 备份格式版本与产物扩展名。manifest.version 不在 [MinFormatVersion, FormatVersion]
+// 内时拒绝恢复。
+//
+// 版本沿革：v1 = manifest + db.dump + files.tar.gz；v2（P4 修订）新增 settings.sql，
+// app_settings 的行不再进 db.dump——network.proxy 的代理 URL 可内嵌 user:pass@host，
+// 整表进转储就是明文凭据外流（硬规则 6）。旧二进制读到 v2 会按「不支持的备份
+// 格式版本」拒绝，不会把缺了 app_settings 数据的转储当完整备份恢复；v1 归档仍可
+// 恢复（设置随 db.dump 走，没有脱敏）。
 const (
-	FormatVersion = 1
-	Ext           = ".zrebackup"
-	toolName      = "4zreark-backup"
+	FormatVersion    = 2
+	MinFormatVersion = 1
+	Ext              = ".zrebackup"
+	toolName         = "4zreark-backup"
+	settingsTable    = "app_settings"
 
 	entryManifest = "manifest.json"
 	entryDB       = "db.dump"
 	entryFiles    = "files.tar.gz"
+	entrySettings = "settings.sql"
 
 	// DefaultTimeout 是 create/restore 子进程级的默认超时。
 	DefaultTimeout = 30 * time.Minute
@@ -47,6 +61,22 @@ const (
 	// pg_stat_activity 里目标库的其他客户端连接数超过该值时默认拒绝恢复。
 	BusyConnThreshold = 2
 )
+
+// PlaintextCredTables 是以明文形式在库里存有凭据的表（硬规则 6：凭据不进备份）。
+// 这些表的行会被 --exclude-table-data 从转储中剔除——表结构仍随备份走（恢复后
+// 表存在、行清空），凭据本身是实例本地数据，永不写入备份文件：
+//   - notify_configs.config 是渠道配置 JSONB，钉钉/飞书加签密钥、Telegram bot
+//     token、SMTP 密码、自定义 webhook 头都以明文存储（脱敏只发生在 API 回显层，
+//     service/notify/delivery.go 的 maskChannelSecret），进备份即明文外泄。
+//     恢复后渠道需管理员重新录入。
+//
+// 注意：该清单只覆盖「表级整体可剔除」的明文凭据。不能按表剔除的在 app_settings：
+// network.proxy 的代理 URL 可内嵌 user:pass@host。v2 起整表行不进转储，改为导出时
+// 逐值剥离 URL 内嵌凭据、以 settings.sql 回填（见 exportRedactedSettings）；manifest
+// 的 redacted_settings 记录改写过的键，恢复后这些设置里的凭据需重新填写。加密存储
+// 的凭据（github_token_pool、datasource_sessions.cookie/password、app_settings: llm.config、
+// api_keys.key_hash）都是密文/哈希，数据密钥不在库里，不受本清单影响。
+var PlaintextCredTables = []string{"notify_configs"}
 
 // DefaultFileDirs 是默认随库一起备份的文件卷目录（相对平台工作目录）。
 var DefaultFileDirs = []string{"config/dicts", "pocs", "configs"}
@@ -111,6 +141,17 @@ type Manifest struct {
 	RowCounts map[string]*int64 `json:"row_counts,omitempty"`
 	// RowCountsNote 记录行数采集的降级原因（哪些表失败/为何未采集），与 RowCounts 配套。
 	RowCountsNote string `json:"row_counts_note,omitempty"`
+	// ExcludedTables 记录因含明文凭据被 --exclude-table-data 剔除行的表（硬规则 6）。
+	// 表结构仍随备份走；恢复后这些表存在但为空，凭据需在目标实例重新配置。
+	ExcludedTables []string `json:"excluded_tables,omitempty"`
+	// RedactedSettings（v2 起）记录导出时剥离过 URL 内嵌凭据的 app_settings 键
+	// （值改写后随 settings.sql 回填）；恢复后这些设置里的凭据需重新填写。
+	RedactedSettings []string `json:"redacted_settings,omitempty"`
+	// SettingsCount（v2 起）是 settings.sql 回填的 app_settings 行数，恢复端回填后
+	// 拿它与实际行数交叉比对。
+	SettingsCount int `json:"settings_count,omitempty"`
+	// SettingsNote 记录设置导出的降级原因（哪些行无法脱敏被丢弃），与 SettingsCount 配套。
+	SettingsNote string `json:"settings_note,omitempty"`
 }
 
 // CreateOptions 控制 Create 的行为。
@@ -119,6 +160,7 @@ type CreateOptions struct {
 	OutDir   string        // 输出目录，默认 ./backups
 	Name     string        // 备份名，默认 zre-<yyyymmdd>-<hhmmss>
 	FileDirs []string      // 文件卷目录，默认 DefaultFileDirs；缺失的目录跳过并告警
+	NoBlobs  bool          // 排除大对象（pg_dump --no-blobs；PG16 起别名为 --no-large-objects）
 	PGBinDir string        // 额外的 pg_dump 查找目录（CLI 的 --pg-bin，优先于 PATH）
 	Timeout  time.Duration // 单命令超时，默认 DefaultTimeout
 	Stderr   io.Writer     // 子进程 stderr 透传目标（nil = 丢弃）
@@ -162,6 +204,9 @@ type RestoreResult struct {
 	RowCountDiffs []RowCountDiff
 	// RowCountsSkipped 为 true 表示未做行数比对：旧格式备份没有快照，或本机缺 psql。
 	RowCountsSkipped bool
+	// SettingsRows（v2 起）是回填后 app_settings 的实际行数；-1 表示未统计（v1 归档
+	// 设置随转储走，或 psql 不可用）。
+	SettingsRows int
 }
 
 // BackupSummary 是 List 对单个备份文件的摘要；解析失败时 Err 非空。
@@ -194,14 +239,15 @@ func WriteManifest(w io.Writer, m *Manifest) error {
 	return nil
 }
 
-// ReadManifest 解析 manifest 并校验格式版本。
+// ReadManifest 解析 manifest 并校验格式版本：[MinFormatVersion, FormatVersion] 都接受
+// （v1 归档要能继续恢复），其余拒绝。
 func ReadManifest(r io.Reader) (*Manifest, error) {
 	m := &Manifest{}
 	if err := json.NewDecoder(r).Decode(m); err != nil {
 		return nil, fmt.Errorf("解析 manifest 失败: %w", err)
 	}
-	if m.Version != FormatVersion {
-		return nil, fmt.Errorf("不支持的备份格式版本 %d（当前支持 %d）", m.Version, FormatVersion)
+	if m.Version < MinFormatVersion || m.Version > FormatVersion {
+		return nil, fmt.Errorf("不支持的备份格式版本 %d（当前支持 %d–%d）", m.Version, MinFormatVersion, FormatVersion)
 	}
 	return m, nil
 }
@@ -401,10 +447,15 @@ func ExtractTarGz(r io.Reader, dest string) ([]string, error) {
 	return extracted, nil
 }
 
-// writeArchiveFile 把临时目录里的 manifest.json、db.dump、files.tar.gz 按固定顺序
-// （manifest 最先，便于 list 只读头部）打包为最终的 .zrebackup。
+// writeArchiveFile 把临时目录里的 manifest.json、db.dump、files.tar.gz（以及 v2 起的
+// settings.sql）按固定顺序（manifest 最先，便于 list 只读头部）打包为最终的 .zrebackup。
+// settings.sql 存在才入包：v1 归档没有这个成员。
 func writeArchiveFile(outPath, tmpDir string) error {
-	for _, name := range []string{entryManifest, entryDB, entryFiles} {
+	members := []string{entryManifest, entryDB, entryFiles}
+	if _, err := os.Stat(filepath.Join(tmpDir, entrySettings)); err == nil {
+		members = append(members, entrySettings)
+	}
+	for _, name := range members {
 		if _, err := os.Stat(filepath.Join(tmpDir, name)); err != nil {
 			return fmt.Errorf("打包缺少 %s: %w", name, err)
 		}
@@ -417,7 +468,7 @@ func writeArchiveFile(outPath, tmpDir string) error {
 
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
-	for _, name := range []string{entryManifest, entryDB, entryFiles} {
+	for _, name := range members {
 		diskPath := filepath.Join(tmpDir, name)
 		if err := addTarEntry(tw, name, diskPath, mustStat(diskPath), &[]string{}); err != nil {
 			return err
@@ -452,7 +503,9 @@ func ReadArchiveManifest(path string) (*Manifest, error) {
 }
 
 // ValidateArchive 完整校验 .zrebackup：manifest 存在、版本受支持、
-// db.dump 与 files.tar.gz 的 size/sha256 与 manifest.entries 一致。
+// db.dump 与 files.tar.gz（及 settings.sql）的 size/sha256 与 manifest.entries 一致。
+// v2 起的归档必须带 settings.sql：它的 db.dump 里没有 app_settings 的行，缺了这个
+// 成员恢复出来就是一个设置全空的库。
 func ValidateArchive(path string) (*Manifest, error) {
 	m, stats, err := scanArchive(path, false)
 	if err != nil {
@@ -473,6 +526,9 @@ func ValidateArchive(path string) (*Manifest, error) {
 		if !seen[name] {
 			return nil, fmt.Errorf("归档成员 %s 不在 manifest 清单中", name)
 		}
+	}
+	if m.Version >= 2 && !seen[entrySettings] {
+		return nil, fmt.Errorf("格式版本 %d 的备份缺少 %s（app_settings 回填脚本），拒绝恢复", m.Version, entrySettings)
 	}
 	return m, nil
 }
@@ -515,7 +571,7 @@ func scanArchive(path string, stopAfterManifest bool) (*Manifest, map[string]ent
 			if stopAfterManifest {
 				return m, stats, nil
 			}
-		case entryDB, entryFiles:
+		case entryDB, entryFiles, entrySettings:
 			h := sha256.New()
 			n, err := io.Copy(h, tr)
 			if err != nil {
@@ -553,6 +609,14 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if err != nil {
 		return nil, toolMissingError("pg_dump", opts.PGBinDir, &target)
 	}
+	// psql 是备份的硬依赖：app_settings 的行不进转储（见 PlaintextCredTables 注释），
+	// 要靠 psql 导出 → 剥离凭据 → 生成回填脚本。缺 psql 直接拒绝——否则要么恢复后
+	// 设置全空、要么明文凭据回到转储里，两种都不能静默发生。
+	psqlBin, psqlErr := FindTool("psql", opts.PGBinDir)
+	if psqlErr != nil {
+		return nil, fmt.Errorf("备份需要 psql 导出 %s（代理 URL 里的凭据不进备份）：%v",
+			settingsTable, toolMissingError("psql", opts.PGBinDir, &target))
+	}
 
 	now := time.Now()
 	if opts.Now != nil {
@@ -565,7 +629,21 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// 1. 数据库转储（custom 格式，只针对业务 schema）
+	// 1. app_settings：导出 → 剥离 URL 内嵌凭据 → 回填脚本。放在 pg_dump 之前——
+	// 导出失败时不必白跑一次分钟级的转储。
+	fmt.Fprintf(warn, "[1/5] 导出 %s（剥离 URL 内嵌凭据）...\n", settingsTable)
+	rows, redacted, settingsNote, serr := exportRedactedSettings(ctx, psqlBin, &target, warn)
+	if serr != nil {
+		return nil, fmt.Errorf("导出 %s 失败: %w", settingsTable, serr)
+	}
+	if len(redacted) > 0 {
+		fmt.Fprintf(warn, "[1/5] 已剥离 %d 项设置里的凭据：%s（恢复后需重新填写）\n", len(redacted), strings.Join(redacted, ", "))
+	}
+	if werr := os.WriteFile(filepath.Join(tmpDir, entrySettings), []byte(settingsSQL(rows, schemaOf(&target), redacted)), 0o600); werr != nil {
+		return nil, fmt.Errorf("写入 %s 失败: %w", entrySettings, werr)
+	}
+
+	// 2. 数据库转储（custom 格式，只针对业务 schema）
 	dumpPath := filepath.Join(tmpDir, entryDB)
 	args := []string{
 		"--format=custom",
@@ -574,16 +652,29 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		"--schema=" + schemaOf(&target),
 		"--file=" + dumpPath,
 	}
+	if opts.NoBlobs {
+		// 排除大对象（BLOB）。平台业务表用 bytea/jsonb，不走 PG 大对象；该开关
+		// 供手动灌过 BLOB 的实例瘦身。PG16 的 pg_dump 把 --no-blobs 保留为
+		// --no-large-objects 的别名，老客户端也能识别。
+		args = append(args, "--no-blobs")
+	}
+	// 硬规则 6：明文凭据表的行不进备份（表结构保留，恢复后行清空、凭据重录）。
+	for _, tbl := range PlaintextCredTables {
+		args = append(args, "--exclude-table-data="+schemaOf(&target)+"."+tbl)
+	}
+	// app_settings 同理只留表结构：行里可能有代理 URL 内嵌凭据，改走上面脱敏过的
+	// settings.sql 回填（表结构仍随转储走，恢复端先建表再回填）。
+	args = append(args, "--exclude-table-data="+schemaOf(&target)+"."+settingsTable)
 	args = append(args, connArgs(&target)...)
-	fmt.Fprintf(warn, "[1/4] pg_dump 导出 %s@%s:%d/%s (schema=%s) ...\n",
+	fmt.Fprintf(warn, "[2/5] pg_dump 导出 %s@%s:%d/%s (schema=%s) ...\n",
 		orDash(target.User), target.Host, target.Port, target.DBName, schemaOf(&target))
 	if err := runPGTool(ctx, dumpBin, args, &target, opts.Stderr); err != nil {
 		return nil, fmt.Errorf("pg_dump 失败: %w", err)
 	}
 
-	// 2. 文件卷 tar.gz
+	// 3. 文件卷 tar.gz
 	filesPath := filepath.Join(tmpDir, entryFiles)
-	fmt.Fprintln(warn, "[2/4] 打包文件卷:", strings.Join(fileDirsOf(opts.FileDirs), ", "))
+	fmt.Fprintln(warn, "[3/5] 打包文件卷:", strings.Join(fileDirsOf(opts.FileDirs), ", "))
 	filesTar, ferr := os.Create(filesPath)
 	if ferr != nil {
 		return nil, fmt.Errorf("创建 %s 失败: %w", filesPath, ferr)
@@ -596,10 +687,10 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		return nil, fmt.Errorf("打包文件卷失败: %w", aerr)
 	}
 
-	// 3. manifest（含成员 sha256；源信息不含密码）
-	fmt.Fprintln(warn, "[3/4] 生成 manifest.json ...")
-	entries := make([]EntryInfo, 0, 2)
-	for _, name := range []string{entryDB, entryFiles} {
+	// 4. manifest（含成员 sha256；源信息不含密码）
+	fmt.Fprintln(warn, "[4/5] 生成 manifest.json ...")
+	entries := make([]EntryInfo, 0, 3)
+	for _, name := range []string{entryDB, entryFiles, entrySettings} {
 		p := filepath.Join(tmpDir, name)
 		sum, size, ierr := hashFile(p)
 		if ierr != nil {
@@ -608,47 +699,44 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		entries = append(entries, EntryInfo{Name: name, Size: size, SHA256: sum})
 	}
 	// 记录装在业务 schema 里的扩展：pg_dump --schema 不导出它们，恢复端要预创建。
-	// psql 不可用时降级为告警（备份仍有效，只是恢复全新库时可能要手动 CREATE EXTENSION）。
-	// psql 的查找结果同时供下方行数采集复用。
-	psqlBin, psqlErr := FindTool("psql", opts.PGBinDir)
+	// 读取失败降级为告警（备份仍有效，只是恢复全新库时可能要手动 CREATE EXTENSION）。
 	var extensions []ExtensionInfo
-	if psqlErr == nil {
-		exts, qerr := ListSchemaExtensions(ctx, psqlBin, &target)
-		if qerr != nil {
-			fmt.Fprintf(warn, "[warn] 读取 schema 内扩展清单失败（继续备份）: %v\n", qerr)
-		} else {
-			extensions = exts
-			if len(extensions) > 0 {
-				names := make([]string, 0, len(extensions))
-				for _, e := range extensions {
-					names = append(names, e.Name+"@"+e.Schema)
-				}
-				fmt.Fprintf(warn, "schema 内扩展: %s\n", strings.Join(names, ", "))
-			}
-		}
+	if exts, qerr := ListSchemaExtensions(ctx, psqlBin, &target); qerr != nil {
+		fmt.Fprintf(warn, "[warn] 读取 schema 内扩展清单失败（继续备份）: %v\n", qerr)
 	} else {
-		fmt.Fprintln(warn, "[warn] 未找到 psql，无法记录 schema 内扩展清单（建议安装 postgresql-client）")
+		extensions = exts
+		if len(extensions) > 0 {
+			names := make([]string, 0, len(extensions))
+			for _, e := range extensions {
+				names = append(names, e.Name+"@"+e.Schema)
+			}
+			fmt.Fprintf(warn, "schema 内扩展: %s\n", strings.Join(names, ", "))
+		}
 	}
 
 	// 核心表行数快照：恢复端拿它与恢复后的实际行数交叉比对（见 verifyRowCounts）。
 	// 注意快照取自 pg_dump 之后的活库，与转储内容有微小时间差，比对按线索而非精确断言。
 	rowCounter := opts.Counts
-	if rowCounter == nil && psqlErr == nil {
+	if rowCounter == nil {
 		rowCounter = &PGRowCounter{PsqlBin: psqlBin, Target: target}
 	}
 	rowCounts, rowCountNote := collectRowCounts(ctx, rowCounter, warn)
 	manifest := Manifest{
-		Version:       FormatVersion,
-		CreatedAt:     now,
-		Tool:          toolName,
-		PgDumpVersion: probeVersion(ctx, dumpBin),
-		Source:        sourceOf(&target),
-		Git:           gitInfo(),
-		Entries:       entries,
-		Files:         fileList,
-		Extensions:    extensions,
-		RowCounts:     rowCounts,
-		RowCountsNote: rowCountNote,
+		Version:          FormatVersion,
+		CreatedAt:        now,
+		Tool:             toolName,
+		PgDumpVersion:    probeVersion(ctx, dumpBin),
+		Source:           sourceOf(&target),
+		Git:              gitInfo(),
+		Entries:          entries,
+		Files:            fileList,
+		Extensions:       extensions,
+		RowCounts:        rowCounts,
+		RowCountsNote:    rowCountNote,
+		ExcludedTables:   append([]string(nil), PlaintextCredTables...),
+		RedactedSettings: redacted,
+		SettingsCount:    len(rows),
+		SettingsNote:     settingsNote,
 	}
 	mf, err := os.Create(filepath.Join(tmpDir, entryManifest))
 	if err != nil {
@@ -660,7 +748,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 		return nil, err
 	}
 
-	// 4. 单文件归档
+	// 5. 单文件归档
 	if opts.OutDir == "" {
 		opts.OutDir = "backups"
 	}
@@ -673,7 +761,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	}
 	name = strings.TrimSuffix(name, Ext)
 	outPath := filepath.Join(opts.OutDir, name+Ext)
-	fmt.Fprintln(warn, "[4/4] 打包", outPath)
+	fmt.Fprintln(warn, "[5/5] 打包", outPath)
 	if err := writeArchiveFile(outPath, tmpDir); err != nil {
 		return nil, err
 	}
@@ -706,8 +794,8 @@ func Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 	}
 	warn := nullWriter(opts.Warn)
 
-	// 1. 校验 manifest 与 sha256
-	fmt.Fprintln(warn, "[1/5] 校验备份与 sha256 ...")
+	// 1. 校验 manifest 与 sha256（v2 起同时保证 settings.sql 成员在）
+	fmt.Fprintln(warn, "[1/6] 校验备份与 sha256 ...")
 	m, err := ValidateArchive(opts.File)
 	if err != nil {
 		return nil, fmt.Errorf("备份校验失败: %w", err)
@@ -722,6 +810,12 @@ func Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 		return nil, toolMissingError("pg_restore", opts.PGBinDir, &target)
 	}
 	psqlBin, psqlErr := FindTool("psql", opts.PGBinDir)
+	if psqlErr != nil && m.Version >= 2 {
+		// v2 起设置行不在转储里，全靠 settings.sql 回填：缺 psql 就拒绝，否则恢复
+		// 出来一个设置全空的库（v1 归档设置随转储走，照旧降级为告警）。
+		return nil, fmt.Errorf("格式版本 %d 的备份需要 psql 回填 %s：%v", m.Version, settingsTable,
+			toolMissingError("psql", opts.PGBinDir, &target))
+	}
 
 	// 3. 安全边界：目标库有活跃应用连接时默认拒绝
 	busy := -1
@@ -743,7 +837,7 @@ func Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 	}
 
 	// 4. 解包 .zrebackup 到临时目录
-	fmt.Fprintln(warn, "[2/5] 解包备份 ...")
+	fmt.Fprintln(warn, "[2/6] 解包备份 ...")
 	tmpDir, err := os.MkdirTemp(datadir.TmpDir(), "zre-restore-")
 	if err != nil {
 		return nil, fmt.Errorf("创建临时目录失败: %w", err)
@@ -763,11 +857,16 @@ func Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 	if _, err := os.Stat(dumpPath); err != nil {
 		return nil, fmt.Errorf("备份里缺少 %s", entryDB)
 	}
+	settingsPath := filepath.Join(tmpDir, entrySettings)
+	if _, err := os.Stat(settingsPath); err != nil && m.Version >= 2 {
+		return nil, fmt.Errorf("备份里缺少 %s（manifest 已校验通过，解包后却不在）", entrySettings)
+	}
+	result := &RestoreResult{Manifest: *m, BusyConns: busy, SettingsRows: -1}
 
 	// 5. 数据库恢复
 	schema := schemaOf(&target)
 	if opts.Drop {
-		fmt.Fprintf(warn, "[3/5] 删除并重建 schema %s ...\n", schema)
+		fmt.Fprintf(warn, "[3/6] 删除并重建 schema %s ...\n", schema)
 		if psqlErr != nil {
 			return nil, toolMissingError("psql", opts.PGBinDir, &target)
 		}
@@ -777,7 +876,7 @@ func Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 			return nil, fmt.Errorf("DROP SCHEMA 失败: %w", err)
 		}
 	} else {
-		fmt.Fprintf(warn, "[3/5] pg_restore --clean 逐对象替换 ...\n")
+		fmt.Fprintf(warn, "[3/6] pg_restore --clean 逐对象替换 ...\n")
 	}
 
 	// 5a. 扩展预创建前置：确保业务 schema 存在（--drop 刚删掉；全新库里也没有）。
@@ -848,9 +947,26 @@ func Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 		}
 	}
 
-	// 6. 文件卷：先把旧目录改名备份，再解包覆盖
-	fmt.Fprintln(warn, "[4/5] 恢复文件卷 ...")
-	result := &RestoreResult{Manifest: *m, BusyConns: busy}
+	// 6. app_settings 回填（v2 起）：表结构刚被 pg_restore 重建（行被导出时剔除），
+	//    行由备份时生成、已剥离凭据的 settings.sql 补回。回填脚本整体一个事务，
+	//    任一语句出错即整体回滚并报错。
+	if m.Version >= 2 {
+		fmt.Fprintf(warn, "[4/6] 回填 %s ...\n", settingsTable)
+		if err := applySettings(ctx, psqlBin, &target, settingsPath, warn); err != nil {
+			return nil, fmt.Errorf("%s 回填失败（业务表已按备份恢复，但平台设置为空；可重跑恢复，或手工执行归档内的 %s）: %w",
+				settingsTable, entrySettings, err)
+		}
+		if n, cerr := countSettings(ctx, psqlBin, &target); cerr == nil {
+			result.SettingsRows = n
+			if n != m.SettingsCount {
+				fmt.Fprintf(warn, "[warn] %s 行数 %d 与 manifest 记录的 %d 不一致，设置回填可能不完整，请核查目标库\n",
+					settingsTable, n, m.SettingsCount)
+			}
+		}
+	}
+
+	// 7. 文件卷：先把旧目录改名备份，再解包覆盖
+	fmt.Fprintln(warn, "[5/6] 恢复文件卷 ...")
 	if _, err := os.Stat(filesPath); err == nil && len(m.Files) > 0 {
 		root := opts.Root
 		if root == "" {
@@ -889,8 +1005,18 @@ func Restore(ctx context.Context, opts RestoreOptions) (*RestoreResult, error) {
 		result.RowCountDiffs = verifyRowCounts(ctx, counter, m.RowCounts, warn)
 	}
 
-	fmt.Fprintf(warn, "[5/5] 恢复完成：%d 个文件落地，%d 个旧目录已备份\n",
+	fmt.Fprintf(warn, "[6/6] 恢复完成：%d 个文件落地，%d 个旧目录已备份\n",
 		len(result.FilesRestored), len(result.DirsBackedUp))
+	if len(m.ExcludedTables) > 0 {
+		fmt.Fprintf(warn, "[hint] 备份生成时剔除了明文凭据表的行（%s），"+
+			"这些表在目标库已随 --clean 清空，恢复后请重新配置对应凭据\n",
+			strings.Join(m.ExcludedTables, ", "))
+	}
+	if len(m.RedactedSettings) > 0 {
+		fmt.Fprintf(warn, "[hint] 备份生成时剥离了以下设置里代理 URL 内嵌的凭据（%s），"+
+			"恢复后这些代理地址不含用户名/密码，请在设置页重新填写\n",
+			strings.Join(m.RedactedSettings, ", "))
+	}
 	if len(result.RowCountDiffs) > 0 {
 		fmt.Fprintf(warn, "[warn] 行数交叉比对发现 %d 张核心表不一致，恢复可能不完整，请核查目标库\n",
 			len(result.RowCountDiffs))
@@ -987,6 +1113,219 @@ func CountActiveConns(ctx context.Context, psqlBin string, t *Target, stderr io.
 	n, err := strconv.Atoi(strings.TrimSpace(out.String()))
 	if err != nil {
 		return 0, fmt.Errorf("解析活跃连接数失败: %q", out.String())
+	}
+	return n, nil
+}
+
+// ---------------------------------------------------------------------------
+// app_settings：导出 → 剥离凭据 → 回填脚本（v2）
+// ---------------------------------------------------------------------------
+
+// settingRow 是 app_settings 一行的导出形态（psql json_build_object 的输出）。
+type settingRow struct {
+	Key       string          `json:"k"`
+	Value     json.RawMessage `json:"v"`
+	UpdatedAt string          `json:"u"` // updated_at 的 timestamptz 文本；空＝不带该列（取列默认值）
+}
+
+// exportRedactedSettings 导出 app_settings 全表并对每个值做凭据剥离（redactSettingValue）：
+// 值里带 userinfo 的 URL（存量 network.proxy 的代理地址 http://user:pass@host）被改写成
+// 不含凭据的写法；值不是合法 JSON、无从脱敏的行整行丢弃——宁可恢复后缺一项设置，也不
+// 让凭据进备份——并记进返回的说明。redacted 是被改写过的键（进 manifest.redacted_settings）。
+func exportRedactedSettings(ctx context.Context, psqlBin string, t *Target, warn io.Writer) (rows []settingRow, redacted []string, note string, err error) {
+	all, err := exportSettings(ctx, psqlBin, t)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	var dropped []string
+	for _, r := range all {
+		out, changed, rerr := redactSettingValue(r.Value)
+		if rerr != nil {
+			dropped = append(dropped, r.Key)
+			continue
+		}
+		if changed {
+			r.Value = out
+			redacted = append(redacted, r.Key)
+		}
+		rows = append(rows, r)
+	}
+	if len(dropped) > 0 {
+		note = fmt.Sprintf("以下设置不是合法 JSON、无法剥离凭据，未进备份（恢复后需重新配置）：%s", strings.Join(dropped, ", "))
+		fmt.Fprintf(warn, "[warn] %s\n", note)
+	}
+	return rows, redacted, note, nil
+}
+
+// exportSettings 用 psql 把 app_settings 全表导成「每行一个 JSON 对象」
+// （{"k":key,"v":value,"u":updated_at}，按键排序）。导出内容只在内存里经过、不落盘：
+// 落盘的是调用方紧接着生成的、已剥离凭据的 settings.sql。
+func exportSettings(ctx context.Context, psqlBin string, t *Target) ([]settingRow, error) {
+	q := `select json_build_object('k', key, 'v', value, 'u', updated_at)::text from ` +
+		quoteIdent(schemaOf(t)) + `.` + quoteIdent(settingsTable) + ` order by key`
+	var out, errOut bytes.Buffer
+	if err := runPSql(ctx, psqlBin, psqlArgs(t, "--tuples-only", "--no-align", "--command="+q), t, &out, &errOut); err != nil {
+		return nil, err
+	}
+	var rows []settingRow
+	for _, line := range strings.Split(out.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var r settingRow
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return nil, fmt.Errorf("解析 %s 导出行失败: %w", settingsTable, err)
+		}
+		if r.Key == "" || len(r.Value) == 0 {
+			return nil, fmt.Errorf("%s 导出行缺少 key 或 value: %q", settingsTable, line)
+		}
+		rows = append(rows, r)
+	}
+	return rows, nil
+}
+
+// redactSettingValue 剥离设置值里所有「带 userinfo 的 URL」中的凭据（user:pass@ 与
+// user@ 一并剥掉，只留 scheme://host[:port]/…）。jsonb 值按 UseNumber 解码再编码，
+// 数字与大整数原样保留；没有改写时原字节原样返回。
+func redactSettingValue(raw json.RawMessage) (json.RawMessage, bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false, fmt.Errorf("不是合法 JSON: %w", err)
+	}
+	changed := false
+	stripCredentialURLs(v, &changed)
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+// stripCredentialURLs 递归遍历 JSON 值（对象 / 数组 / 标量），就地改写带凭据的 URL 字符串。
+func stripCredentialURLs(v any, changed *bool) {
+	redactString := func(item any) (any, bool) {
+		s, ok := item.(string)
+		if !ok {
+			return item, false
+		}
+		if red, hit := stripURLUserinfo(s); hit {
+			*changed = true
+			return red, true
+		}
+		return item, false
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, item := range x {
+			if nv, hit := redactString(item); hit {
+				x[k] = nv
+				continue
+			}
+			stripCredentialURLs(item, changed)
+		}
+	case []any:
+		for i, item := range x {
+			if nv, hit := redactString(item); hit {
+				x[i] = nv
+				continue
+			}
+			stripCredentialURLs(item, changed)
+		}
+	}
+}
+
+// stripURLUserinfo 字符串是带 userinfo 的 URL（scheme://user[:pass]@host…）时返回去掉
+// userinfo 的写法与 true；其余字符串一律不动。
+func stripURLUserinfo(s string) (string, bool) {
+	// 快速筛：没有 "://" 与 "@" 的串不可能是带凭据的 URL，省掉对普通字符串的解析。
+	if !strings.Contains(s, "://") || !strings.Contains(s, "@") {
+		return "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User == nil {
+		return "", false
+	}
+	u.User = nil
+	return u.String(), true
+}
+
+// settingsSQL 把（已剥离凭据的）设置行渲染成幂等回填脚本：整体一个事务，每行一条
+// insert … on conflict；字符串一律美元引号，内容里的引号、反斜杠、换行原样保留。
+func settingsSQL(rows []settingRow, schema string, redacted []string) string {
+	var b strings.Builder
+	b.WriteString("-- 4zreark 备份：app_settings 回填脚本（pg_restore 重建表结构后执行）\n")
+	if len(redacted) > 0 {
+		fmt.Fprintf(&b, "-- 导出时已剥离代理 URL 内嵌凭据的设置：%s（恢复后需重新填写）\n", strings.Join(redacted, ", "))
+	}
+	b.WriteString("begin;\n")
+	for _, r := range rows {
+		cols := []string{`"key"`, `"value"`}
+		vals := []string{dollarQuote(r.Key), dollarQuote(string(r.Value)) + "::jsonb"}
+		updates := []string{`"value" = excluded."value"`}
+		if r.UpdatedAt != "" {
+			cols = append(cols, `"updated_at"`)
+			vals = append(vals, dollarQuote(r.UpdatedAt)+"::timestamptz")
+			updates = append(updates, `"updated_at" = excluded."updated_at"`)
+		}
+		fmt.Fprintf(&b, "insert into %s.%s (%s) values (%s) on conflict (\"key\") do update set %s;\n",
+			quoteIdent(schema), quoteIdent(settingsTable), strings.Join(cols, ", "), strings.Join(vals, ", "), strings.Join(updates, ", "))
+	}
+	b.WriteString("commit;\n")
+	return b.String()
+}
+
+// dollarQuote 生成 PostgreSQL 美元引号字面量；标签自动避开内容里已出现的 $tag$。
+func dollarQuote(s string) string {
+	tag := "zre"
+	for strings.Contains(s, "$"+tag+"$") {
+		tag += "x"
+	}
+	return "$" + tag + "$" + s + "$" + tag + "$"
+}
+
+// psqlArgs 生成 psql 调用的公共参数：连接参数 ＋ 不读 psqlrc ＋ 出错即停
+// （回填脚本靠 ON_ERROR_STOP 保证中途出错时不带着半套设置继续）。
+func psqlArgs(t *Target, extra ...string) []string {
+	args := append(connArgs(t), "--no-psqlrc", "--set=ON_ERROR_STOP=1")
+	return append(args, extra...)
+}
+
+// runPSql 执行 psql：客户端编码固定 UTF-8（导出解析不受部署环境影响），stdout 与
+// stderr 分别交给调用方；失败时错误信息附 stderr 末尾几行。
+func runPSql(ctx context.Context, psqlBin string, args []string, t *Target, stdout, stderr io.Writer) error {
+	cmd := exec.CommandContext(ctx, psqlBin, args...)
+	cmd.Env = append(pgEnv(t), "PGCLIENTENCODING=UTF8")
+	var errTail bytes.Buffer
+	cmd.Stdout = stdout
+	cmd.Stderr = io.MultiWriter(nullWriter(stderr), &errTail)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%w\n%s", err, tailLines(errTail.String(), 5))
+	}
+	return nil
+}
+
+// applySettings 用 psql 执行备份内的 settings.sql，把 app_settings 的行回填进刚被
+// pg_restore 重建的表。
+func applySettings(ctx context.Context, psqlBin string, t *Target, sqlPath string, passthrough io.Writer) error {
+	return runPSql(ctx, psqlBin, psqlArgs(t, "--file="+sqlPath), t, passthrough, passthrough)
+}
+
+// countSettings 查 app_settings 行数（恢复后与 manifest.settings_count 交叉比对）。
+func countSettings(ctx context.Context, psqlBin string, t *Target) (int, error) {
+	q := `select count(*) from ` + quoteIdent(schemaOf(t)) + `.` + quoteIdent(settingsTable)
+	var out, errOut bytes.Buffer
+	if err := runPSql(ctx, psqlBin, psqlArgs(t, "--tuples-only", "--no-align", "--command="+q), t, &out, &errOut); err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out.String()))
+	if err != nil {
+		return 0, fmt.Errorf("解析 %s 行数失败: %q", settingsTable, out.String())
 	}
 	return n, nil
 }

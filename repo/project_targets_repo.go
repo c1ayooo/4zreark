@@ -62,7 +62,7 @@ func (a *AssetRepo) ProjectTargetValues(ctx context.Context, projectID int64, ki
 
 	rows, err := a.r.pool.Query(ctx, sql, projectID)
 	if err != nil {
-		return nil, fmt.Errorf("读取项目监控目标失败: %w", err)
+		return nil, fmt.Errorf("读取资产组监控目标失败: %w", err)
 	}
 	defer rows.Close()
 

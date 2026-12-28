@@ -70,7 +70,7 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
     mutationFn: (payload: TaskTemplateInput) =>
       editing ? templateApi.update(editing.id, payload) : templateApi.create(payload),
     onSuccess: () => {
-      toast({ title: editing ? '模板已更新' : '模板已创建' })
+      toast({ title: editing ? '策略已更新' : '策略已创建' })
       queryClient.invalidateQueries({ queryKey: ['task-templates'] })
       setFormOpen(false)
       setEditing(null)
@@ -82,7 +82,7 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
   const deleteMutation = useMutation({
     mutationFn: (id: string) => templateApi.remove(id),
     onSuccess: () => {
-      toast({ title: '模板已删除' })
+      toast({ title: '策略已删除' })
       queryClient.invalidateQueries({ queryKey: ['task-templates'] })
     },
     onError: (err: Error) => toast({ title: '删除失败', description: err.message, variant: 'destructive' }),
@@ -119,7 +119,7 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
 
   const submit = () => {
     if (!form.name.trim()) {
-      toast({ title: '模板名称不能为空', variant: 'destructive' })
+      toast({ title: '策略名称不能为空', variant: 'destructive' })
       return
     }
     if (form.scan_types.length === 0) {
@@ -144,19 +144,19 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
     <Modal
       open={open}
       onCancel={() => onOpenChange(false)}
-      title="任务模板"
+      title="策略"
       width={768}
       footer={null}
     >
       <p className="mb-4 text-sm text-muted-foreground">
-        模板只描述「扫哪些模块 + 扫多快」，创建任务时可直接套用。
+        策略只描述「扫哪些模块 + 扫多快」，创建任务时可直接套用。
       </p>
 
       {formOpen ? (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">模板名称</label>
+              <label className="text-xs font-medium text-muted-foreground">策略名称</label>
               <Input
                 value={form.name}
                 placeholder="例如：信息收集（不含漏洞）"
@@ -179,7 +179,7 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
             <Input.TextArea
               rows={2}
               value={form.description}
-              placeholder="说明这个模板适合什么场景"
+              placeholder="说明这个策略适合什么场景"
               onChange={(e) => setForm({ ...form, description: e.target.value })}
             />
           </div>
@@ -239,7 +239,7 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
               取消
             </Button>
             <Button onClick={submit} loading={saveMutation.isPending} disabled={saveMutation.isPending}>
-              {editing ? '保存修改' : '创建模板'}
+              {editing ? '保存修改' : '创建策略'}
             </Button>
           </div>
         </div>
@@ -247,7 +247,7 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
         <div className="space-y-3">
           <div className="flex justify-end">
             <Button size="small" icon={<Plus className="h-4 w-4" />} onClick={startCreate}>
-              新建模板
+              新建策略
             </Button>
           </div>
 
@@ -255,7 +255,7 @@ export default function TaskTemplatesDialog({ open, onOpenChange }: TaskTemplate
             <p className="py-8 text-center text-sm text-muted-foreground">加载中…</p>
           ) : templates.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">
-              还没有模板，点「新建模板」创建第一个。
+              还没有策略，点「新建策略」创建第一个。
             </p>
           ) : (
             <div className="space-y-2">

@@ -140,7 +140,8 @@ func (s *Service) execute(parent context.Context, settings Settings, provider se
 	}
 	baseKey := s.fixedFingerprintKey
 	s.mu.Unlock()
-	if picker != nil && baseKey != "" {
+	// 注入了 provider 时不做轮换：轮换会按新 token 建真实客户端，把注入的替身换掉。
+	if picker != nil && baseKey != "" && s.injectedClient == nil {
 		// 轮换前刷新池内额度（rate_limit 不计配额）：保证 Pick 能按真实剩余
 		// 配额在各号之间轮换，而不是在额度未知时固定用列表第一个号。
 		if refresher, ok := picker.(interface{ RefreshRates(context.Context) []error }); ok {

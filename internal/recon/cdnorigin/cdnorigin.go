@@ -28,9 +28,10 @@ import (
 
 // Origin 一个源站 IP 候选（含判定与证据来源）。
 type Origin struct {
-	IP      string   `json:"ip"`
-	IsCDN   bool     `json:"is_cdn"`  // true = 仍被 CDN 覆盖（边缘节点），false = 源站候选
-	Sources []string `json:"sources"` // 证据：san:<主机> / history:<ip>@<首见>
+	IP       string   `json:"ip"`
+	EdgeType string   `json:"edge_type"` // cdn / waf / local（IP 段表只覆盖 cdn/waf；local=源站候选）
+	IsCDN    bool     `json:"is_cdn"`    // true = 仍被 CDN/WAF 边缘覆盖；false = 源站候选
+	Sources  []string `json:"sources"`   // 证据：san:<主机> / history:<ip>@<首见>
 }
 
 // Options 运行参数。
@@ -96,7 +97,13 @@ func Find(ctx context.Context, domain string, opts Options) ([]Origin, error) {
 		defer mu.Unlock()
 		o, ok := origins[ip]
 		if !ok {
-			o = &Origin{IP: ip, IsCDN: cdnmatch.Classify("", []string{ip}).EdgeType != ""}
+			edge := cdnmatch.Classify("", []string{ip}).EdgeType
+			if edge == "" {
+				edge = "local"
+			}
+			// 只有 cdn/waf 算边缘：云/PaaS 段不在段表内，天然落 local 候选
+			//（cdnmatch 扩表引入 cloud 段后，IsCDN 口径不变，云上源站仍算候选）。
+			o = &Origin{IP: ip, EdgeType: edge, IsCDN: edge == "cdn" || edge == "waf"}
 			origins[ip] = o
 		}
 		o.Sources = appendUnique(o.Sources, source)

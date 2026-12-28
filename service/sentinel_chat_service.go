@@ -73,8 +73,8 @@ func (s *SentinelChatService) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		return nil, errors.New("消息为空")
 	}
 
-	// 未指定技能时按内容自动匹配，匹配不到回退默认技能：否则系统提示里没有任何
-	// 检查清单，模型被问「你有哪些技能」会答「没有」，与平台里实际存在的技能不一致。
+	// 技能优先级：请求显式指定 > 消息内容的词信号命中（≥20 分）> 不注入。没有默认技能，
+	// 都不成立就不注入清单；可用技能目录仍随系统提示下发（见下方 skillCatalogFooter）。
 	skill, hasSkill, _ := ResolveSkillForMessage(ctx, req.SkillID, "", lastUserText(msgs))
 
 	system := strings.TrimSpace(req.System)
@@ -86,8 +86,10 @@ func (s *SentinelChatService) Chat(ctx context.Context, req ChatRequest) (*ChatR
 			"注意：技能是一份审计检查清单（查什么、按什么顺序查），不是可调用的工具或函数，" +
 			"它已经生效；若用户问「你有哪些技能 / 检查项」，直接说明当前技能名称与下列检查项。\n" +
 			skill.Prompt
-		system += skillCatalogFooter(skill.ID)
 	}
+	// 没有默认技能：没选中任何技能时模型手里没有任何清单，被问「你有哪些技能」会答「没有」，
+	// 与平台里实际存在的技能不一致——所以目录照常下发，让模型能答出「有哪些、怎么才会生效」。
+	system += skillCatalogFooter(skill.ID)
 
 	cfg := s.fallback
 	if loaded := config.Loaded(); loaded != nil {

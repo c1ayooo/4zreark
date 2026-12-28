@@ -17,7 +17,7 @@ export default function ImportEntitiesModal({ open, projectId, onClose }: {
 
   const importRows = useMutation({
     mutationFn: () => {
-      if (Number(projectId) <= 0) throw new Error('先选择归属项目')
+      if (Number(projectId) <= 0) throw new Error('先选择归属资产组')
       const items = importText
         .split('\n')
         .map((line) => line.trim())

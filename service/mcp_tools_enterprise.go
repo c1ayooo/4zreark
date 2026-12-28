@@ -33,7 +33,7 @@ func (s *MCPService) enterpriseTools() []mcpToolHandler {
 				Title:       "搜索企业",
 				Description: "按企业名关键词调用数据源搜索，返回候选企业（ext_id + 名称）。只检索不落库；深度采集前用它确认根企业。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
 					"provider":   map[string]any{"type": "string", "description": "数据源名，来自 enterprise_providers；缺省 aqc", "default": "aqc"},
 					"keyword":    map[string]any{"type": "string", "description": "企业名关键词"},
 					"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "default": 10},
@@ -54,7 +54,7 @@ func (s *MCPService) enterpriseTools() []mcpToolHandler {
 				Title:       "子公司深度采集",
 				Description: "从根企业出发按层级 BFS 展开分支机构/对外投资（可选集团成员），采集域名入候选资产。写操作：只写线索与候选域名，不创建站点、不触发扫描。depth/max_nodes 会被服务端按当前采集上限钳制（上限可热更新）。ext_id 来自 enterprise_search。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id":      map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 可省略"},
+					"project_id":      map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 可省略"},
 					"provider":        map[string]any{"type": "string", "description": "数据源名；缺省 aqc", "default": "aqc"},
 					"ext_id":          map[string]any{"type": "string", "description": "根企业的数据源 ID（enterprise_search 返回的 ext_id）"},
 					"name":            map[string]any{"type": "string", "description": "根企业名称（长度 ≤200）"},
@@ -79,7 +79,7 @@ func (s *MCPService) enterpriseTools() []mcpToolHandler {
 				Title:       "深度采集任务列表",
 				Description: "查看深度采集任务状态（running/done/error/canceled）与产出计数（节点/实体/域名）。采集中的任务会持续更新，可轮询。",
 				InputSchema: inputSchema(map[string]any{
-					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "项目 ID；绑定项目的 key 只能看自己的；全项目 key 省略表示全部"},
+					"project_id": map[string]any{"type": "integer", "minimum": 1, "description": "资产组 ID；绑定资产组的 key 只能看自己的；全资产组 key 省略表示全部"},
 					"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 30},
 				}),
 				Annotations: readOnlyAnnotations(),
@@ -125,7 +125,7 @@ func (s *MCPService) enterpriseTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "update_enterprise_settings",
 				Title:       "调整采集上限",
-				Description: "调整子公司深度采集的硬上限（max_depth/max_nodes）。热更新：保存即生效，后续任务按新上限钳制，运行中任务不受影响，无需重启。全局配置，只对「全部项目」的 API key 开放。",
+				Description: "调整子公司深度采集的硬上限（max_depth/max_nodes）。热更新：保存即生效，后续任务按新上限钳制，运行中任务不受影响，无需重启。全局配置，只对「全部资产组」的 API key 开放。",
 				InputSchema: inputSchema(map[string]any{
 					"max_depth": map[string]any{"type": "integer", "minimum": 1, "description": "层级上限（≥1）"},
 					"max_nodes": map[string]any{"type": "integer", "minimum": 1, "description": "节点上限（≥1）"},

@@ -110,6 +110,20 @@ type CommitFilter struct {
 	Size            int
 }
 
+// JudgmentSkill 是一次判定实际注入的一个技能的快照：用了哪个技能、为什么选它。
+//
+// 名称与版本取判定当时的值而不是回头查技能库：历史判定回看显示的是「当时用的技能」，
+// 不随技能库后续改动漂移（UI-DESIGN §6.23）。Matched 是命中的信号（词信号在前、路径信号在后；
+// 显式指定的技能没有可解释的命中时为空数组）；Source 是选中方式，signal=信号匹配过线、explicit=显式指定。
+type JudgmentSkill struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Version string   `json:"version"`
+	Score   int      `json:"score"`
+	Matched []string `json:"matched"`
+	Source  string   `json:"source"`
+}
+
 // CommitJudgment 是一次模型判定。同一 (commit, model) 只允许一条。
 type CommitJudgment struct {
 	ID            int64           `json:"id"`
@@ -131,7 +145,10 @@ type CommitJudgment struct {
 	Partial          bool            `json:"partial"`
 	PromptTokens     int             `json:"prompt_tokens"`
 	CompletionTokens int             `json:"completion_tokens"`
-	CreatedAt        time.Time       `json:"created_at"`
+	// SkillsUsed 是本次判定注入的技能快照（migration_sentinel_judgment_skills_used.sql），
+	// 按注入顺序排列；没有注入技能是空数组（序列化成 []），表示按通用判定。
+	SkillsUsed []JudgmentSkill `json:"skills_used"`
+	CreatedAt  time.Time       `json:"created_at"`
 }
 
 // CommitFinding 是判定命中后落地的可验证发现。
@@ -586,6 +603,7 @@ func (s *Sentinel) MarkCommitJudgeTerminal(ctx context.Context, id int64, errMsg
 }
 
 // InsertJudgment 写入判定；(commit_id, model) 已存在时 inserted=false，实现永不重判。
+// SkillsUsed 为 nil 时落空数组（外部 agent 提交的判定不经过技能注入）。
 func (s *Sentinel) InsertJudgment(ctx context.Context, j *CommitJudgment) (int64, bool, error) {
 	evidence := j.Evidence
 	if len(evidence) == 0 {
@@ -595,17 +613,21 @@ func (s *Sentinel) InsertJudgment(ctx context.Context, j *CommitJudgment) (int64
 	if len(snippets) == 0 {
 		snippets = json.RawMessage("[]")
 	}
+	skillsUsed, err := marshalSkillsUsed(j.SkillsUsed)
+	if err != nil {
+		return 0, false, err
+	}
 	var id int64
-	err := s.pool().QueryRow(ctx, `
+	err = s.pool().QueryRow(ctx, `
 		insert into judgment (commit_id, model, is_security_fix, vuln_class, severity, confidence,
 		                      title, reasoning, evidence, attack_path, impact, fix_evidence,
-		                      evidence_snippets, partial, prompt_tokens, completion_tokens)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		                      evidence_snippets, partial, prompt_tokens, completion_tokens, skills_used)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb)
 		on conflict (commit_id, model) do nothing
 		returning id`,
 		j.CommitID, j.Model, j.IsSecurityFix, j.VulnClass, j.Severity, j.Confidence,
 		j.Title, j.Reasoning, evidence, j.AttackPath, j.Impact, j.FixEvidence,
-		snippets, j.Partial, j.PromptTokens, j.CompletionTokens,
+		snippets, j.Partial, j.PromptTokens, j.CompletionTokens, string(skillsUsed),
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
@@ -616,21 +638,46 @@ func (s *Sentinel) InsertJudgment(ctx context.Context, j *CommitJudgment) (int64
 	return id, true, nil
 }
 
+// marshalSkillsUsed 把技能快照序列化成 jsonb 参数：nil 落 []，每项的 matched 也保证是数组。
+// 不改动调用方传入的切片（这里是纯读）。
+func marshalSkillsUsed(skills []JudgmentSkill) ([]byte, error) {
+	out := make([]JudgmentSkill, len(skills))
+	copy(out, skills)
+	for i := range out {
+		if out[i].Matched == nil {
+			out[i].Matched = []string{}
+		}
+	}
+	return json.Marshal(out)
+}
+
+// skills_used 列用 coalesce 兜底：本列上线之前的判定行没有值，读出来是 [] 而不是 null。
 const judgmentColumns = `id, commit_id, model, is_security_fix, vuln_class, severity,
 	confidence::float8, title, reasoning, evidence, attack_path, impact, fix_evidence,
-	evidence_snippets, partial, prompt_tokens, completion_tokens, created_at`
+	evidence_snippets, partial, prompt_tokens, completion_tokens,
+	coalesce(skills_used, '[]'::jsonb)::text, created_at`
 
 func scanJudgment(row pgx.Row) (*CommitJudgment, error) {
 	var j CommitJudgment
+	var skillsUsed string
 	err := row.Scan(&j.ID, &j.CommitID, &j.Model, &j.IsSecurityFix, &j.VulnClass, &j.Severity,
 		&j.Confidence, &j.Title, &j.Reasoning, &j.Evidence, &j.AttackPath, &j.Impact,
 		&j.FixEvidence, &j.Snippets, &j.Partial,
-		&j.PromptTokens, &j.CompletionTokens, &j.CreatedAt)
+		&j.PromptTokens, &j.CompletionTokens, &skillsUsed, &j.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	j.SkillsUsed = []JudgmentSkill{}
+	if err := json.Unmarshal([]byte(skillsUsed), &j.SkillsUsed); err != nil {
+		return nil, fmt.Errorf("解析判定记录的技能快照失败: %w", err)
+	}
+	for i := range j.SkillsUsed {
+		if j.SkillsUsed[i].Matched == nil {
+			j.SkillsUsed[i].Matched = []string{}
+		}
 	}
 	return &j, nil
 }
@@ -639,6 +686,13 @@ func scanJudgment(row pgx.Row) (*CommitJudgment, error) {
 func (s *Sentinel) GetJudgment(ctx context.Context, commitID int64) (*CommitJudgment, error) {
 	return scanJudgment(s.pool().QueryRow(ctx,
 		`select `+judgmentColumns+` from judgment where commit_id = $1 order by id desc limit 1`, commitID))
+}
+
+// GetJudgmentByID 按判定 id 取记录。发现表记的是产出它的那条判定的 id：要看「这条发现
+// 当时是带着哪些技能判出来的」，必须按 id 精确取，不能按提交取最新一条（可能是别的来源）。
+func (s *Sentinel) GetJudgmentByID(ctx context.Context, id int64) (*CommitJudgment, error) {
+	return scanJudgment(s.pool().QueryRow(ctx,
+		`select `+judgmentColumns+` from judgment where id = $1`, id))
 }
 
 // GetJudgmentByModel 取某条提交在指定模型名下的判定。

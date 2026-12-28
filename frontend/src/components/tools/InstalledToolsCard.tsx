@@ -13,7 +13,7 @@ import {
 
 const SOURCE_META: Record<string, { label: string; color: string }> = {
   managed: { label: '托管安装', color: 'blue' },
-  vendored: { label: '项目内 vendored', color: 'geekblue' },
+  vendored: { label: '平台内置（vendored）', color: 'geekblue' },
   nuclei: { label: 'nuclei 运行时', color: 'purple' },
   browser: { label: '自带浏览器', color: 'cyan' },
   override: { label: '环境变量覆盖', color: 'orange' },
@@ -69,10 +69,10 @@ export default function InstalledToolsCard({ onChanged }: { onChanged?: () => vo
       const res = await toolRuntimeApi.ensureInstalled()
       const failed = Object.entries(res).filter(([, v]) => v.startsWith('error:'))
       toast({
-        title: failed.length ? `${failed.length} 个工具补装失败` : '项目内工具巡检完成',
+        title: failed.length ? `${failed.length} 个工具补装失败` : '平台工具巡检完成',
         description: failed.length
           ? failed.map(([k, v]) => `${k}: ${v}`).join('；')
-          : '缺失的工具已自动安装到项目目录内部',
+          : '缺失的工具已自动安装到平台内置目录',
         variant: failed.length ? 'destructive' : undefined,
       })
       await load()
@@ -91,7 +91,7 @@ export default function InstalledToolsCard({ onChanged }: { onChanged?: () => vo
       render: (_: unknown, t: InstalledTool) => (
         <div>
           <div className="font-medium">{t.name}</div>
-          <div className="text-xs text-muted-foreground">{t.description || (t.managed ? '受管扫描工具' : '项目内工具')}</div>
+          <div className="text-xs text-muted-foreground">{t.description || (t.managed ? '受管扫描工具' : '平台工具')}</div>
         </div>
       ),
     },
@@ -102,7 +102,7 @@ export default function InstalledToolsCard({ onChanged }: { onChanged?: () => vo
         const meta = SOURCE_META[t.source] || { label: t.source, color: 'default' }
         return (
           <Space size={4} wrap>
-            <Tag color={t.in_project ? 'success' : 'orange'}>{t.in_project ? '项目内部' : '环境外部'}</Tag>
+            <Tag color={t.in_project ? 'success' : 'orange'}>{t.in_project ? '平台内置' : '环境外部'}</Tag>
             <Tag color={meta.color}>{meta.label}</Tag>
           </Space>
         )
@@ -138,7 +138,7 @@ export default function InstalledToolsCard({ onChanged }: { onChanged?: () => vo
 
   return (
     <Card
-      title="平台已安装工具（项目内部）"
+      title="平台已安装工具（内置目录）"
       extra={
         <Space wrap>
           <Input
@@ -185,7 +185,7 @@ export default function InstalledToolsCard({ onChanged }: { onChanged?: () => vo
           type="warning"
           showIcon
           message={`环境里发现 ${data.external_count} 个外部工具，不算平台自身安装`}
-          description="平台只把项目内部目录里的二进制视为已安装。「检测并安装缺失工具」会补装受管工具；PoC 执行（扫描与靶场验证）全部使用内置 neutron 引擎，无需任何外部二进制。勾选「含外部」可查看环境里的这些路径。"
+          description="平台只把内置目录里的二进制视为已安装。「检测并安装缺失工具」会补装受管工具；PoC 执行（扫描与靶场验证）全部使用内置 neutron 引擎，无需任何外部二进制。勾选「含外部」可查看环境里的这些路径。"
         />
       )}
       <Table
@@ -195,7 +195,7 @@ export default function InstalledToolsCard({ onChanged }: { onChanged?: () => vo
         pagination={false}
         dataSource={rows}
         columns={columns as never}
-        locale={{ emptyText: '项目内部尚未检测到工具' }}
+        locale={{ emptyText: '内置目录尚未检测到工具' }}
       />
       {!!data?.roots?.length && (
         <p className="mt-3 text-xs text-muted-foreground break-all">

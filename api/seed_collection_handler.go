@@ -21,7 +21,7 @@ func NewSeedCollectionHandler() *SeedCollectionHandler { return &SeedCollectionH
 func (h *SeedCollectionHandler) Collect(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	var req struct {
@@ -49,7 +49,7 @@ func (h *SeedCollectionHandler) Collect(c *gin.Context) {
 func (h *SeedCollectionHandler) Jobs(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
@@ -67,7 +67,7 @@ func (h *SeedCollectionHandler) Jobs(c *gin.Context) {
 func (h *SeedCollectionHandler) CruiseStatus(c *gin.Context) {
 	projectID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || projectID <= 0 {
-		utils.BadRequest(c, "项目 ID 不合法")
+		utils.BadRequest(c, "资产组 ID 不合法")
 		return
 	}
 	st, err := service.GetSeedCollectionService().GetCruiseStatus(c.Request.Context(), projectID)
