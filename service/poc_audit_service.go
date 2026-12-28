@@ -304,7 +304,8 @@ func (s *PocAuditService) runL2(ctx context.Context, pocID int64, files []archiv
 		fallback = cfg.LLM
 	}
 	usageCtx, cancelUsage := dbCtx()
-	live := EffectiveLLMConfig(usageCtx, fallback)
+	// L2 审计属流水线用途：压 pipeline 覆盖层（EffectiveLLMConfigFor）。
+	live := effectivePipelineLLMConfig(usageCtx, fallback)
 	cancelUsage()
 
 	cm, err := llm.NewJSONChatModel(ctx, live)

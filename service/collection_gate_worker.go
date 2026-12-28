@@ -43,7 +43,8 @@ func (CollectionGateArgs) Kind() string { return CollectionGateJobKind }
 // CollectionGate 执行 Gate 判定并落 trace。它不读扫描结果、不写结论字段，
 // 只在独立队列里消费，绝不阻塞信息收集主链。
 type CollectionGate struct {
-	// fallback 是启动配置；实际模型每次 Evaluate 时由 EffectiveLLMConfig 解析，
+	// fallback 是启动配置；实际模型每次 Evaluate 时按 pipeline 用途解析
+	// （effectivePipelineLLMConfig = EffectiveLLMConfigFor(…, LLMPurposePipeline)），
 	// 因此系统设置页保存后无需重启即可生效。
 	fallback  config.LLMConfig
 	store     *repo.CollectionAIRepo
@@ -54,7 +55,7 @@ type CollectionGate struct {
 	modelName   string
 	fingerprint string
 
-	// 便于测试注入；生产使用 EffectiveLLMConfig 与 eino JSON 图。
+	// 便于测试注入；生产使用 effectivePipelineLLMConfig 与 eino JSON 图。
 	effective func(context.Context, config.LLMConfig) config.LLMConfig
 	build     func(context.Context, config.LLMConfig) (compose.Runnable[GatePrompt, *gateRunOutput], error)
 }
@@ -67,7 +68,8 @@ func NewCollectionGate(cfg config.LLMConfig) *CollectionGate {
 		store:     repo.NewCollectionAIRepo(),
 		promptVer: "gate_v1",
 	}
-	g.effective = EffectiveLLMConfig
+	// 采集 gate 属流水线用途：跟随 pipeline 覆盖层。
+	g.effective = effectivePipelineLLMConfig
 	g.build = func(ctx context.Context, live config.LLMConfig) (compose.Runnable[GatePrompt, *gateRunOutput], error) {
 		cm, err := llm.NewJSONChatModel(ctx, live)
 		if err != nil {
@@ -91,7 +93,7 @@ func (g *CollectionGate) ensureGraph(ctx context.Context) (compose.Runnable[Gate
 	}
 	effective := g.effective
 	if effective == nil {
-		effective = EffectiveLLMConfig
+		effective = effectivePipelineLLMConfig
 	}
 	live := effective(ctx, g.fallback)
 	fingerprint := llmConfigFingerprint(live)
@@ -177,7 +179,7 @@ func (g *CollectionGate) Evaluate(ctx context.Context, rawID string) error {
 	// 与 ensureGraph 同源的活配置：价格字段在 cfg 上，成本算式要用它（10s 缓存，重复解析无开销）。
 	effective := g.effective
 	if effective == nil {
-		effective = EffectiveLLMConfig
+		effective = effectivePipelineLLMConfig
 	}
 	liveCfg := effective(ctx, g.fallback)
 	body, entityID, err := g.store.Snapshot(ctx, rawID)

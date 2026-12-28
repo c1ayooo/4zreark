@@ -40,6 +40,18 @@ export interface LLMPurposeView {
   timeout_seconds: number
 }
 
+/** 单个用途覆盖的保存入参；密钥三态与全局一致（留空＝沿用已存密钥，clear_key＝清空） */
+export interface LLMPurposeInput {
+  follow_global: boolean
+  base_url?: string
+  model?: string
+  api_key?: string
+  clear_key?: boolean
+  temperature?: number
+  max_tokens?: number
+  timeout_seconds?: number
+}
+
 export interface LLMSettingsInput {
   base_url: string
   model: string
@@ -49,6 +61,12 @@ export interface LLMSettingsInput {
   temperature?: number
   max_tokens?: number
   timeout_seconds?: number
+  /**
+   * 按用途覆盖（chat / intel_report / pipeline）。
+   * 后端语义：省略＝保留既有覆盖不动；传入＝按三键整体替换——
+   * 设置面板因此始终整组提交（草稿从已存视图初始化，未动过的覆盖原样回传）。
+   */
+  purposes?: Record<string, LLMPurposeInput>
 }
 
 export interface LLMTestResult {

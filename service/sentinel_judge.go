@@ -120,7 +120,8 @@ func NewSentinelJudge(cfg config.SentinelConfig, llmCfg config.LLMConfig) *Senti
 		llmCfg:  llmCfg,
 		sentCfg: cfg,
 	}
-	live := EffectiveLLMConfig(context.Background(), llmCfg)
+	// 判定属流水线用途：全局口径之上再压 pipeline 覆盖层（EffectiveLLMConfigFor）。
+	live := effectivePipelineLLMConfig(context.Background(), llmCfg)
 	j.fingerprint = llmFingerprint(live)
 	eval, err := NewSentinelEvaluator(cfg, live)
 	if err != nil {
@@ -143,7 +144,7 @@ func llmFingerprint(cfg config.LLMConfig) string {
 
 // currentEvaluator 返回当前配置对应的评测器；配置变了就地重建。
 func (j *SentinelJudge) currentEvaluator(ctx context.Context) (*SentinelEvaluator, error) {
-	live := EffectiveLLMConfig(ctx, j.llmCfg)
+	live := effectivePipelineLLMConfig(ctx, j.llmCfg)
 	fp := llmFingerprint(live)
 
 	j.mu.Lock()

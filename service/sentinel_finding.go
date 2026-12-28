@@ -260,10 +260,10 @@ func GenerateNucleiTemplate(ctx context.Context, findingID int64) (*repo.CommitA
 		diff = diff[:12000] + "\n…（超长截断）"
 	}
 
-	// 活模型配置走深审链同一取用缝（effectiveDeepLLMOf，生产 = EffectiveLLMConfig），
+	// 活模型配置走深审链同一取用缝（effectiveDeepLLMOf，生产 = effectivePipelineLLMConfig），
 	// 用量记账与测试注入点同源。判定场景的 MaxTokens（默认 2048）是为短 JSON 输出
 	// 设的；reasoning 类模型的思考也计入输出预算，2048 会被思考全吃掉、正文截空
-	//（finish=length）。模板生成长输出，单独放大到安全水位。
+	//（finish=length）。模板生成长输出，单独放大到安全水位，且在 pipeline 覆盖之后套用。
 	live := effectiveDeepLLMOf(ctx)
 	if live.cfg.MaxTokens < 16384 {
 		live.cfg.MaxTokens = 16384

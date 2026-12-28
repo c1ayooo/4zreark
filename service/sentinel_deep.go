@@ -84,7 +84,9 @@ func effectiveDeepLLMConfig(ctx context.Context) deepLLMConfig {
 	if cfg := config.GetConfig(); cfg != nil {
 		fallback = cfg.LLM
 	}
-	live := EffectiveLLMConfig(ctx, fallback)
+	// 深审/发现/POC/靶场链属流水线用途：全局口径之上压 pipeline 覆盖层，
+	// ≥8192 的输出下限在覆盖之后套用（plan §2.9），不被覆盖里的更小值压回去。
+	live := effectivePipelineLLMConfig(ctx, fallback)
 	// 深审与产物生成都偏长输出，给足预算（判定默认 2048 只够短 JSON）。
 	if live.MaxTokens < 8192 {
 		live.MaxTokens = 8192

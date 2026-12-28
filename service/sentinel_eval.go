@@ -50,7 +50,8 @@ func NewSentinelEvaluator(cfg config.SentinelConfig, llmCfg config.LLMConfig) (*
 	cfg.Normalize()
 	llmCfg.Normalize()
 	// 与生产判定一致：DB 里的系统设置优先，CLI 也跟随；无 DB 配置时回退启动配置。
-	live := EffectiveLLMConfig(context.Background(), llmCfg)
+	// 评测器服务流水线链，同样压 pipeline 覆盖层（EffectiveLLMConfigFor）。
+	live := effectivePipelineLLMConfig(context.Background(), llmCfg)
 	live.Normalize()
 
 	e := &SentinelEvaluator{model: live.Model, cfg: cfg}

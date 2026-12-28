@@ -467,6 +467,20 @@ func EffectiveLLMConfigFor(ctx context.Context, fallback config.LLMConfig, purpo
 	return out
 }
 
+// effectivePipelineLLMConfig 是流水线判定链（哨兵判定 / 深审 / 发现 / 靶场 / 采集 gate /
+// PoC L2 审计）的活配置解析缝，形状与 EffectiveLLMConfig 一致，可直接赋给各服务的
+// effective 接缝；等价 EffectiveLLMConfigFor(ctx, fallback, LLMPurposePipeline)。
+// 深审 ≥8192 / 模板生成 ≥16384 的输出下限由调用方在覆盖之后自行套用，这里不放大。
+func effectivePipelineLLMConfig(ctx context.Context, fallback config.LLMConfig) config.LLMConfig {
+	return EffectiveLLMConfigFor(ctx, fallback, LLMPurposePipeline)
+}
+
+// effectiveIntelReportLLMConfig 是情报研判链（AI 研判报告）的活配置解析缝，
+// 同上；等价 EffectiveLLMConfigFor(ctx, fallback, LLMPurposeIntelReport)。
+func effectiveIntelReportLLMConfig(ctx context.Context, fallback config.LLMConfig) config.LLMConfig {
+	return EffectiveLLMConfigFor(ctx, fallback, LLMPurposeIntelReport)
+}
+
 // probeTool 是工具能力探测的最小探针：只声明 schema 供模型调用，本身不被执行。
 type probeTool struct{}
 
