@@ -184,8 +184,9 @@ func TestMCPListCruisesGates(t *testing.T) {
 	}
 }
 
-// upsert_cruise：写权限门；vuln_scan / bruteforce（含 custom scan_types 命中）要求
-// scans:run；更新路径先过归属校验到达巡航服务；新建路径的必填参数校验。
+// upsert_cruise：写权限门；vuln_scan / bruteforce / full（含 custom scan_types 命中
+// 与执行器别名写法）要求 scans:run；更新路径先过归属校验到达巡航服务；
+// 新建路径的必填参数校验。
 func TestMCPUpsertCruiseGates(t *testing.T) {
 	write := []string{ScopeGovernanceWrite}
 	writeAndScan := []string{ScopeGovernanceWrite, ScopeScansRun}
@@ -204,6 +205,12 @@ func TestMCPUpsertCruiseGates(t *testing.T) {
 	if !res.IsError || !strings.Contains(res.Content[0].Text, "scans:run") {
 		t.Fatalf("bruteforce 巡航缺 scans:run 应拒绝，实际 %+v", res)
 	}
+	// full 是全量预设：执行器固定开漏洞扫描，缺 scans:run 同样拒绝（不能只认
+	// vuln_scan / bruteforce，否则 governance:write 的 key 可以绕闸建周期漏洞扫描）。
+	res = callCollectionTool(t, write, nil, "upsert_cruise", map[string]any{"task_type": "full"})
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "scans:run") {
+		t.Fatalf("full 巡航缺 scans:run 应拒绝，实际 %+v", res)
+	}
 	// custom 组合：config.scan_types 里含 vuln_scan 同样要 scans:run。
 	res = callCollectionTool(t, write, nil, "upsert_cruise", map[string]any{
 		"task_type": "custom",
@@ -211,6 +218,15 @@ func TestMCPUpsertCruiseGates(t *testing.T) {
 	})
 	if !res.IsError || !strings.Contains(res.Content[0].Text, "scans:run") {
 		t.Fatalf("custom 含 vuln_scan 缺 scans:run 应拒绝，实际 %+v", res)
+	}
+	// scan_types 用执行器认得的别名写法（applyScanTypes 小写归一 + 别名映射）
+	// 不能绕过判定。
+	res = callCollectionTool(t, write, nil, "upsert_cruise", map[string]any{
+		"task_type": "custom",
+		"config":    map[string]any{"scan_types": []string{"port_scan", "weak_pwd"}},
+	})
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "scans:run") {
+		t.Fatalf("custom 含 weak_pwd（弱口令别名）缺 scans:run 应拒绝，实际 %+v", res)
 	}
 	// 普通采集巡航不要求 scans:run：过了必填参数后到达巡航服务（无库报「数据库未就绪」）。
 	res = callCollectionTool(t, write, nil, "upsert_cruise", map[string]any{
@@ -241,9 +257,19 @@ func TestMCPUpsertCruiseGates(t *testing.T) {
 	if !res.IsError || !strings.Contains(res.Content[0].Text, "数据库未就绪") {
 		t.Fatalf("更新应到达巡航服务，实际 %+v", res)
 	}
+	// 更新请求自身把 task_type 改成危险类型：第一段闸（按请求值）在触碰数据层之前拒绝。
+	res = callCollectionTool(t, write, nil, "upsert_cruise", map[string]any{
+		"cruise_id": "6512f9d0aaaaaaaaaaaaaaaa", "task_type": "full",
+	})
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "scans:run") {
+		t.Fatalf("更新为 full 巡航缺 scans:run 应拒绝，实际 %+v", res)
+	}
 }
 
-// cruiseTouchesDangerousScan 的判定表：任务类型与 custom scan_types 两条路径。
+// cruiseTouchesDangerousScan 的判定表：任务类型与 scan_types 两条路径。
+// full 是全量预设（执行器固定开 VulnScan，task_executor.go:911 的 TaskTypeFull
+// 分支），必须与 vuln_scan / bruteforce 同判；scan_types 按
+// pipeline.ModuleSetFromScanTypes 的归一化与别名拼写比对。
 func TestCruiseTouchesDangerousScan(t *testing.T) {
 	cases := []struct {
 		taskType models.TaskType
@@ -252,17 +278,94 @@ func TestCruiseTouchesDangerousScan(t *testing.T) {
 	}{
 		{models.TaskTypeVulnScan, models.TaskConfig{}, true},
 		{models.TaskTypeBruteforce, models.TaskConfig{}, true},
+		{models.TaskTypeFull, models.TaskConfig{}, true},
 		{models.TaskTypePortScan, models.TaskConfig{}, false},
 		{models.TaskTypeCollection, models.TaskConfig{}, false},
 		{models.TaskTypeCustom, models.TaskConfig{ScanTypes: []string{"port_scan", "vuln_scan"}}, true},
 		{models.TaskTypeCustom, models.TaskConfig{ScanTypes: []string{"port_scan", "bruteforce"}}, true},
 		{models.TaskTypeCustom, models.TaskConfig{ScanTypes: []string{"port_scan", "crawler"}}, false},
+		// 执行器认得的别名 / 大小写归一不能绕过判定。
+		{models.TaskTypePortScan, models.TaskConfig{ScanTypes: []string{"vuln"}}, true},
+		{models.TaskTypePortScan, models.TaskConfig{ScanTypes: []string{"weak_pwd"}}, true},
+		{models.TaskTypePortScan, models.TaskConfig{ScanTypes: []string{" VULN_SCAN "}}, true},
+		{models.TaskTypePortScan, models.TaskConfig{ScanTypes: []string{"gogo_poc"}}, true},
+		// scan_types 里的 "full" 不是流水线模块名（ModuleSetFromScanTypes 忽略未知值），
+		// 不会产生任何扫描，不算危险。
+		{models.TaskTypeCustom, models.TaskConfig{ScanTypes: []string{"port_scan", "full"}}, false},
 		{"", models.TaskConfig{}, false},
 	}
 	for i, c := range cases {
 		if got := cruiseTouchesDangerousScan(c.taskType, c.config); got != c.want {
 			t.Fatalf("用例 %d（task_type=%s scan_types=%v）：期望 %v 实际 %v", i, c.taskType, c.config.ScanTypes, c.want, got)
 		}
+	}
+}
+
+// cruiseUpdateTouchesDangerous 按更新后的完整状态判定：未传字段沿用既有巡航值
+// ——只传 cruise_id（+enabled）的启停对既存危险巡航同样要 scans:run。
+func TestCruiseUpdateTouchesDangerous(t *testing.T) {
+	full := "full"
+	portScan := "port_scan"
+	safeConfig := models.TaskConfig{ScanTypes: []string{"port_scan"}}
+	dangerConfig := models.TaskConfig{ScanTypes: []string{"port_scan", "vuln_scan"}}
+
+	cases := []struct {
+		name        string
+		current     models.CruiseTask
+		reqTaskType *string
+		reqConfig   *models.TaskConfig
+		want        bool
+	}{
+		{
+			// 终审发现的绕过：只传 cruise_id + enabled 启用既存漏洞扫描巡航。
+			name:    "既存 vuln_scan 且请求不带 task_type/config",
+			current: models.CruiseTask{TaskType: models.TaskTypeVulnScan},
+			want:    true,
+		},
+		{
+			name:    "既存 custom 带危险 scan_types 且请求不带字段",
+			current: models.CruiseTask{TaskType: models.TaskTypeCustom, Config: dangerConfig},
+			want:    true,
+		},
+		{
+			name:        "普通巡航更新为 full",
+			current:     models.CruiseTask{TaskType: models.TaskTypePortScan},
+			reqTaskType: &full,
+			want:        true,
+		},
+		{
+			name:      "只换 config：config 整体替换，task_type 仍是 vuln_scan",
+			current:   models.CruiseTask{TaskType: models.TaskTypeVulnScan, Config: dangerConfig},
+			reqConfig: &safeConfig,
+			want:      true,
+		},
+		{
+			name:      "普通巡航的 config 夹带危险 scan_types",
+			current:   models.CruiseTask{TaskType: models.TaskTypePortScan},
+			reqConfig: &dangerConfig,
+			want:      true,
+		},
+		{
+			// 降级放行：请求把危险巡航改成非危险类型，不需要 scans:run。
+			name:        "既存 vuln_scan 降级为 port_scan",
+			current:     models.CruiseTask{TaskType: models.TaskTypeVulnScan},
+			reqTaskType: &portScan,
+			want:        false,
+		},
+		{
+			name:    "普通巡航只改启停",
+			current: models.CruiseTask{TaskType: models.TaskTypeCrawler},
+			want:    false,
+		},
+	}
+	for _, c := range cases {
+		cur := c.current
+		if got := cruiseUpdateTouchesDangerous(&cur, c.reqTaskType, c.reqConfig); got != c.want {
+			t.Fatalf("用例 %s：期望 %v 实际 %v", c.name, c.want, got)
+		}
+	}
+	if cruiseUpdateTouchesDangerous(nil, nil, nil) {
+		t.Fatalf("current 为 nil 应返回 false，不 panic")
 	}
 }
 

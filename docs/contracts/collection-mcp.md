@@ -49,9 +49,15 @@
 - 更新：所有字段可选、未传保持不变；`cruise_id` 不存在或越出 key 边界按
   「不存在或不在授权范围」报；改归属资产组同样过 key 边界校验。
 - `kind` 创建后不可改（与 `models.CruiseTaskUpdateRequest` 无 kind 字段一致）。
-- **危险能力闸**（AGENTS 硬规则 4）：`task_type` 为 `vuln_scan`/`bruteforce`，
-  或 `config.scan_types` 含二者（custom 组合）时，额外要求密钥持有 `scans:run`；
-  缺失时在触碰数据层之前拒绝。
+- **危险能力闸**（AGENTS 硬规则 4）：`task_type` 为 `vuln_scan`/`bruteforce`/`full`
+  （`full` 是全量预设，执行器固定开漏洞扫描——`task_executor.go` 的 `TaskTypeFull`
+  分支，与前端 `CruiseEditDialog` 的 `VULN_TASK_TYPES` 同口径），或
+  `config.scan_types` 命中漏洞扫描 / 弱口令 / gogo PoC 模块（按
+  `pipeline.ModuleSetFromScanTypes` 的归一化与别名拼写比对，如 `vuln`、`weak_pwd`）
+  时，额外要求密钥持有 `scans:run`。新建段按请求值判定，在触碰数据层之前拒绝；
+  更新/启用段按「本次请求落库后的完整状态」判定（`task_type`/`config` 未传沿用
+  既有巡航值），在归属校验之后、任何写库与启停动作之前拒绝——只传 `cruise_id`
+  ＋`enabled` 的启停同样过闸。
 - **凭据只写不回显**：`digital`（数字资产巡航配置）可传，落库走 secretbox 信封
   加密（`repo/cruise_repo.go` 的 encrypt/decrypt）；所有返回（列表/详情/更新回读）
   统一过 `maskCruiseForMCP`，password/cookie 只显示掩码——与 HTTP
@@ -63,7 +69,7 @@
 | 决策 | 内容 | 理由 |
 | --- | --- | --- |
 | 巡航并入治理域 | `list_cruises`/`upsert_cruise` 用 `governance:read`/`governance:write`，不新增 cruise scope | 巡航与种子/监控计划同属采集调度域；scope 是密钥级白名单，与 RBAC 角色权限码（`cruise:write`，`docs/sql/migration_rbac_roles.sql:29`）是两套体系，不再另开一档。已回写 `mcp_scopes.go` 的目录文案（读治理/改治理两行） |
-| 危险巡航加闸 | `vuln_scan`/`bruteforce` 巡航在 governance:write 之上要求 `scans:run` | 漏洞扫描与弱口令是 AGENTS 硬规则 4 的危险能力；先例是 `preview_seed` 的 live 运行时闸（`mcp_tools_governance.go`） |
+| 危险巡航加闸 | `vuln_scan`/`bruteforce`/`full` 巡航（含 `config.scan_types` 命中危险模块）在 governance:write 之上要求 `scans:run`，新建与更新/启用两段都判 | 漏洞扫描与弱口令是 AGENTS 硬规则 4 的危险能力；`full` 全量预设执行器固定开漏洞扫描，不能只认 `vuln_scan`/`bruteforce`。先例是 `preview_seed` 的 live 运行时闸（`mcp_tools_governance.go`） |
 | 合并表用 AnyScopes | 三个读权限任一即可见，数据逐段过滤 | 对齐 HTTP 侧意图：发现候选页面挂 `asset:read`（`router/router.go:341`）、企业候选挂 `digital:read`（`router/router.go:935`）、种子挂 `governance:read`（`router/router.go:296`）；`assets:read` 是未指定 scope 的默认回落，故必须配逐段过滤，不能只扩大可见性（口径先例见 `mcp_tools_aggregate.go` 头注） |
 
 ## 3. 兼容与废弃
@@ -100,8 +106,9 @@ HTTP 侧的 `GET /api/collection/targets`、`PUT /api/seeds/:id` 由采集目标
 - 调用链到正确服务：治理域无库报「数据层未初始化」（GovernanceService.stores）、
   巡航域无库报「数据库未就绪」（CruiseService.store），两段文案不同，
   借此证明走对了下游服务。
-- 危险能力闸：vuln_scan/bruteforce 及 custom scan_types 命中要求 scans:run，
-  port_scan 不要求。
+- 危险能力闸：vuln_scan/bruteforce/full 及 scan_types 命中（含执行器别名写法）
+  要求 scans:run，port_scan 不要求；更新路径按更新后的完整状态判定
+  （`cruiseUpdateTouchesDangerous` 判定表，含「只传 cruise_id + enabled」用例）。
 - 凭据脱敏专项：`maskCruiseForMCP` 头尾掩码、短值全掩码、空值保持、nil 不 panic。
 - 纯函数：`collectionTargetReadableSrcs` 来源推导、
   `cruiseTouchesDangerousScan` 判定表。

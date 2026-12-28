@@ -25,9 +25,11 @@ import (
 //   - 合并表是唯一用「任一权限」的工具：它按 key 实际持有的读权限过滤来源
 //     （governance:read→种子、enterprise:read→企业候选、assets:read→发现候选），
 //     可见性扩大不外扩数据，与 HTTP 侧 RequireAnyPermission 的意图一致；
-//   - 巡航会把调度带向真实扫描：task_type 含 vuln_scan / bruteforce（含 custom
-//     组合的 scan_types 命中）时额外要求 scans:run——漏洞扫描与弱口令是危险能力
-//     （AGENTS 硬规则 4），密钥必须显式授权。
+//   - 巡航会把调度带向真实扫描：task_type 为 vuln_scan / bruteforce / full
+//     （full 是全量预设，执行器固定开漏洞扫描），或 config.scan_types 命中
+//     危险模块时，额外要求 scans:run——漏洞扫描与弱口令是危险能力（AGENTS
+//     硬规则 4），密钥必须显式授权；新建按请求值判定，更新/启用按更新后的
+//     完整状态判定（只传 cruise_id + enabled 的启停同样过闸）。
 //
 // 项目边界沿用 resolveKeyProject / optionalProject / ensureProjectAllowed；
 // 数字资产巡航凭据只写不回显，返回前统一过 maskCruiseForMCP。
@@ -119,7 +121,8 @@ func (s *MCPService) collectionTools() []mcpToolHandler {
 				Description: "新建或更新巡航任务：传 cruise_id 即更新（未传字段保持不变），不传即新建。可设名称、归属资产组、调度周期" +
 					"（cron_expr，5 段 cron）、时区、目标来源（static 固定目标需 targets / project 用资产组资产）、目标类型" +
 					"（domain/ip/url/cidr/digital_assets）、任务类型 task_type、通知开关与 enabled 启停；新建默认停用，传 enabled=true 立即启用。" +
-					"task_type 为 vuln_scan / bruteforce（或 config.scan_types 含它们）时额外要求 scans:run——漏洞扫描与弱口令是危险能力。" +
+					"task_type 为 vuln_scan / bruteforce / full（或 config.scan_types 命中漏洞扫描 / 弱口令 / PoC 模块）时额外要求 scans:run——漏洞扫描与弱口令是危险能力；" +
+					"更新/启用按更新后的完整状态判定，只传 cruise_id + enabled 的启停同样过闸。" +
 					"数字资产巡航（kind=digital_assets）的凭据只写不回显，响应里是掩码。",
 				InputSchema: inputSchema(map[string]any{
 					"cruise_id":  map[string]any{"type": "string", "description": "巡航 ID（list_cruises 返回的 id）；传了走更新，不传走新建"},
@@ -355,18 +358,62 @@ func (s *MCPService) listCruises(ctx context.Context, key *repo.APIKey, raw json
 	})
 }
 
-// cruiseTouchesDangerousScan 判断巡航是否会调度到漏洞扫描 / 弱口令这两类危险能力：
-// 任务类型本身命中，或 custom 组合的 config.scan_types 命中都算（AGENTS 硬规则 4）。
+// dangerousScanModule 判断 scan_types 里的一个模块名是否执行器会认成
+// 「漏洞扫描 / 弱口令 / gogo PoC」这三类危险能力。scan_types 对所有流水线
+// 任务类型生效（task_executor.go 的 applyScanTypes 无差别覆盖模块开关），
+// 按 pipeline.ModuleSetFromScanTypes 的归一化（小写、去首尾空白）与别名
+// 拼写比对——别让 "vuln" / "weak_pwd" 这类执行器认得的写法绕过判定；
+// gogo_poc / port_poc 会把 gogo 内置 PoC 命中写成漏洞结果，同属 AGENTS
+// 硬规则 4 的危险能力。
+func dangerousScanModule(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "vuln_scan", "vulnscan", "vuln",
+		"bruteforce", "weak_pwd", "weakpwd", "weak_cred",
+		"gogo_poc", "port_poc":
+		return true
+	}
+	return false
+}
+
+// cruiseTouchesDangerousScan 判断巡航是否会调度到危险扫描能力（AGENTS 硬规则 4）：
+// 任务类型本身命中，或 config.scan_types 命中都算。full 是全量预设，执行器
+// 固定开 VulnScan（task_executor.go 的 TaskTypeFull 分支），与前端
+// CruiseEditDialog 的 VULN_TASK_TYPES 同口径，不能只认 vuln_scan / bruteforce。
 func cruiseTouchesDangerousScan(taskType models.TaskType, config models.TaskConfig) bool {
-	if taskType == models.TaskTypeVulnScan || taskType == models.TaskTypeBruteforce {
+	switch taskType {
+	case models.TaskTypeVulnScan, models.TaskTypeBruteforce, models.TaskTypeFull:
 		return true
 	}
 	for _, t := range config.ScanTypes {
-		if models.TaskType(t) == models.TaskTypeVulnScan || models.TaskType(t) == models.TaskTypeBruteforce {
+		if dangerousScanModule(t) {
 			return true
 		}
 	}
 	return false
+}
+
+// cruiseUpdateTouchesDangerous 按更新后的完整状态判定危险能力闸：task_type /
+// config 未随请求给出时沿用既有巡航值（UpdateCruise 是字段级覆盖，未传即保留）。
+// 只传 cruise_id（+enabled）的更新与启停因此同样过闸——否则 governance:write
+// 的 key 可以把既存的漏洞扫描巡航翻成启用。
+func cruiseUpdateTouchesDangerous(current *models.CruiseTask, reqTaskType *string, reqConfig *models.TaskConfig) bool {
+	if current == nil {
+		return false
+	}
+	taskType := current.TaskType
+	if reqTaskType != nil {
+		taskType = models.TaskType(strings.TrimSpace(*reqTaskType))
+	}
+	cfg := current.Config
+	if reqConfig != nil {
+		cfg = *reqConfig
+	}
+	return cruiseTouchesDangerousScan(taskType, cfg)
+}
+
+// cruiseDangerousScanMessage 危险能力闸（新建与更新两段）的统一拒绝文案。
+func cruiseDangerousScanMessage() string {
+	return "巡航会调度漏洞扫描 / 弱口令 / PoC（task_type 为 vuln_scan / bruteforce / full，或 config.scan_types 命中）属危险能力，该 API key 需要 scans:run 权限"
 }
 
 // maskCruiseForMCP 与 api 包 maskCruiseDigital 同语义：数字资产会话凭据只回掩码，
@@ -404,14 +451,15 @@ func (s *MCPService) upsertCruise(ctx context.Context, key *repo.APIKey, raw jso
 		return toolError(err.Error())
 	}
 
-	// 危险能力闸先于项目边界：vuln_scan / bruteforce 的巡航要求密钥显式持有 scans:run。
+	// 危险能力闸先于项目边界（新建段，按请求值判定）：漏洞扫描 / 弱口令 / 全量
+	// 预设的巡航要求密钥显式持有 scans:run。
 	taskType := models.TaskType(strings.TrimSpace(derefOr(args.TaskType, "")))
 	cfg := models.TaskConfig{}
 	if args.Config != nil {
 		cfg = *args.Config
 	}
 	if cruiseTouchesDangerousScan(taskType, cfg) && !hasScope(key, ScopeScansRun) {
-		return toolError("task_type 含 vuln_scan / bruteforce 属危险能力，该 API key 需要 scans:run 权限")
+		return toolError(cruiseDangerousScanMessage())
 	}
 
 	// 更新路径：先取现有巡航做归属校验（不存在时按不存在报，不泄露其它资产组的巡航）。
@@ -425,6 +473,12 @@ func (s *MCPService) upsertCruise(ctx context.Context, key *repo.APIKey, raw jso
 		}
 		if err := ensureProjectAllowed(key, current.ProjectID); err != nil {
 			return toolError(err.Error())
+		}
+		// 危险能力闸更新段：按「本次请求落库后的完整状态」判定，先于任何写库与
+		// 启停动作——只传 cruise_id（+enabled）也要过闸，否则 governance:write 的
+		// key 可以把既存漏洞扫描巡航翻成启用。
+		if cruiseUpdateTouchesDangerous(current, args.TaskType, args.Config) && !hasScope(key, ScopeScansRun) {
+			return toolError(cruiseDangerousScanMessage())
 		}
 		if args.ProjectID != nil && *args.ProjectID > 0 {
 			if _, err := resolveKeyProject(key, args.ProjectID); err != nil {

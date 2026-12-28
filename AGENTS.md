@@ -336,8 +336,8 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   scope，目录文案已回写 `mcp_scopes.go`）；合并表用 AnyScopes（注册表第 4 个——此前
   `list_projects` / `get_project` / `list_asset_groups` 三个工具的 AnyScopes 是
   assets/projects 双权限回落），且按调用方可读源逐段过滤；
-  `vuln_scan`/`bruteforce` 巡航另需 `scans:run`。`list_seeds` 标废弃指向
-  `list_collection_targets`，旧工具不删。
+  `vuln_scan`/`bruteforce`/`full` 巡航另需 `scans:run`（新建按请求值、更新/启用按更新后终值判定）。
+  `list_seeds` 标废弃指向 `list_collection_targets`，旧工具不删。
 
 ## 6. 约定（✅ 沿用基座）
 
