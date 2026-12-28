@@ -23,18 +23,19 @@
 
 ## 三、未完成事项
 
-### 1. 独立三视角终审未跑完（工作流被两次用量上限打断）
-- 原运行 `dwfrun-f485be69`：16:10 停于 individual-plan 账号 1308（重置 18:23:59）。
+### 1. 独立三视角终审未跑完（工作流被用量上限与凭据失效打断，默认放弃）
+- 原运行 `dwfrun-f485be69`：16:10 停于 individual-plan 账号 1308（限额）。
 - 16:45 按用户指示改走 bigmodel-api key（settings-only AmendWorkflow，同模型同档位）
-  → 新运行 **`dwfrun-6125402d-7ef7-4358-ba01-901dae96d442`**，16:47 又停于 bigmodel-api
-  1308（**重置 18:14:46**，到点 ZCode 会自动续跑）。
+  → 新运行 **`dwfrun-6125402d-7ef7-4358-ba01-901dae96d442`**，16:47 停于 bigmodel-api
+  1308，随后该账号**登录态过期（auth_failed）**——不会再自动续跑。
 - 未做：安全与权限 / 设计与契约 / 文档与测试 三个独立复核员的审查（三次启动均被掐）。
   手工已做过安全/权限视角（产出即 `5d4f999`），另两个视角未覆盖。
-- 若工作流在 18:14:46 后自动续跑并完成：**子代理模型需改回**
-  `account:bigmodel-individual-coding-plan/GLM-5.3-Flash$high`（用户「到点了再换回去」），
-  用 settings-only AmendWorkflow 对 `dwfrun-6125402d` 操作。
-- 若不再需要工作流：剩余即「三路独立复审 → 门禁复跑 → 收尾提交 → 报告」，可放弃，
-  直接走下面的合并流程。
+- **用户已拍板封版（不等 CI、全部提交），默认放弃该运行**，直接走下面的合并流程。
+- 若日后想补三路独立复审：重新登录 bigmodel-api 后 `ResumeWorkflowRun`
+  （`dwfrun-6125402d`，已完成步骤从 journal 回放），其剩余即
+  「三路独立复审 → 门禁复跑 → 收尾提交 → 报告」；若运行在其他 key 上续跑并完成，
+  子代理模型需改回 `account:bigmodel-individual-coding-plan/GLM-5.3-Flash$high`
+  （用户「到点了再换回去」，settings-only AmendWorkflow）。
 
 ### 2. 合并回 master（未做）
 - `git merge feat/chat-module`（或 rebase 到 `cdf162a`）。
