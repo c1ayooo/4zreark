@@ -41,3 +41,10 @@ func ParseRepoURL(raw string) (fullName, subPath string, ok bool) {
 func CleanArchiveName(name string) string {
 	return source.CleanArchiveName(name)
 }
+
+// RedactAuth 脱敏错误信息里的凭据（token、Basic 认证、URL 用户信息一类），转发
+// 内核 intel.RedactAuth（4zrecon v0.2.0 起下沉）。发布类 git 错误写日志前必须
+// 过它（AGENTS §2 硬规则 6：凭据不回显）。
+func RedactAuth(s string) string {
+	return intel.RedactAuth(s)
+}
