@@ -144,6 +144,8 @@
 
 角色 `master / worker / all`；worker 不持有数据库账号。单机部署用 `all`（本地跑流水线）；`master` 在没有可用 worker 时，扫描作业持续等待派发——首轮在任务运行日志与 last_error 写入「暂无可用扫描节点」，满 10 轮后放慢重试（30s），接入节点自动执行（2026-12-28）。
 
+**执行型瘦安装**（2026-12-28，Linux 默认）：SSH 一键部署只上传节点配置、网关证书与引导脚本 `bootstrap.sh`（0700，内含节点密钥），worker 二进制由目标机首次启动经节点网关自取 `GET /api/node/binary`（带节点密钥、校验平台 CA），版本比对走 `GET /api/node/binary/version`（纯文本，解压后内容 sha256 前 12 位）；工具与字典连上平台后经 `/api/node/tools` 自同步（字典回退内置词表）。部署成功以节点上线判定（等 3 分钟；超时保留节点与隧道并给排查指引）。`full_upload: true` 或 Windows 目标机保留完整上传。平台托管的 worker 二进制缺失时，启动自动用自身二进制 gzip 种子一份（master 与 worker 同二进制；操作者显式准备的托管包优先）——见 `api/node_deploy_thin.go`、`api/node_binary_seed.go`。
+
 ### 4.3 分层与请求流（✅）
 
 ```text
@@ -293,7 +295,9 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `datadir.DataRoot()`），不再放会被清理的 tmp。SSH 主机指纹信任只有一套台账
   `<数据目录>/ssh_known_hosts.json`（`internal/creds` 单写、pier 只读核对，格式与 pier 的
   HostKeys 一致）。目标机只支持 Linux（pier 的限制），Windows 保持 SFTP ＋ PowerShell 原路径；
-  只开放 keyboard-interactive 的 sshd 走 pier 之前的回退路径，能力不回退。
+  只开放 keyboard-interactive 的 sshd 走 pier 之前的回退路径，能力不回退。瘦安装的
+  引导脚本生成、等待上线与二进制托管种子在 `api/node_deploy_thin.go` 与
+  `api/node_binary_seed.go`（见 §4.2）。
 
 ## 6. 约定（✅ 沿用基座）
 

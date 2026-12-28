@@ -77,6 +77,11 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		RelayPort            int      `json:"relay_port"`
 		TunnelPort           int      `json:"tunnel_port"`
 		PlatformPort         int      `json:"platform_port"`
+		// FullUpload 完整上传（旧形态）：worker 二进制、字典与托管工具随部署一并
+		// 推到目标机。缺省走瘦安装——只上传引导配置，worker 由目标机首次启动时
+		// 经节点网关自取，工具与字典连上平台后自行同步。Windows 目标机只有完整
+		// 上传一条路，该字段对它不生效。
+		FullUpload bool `json:"full_upload"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "参数错误: "+err.Error())
@@ -91,6 +96,8 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		utils.BadRequest(c, "目标系统只支持 linux 或 windows")
 		return
 	}
+	// 瘦安装只覆盖 Linux 目标机（引导脚本依赖 POSIX shell）；Windows 恒完整上传。
+	fullUpload := req.FullUpload || targetOS == "windows"
 
 	host, err := normalizeSSHHost(req.Host)
 	if err != nil {
@@ -281,9 +288,14 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 	}
 
 	// 先创建节点和密钥；部署失败会把节点记录删掉，避免留下无效节点。
+	description := "SSH 一键部署（" + targetOS
+	if !fullUpload {
+		description += " · 瘦安装"
+	}
+	description += "）"
 	node := &models.ScannerNode{
 		Name:              name,
-		Description:       "SSH 一键部署（" + targetOS + "）",
+		Description:       description,
 		Type:              models.NodeTypeWorker,
 		IP:                host,
 		MaxTasks:          maxTasks,
@@ -308,6 +320,13 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		cleanup()
 		utils.Error(c, utils.ErrCodeInternalError, "生成节点配置失败: "+err.Error())
 		return
+	}
+
+	// 瘦安装的引导脚本：值在此处都已定形（platformURL 在反向隧道时已是隧道入口），
+	// 里面含节点密钥，随 pier 文件或回退 SFTP 以 0700 落到目标机。
+	var bootstrapScript string
+	if !fullUpload && targetOS == "linux" {
+		bootstrapScript = thinBootstrapScript(thinBootstrapInput{dir: dir, platformURL: platformURL, token: token})
 	}
 
 	auth, err := sshAuthMethods(req.Password, req.PrivateKey, req.KeyPassphrase)
@@ -370,6 +389,7 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 	}
 
 	output := ""
+	deployedMessage := "节点已部署，等待连接平台"
 	if targetOS == "windows" {
 		// Windows 路径保持原样（pier/deploy 只支持 Linux 目标机）
 		if err := uploadNodeFiles(client, dir, fileName, binary, []byte(cfgYAML), targetOS, gatewayTLS.CAPEM); err != nil {
@@ -391,23 +411,25 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		// 旧版（pier 之前）的 worker 进程号记在 worker.pid，pier 的托管只认自己的
 		// pid 文件；不清理会与托管实例并存。失败只记日志，不阻断部署。
 		stopLegacyWorker(c.Request.Context(), client, dir)
-		deployCtx, cancel := context.WithTimeout(c.Request.Context(), deployWorkerTimeout)
-		st, derr := deployLinuxWorker(deployCtx, linuxDeployInput{
+		in := linuxDeployInput{
 			host: host, port: port, username: req.Username,
 			password: req.Password, privateKey: req.PrivateKey, passphrase: req.KeyPassphrase,
-			dir: dir, workerLocal: workerLocal, configYAML: cfgYAML, caPEM: gatewayTLS.CAPEM,
-		})
+			dir: dir, configYAML: cfgYAML, caPEM: gatewayTLS.CAPEM,
+		}
+		if fullUpload {
+			in.workerLocal = workerLocal
+		} else {
+			in.bootstrap = bootstrapScript
+		}
+		deployCtx, cancel := context.WithTimeout(c.Request.Context(), deployWorkerTimeout)
+		st, derr := deployLinuxWorker(deployCtx, in)
 		cancel()
 		viaPier := derr == nil
 		if derr != nil && legacyAuthFallback(derr, req.PrivateKey) {
 			// 4zatom/ops 的口令认证只发 password、不回退 keyboard-interactive；只开放
 			// keyboard-interactive 的 sshd（部分 Debian/Ubuntu）本请求的 SSH 会话已经
-			// 连上了，改沿它走 SFTP 全量上传 ＋ nohup 启动，能力不因 pier 回退。
+			// 连上了，改沿它走本请求会话的上传 ＋ nohup 启动，能力不因 pier 回退。
 			log.Printf("[Deploy] pier 部署认证失败，改经本请求的 SSH 会话部署（目标机可能只开放 keyboard-interactive）: %v", derr)
-			in := linuxDeployInput{
-				host: host, port: port, username: req.Username, dir: dir,
-				workerLocal: workerLocal, configYAML: cfgYAML, caPEM: gatewayTLS.CAPEM,
-			}
 			output, derr = deployLinuxLegacy(c.Request.Context(), client, in)
 		}
 		if derr != nil {
@@ -418,11 +440,26 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		}
 		if viaPier {
 			output = describeDeployStatus(st, hostFingerprint, firstTrust)
-			// 字典与托管工具不是启动必需：失败只记日志（worker 之后经节点网关按清单自行
-			// 同步，子域/目录爆破回退内置字典）——沿用旧版的非阻断语义。回退路径的
-			// uploadNodeFiles 已经顺带推过，不重复上传。
-			uploadExtrasBestEffort(client, dir, targetOS)
+			if fullUpload {
+				// 字典与托管工具不是启动必需：失败只记日志（worker 之后经节点网关按清单
+				// 自行同步，子域/目录爆破回退内置字典）——沿用旧版的非阻断语义。回退
+				// 路径的 uploadNodeFiles 已经顺带推过，不重复上传。
+				uploadExtrasBestEffort(client, dir, targetOS)
+			} else {
+				output += "\n" + thinInstallNote
+			}
+		} else if !fullUpload {
+			output = thinInstallNote + "\n" + output
 		}
+		// 瘦安装的成功判定：等节点经引导脚本自取二进制并连上网关（首条连接/心跳）。
+		if !fullUpload && !h.waitNodeFirstOnline(c.Request.Context(), node.NodeID, thinOnlineWait) {
+			// 不删节点、不拆隧道：节点可能正在慢链路上下载，连上即自动恢复；
+			// 确认不要了由操作者在节点页删除。
+			utils.Error(c, utils.ErrCodeNodeOffline,
+				thinOnlineTimeoutMessage(dir)+fetchRemoteLogTail(c.Request.Context(), client, dir))
+			return
+		}
+		deployedMessage = "节点已部署并上线"
 	}
 
 	data := gin.H{
@@ -432,6 +469,13 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 		"os":          targetOS,
 		"install_dir": dir,
 		"output":      output,
+		"install_mode": gin.H{
+			"kind":   "thin",
+			"binary": "节点首次启动时经节点网关自取",
+		},
+	}
+	if fullUpload {
+		data["install_mode"] = gin.H{"kind": "full", "binary": "已随部署上传"}
 	}
 	if reverseTunnel {
 		data["tunnel"] = gin.H{
@@ -442,7 +486,7 @@ func (h *NodeHandler) DeployNode(c *gin.Context) {
 			"platform_via": platformURL,
 		}
 	}
-	utils.SuccessWithMessage(c, "节点已部署，等待连接平台", data)
+	utils.SuccessWithMessage(c, deployedMessage, data)
 }
 
 // opsMessage 去掉 4zatom/ops 的错误分类前缀「ops: 」：库的内部命名不出现在给操作者
@@ -556,10 +600,13 @@ type linuxDeployInput struct {
 	passphrase string
 	// dir 是目标机上的安装目录（规范化绝对路径）
 	dir string
-	// workerLocal 是平台自身的可执行文件，部署时流式上传
+	// workerLocal 是平台自身的可执行文件，完整上传时流式上传
 	workerLocal string
-	configYAML  string
-	caPEM       []byte
+	// bootstrap 是瘦安装的引导脚本内容（thinBootstrapScript 生成）：非空时
+	// 不上传 worker 二进制，改传引导脚本，由目标机首次启动时自取
+	bootstrap  string
+	configYAML string
+	caPEM      []byte
 }
 
 // workerPidFile 是 pier 的 nohup 托管写入进程号的文件：<dir>/.<服务名>.pid（pier 把
@@ -568,18 +615,31 @@ func workerPidFile(dir string) string {
 	return path.Join(dir, "."+workerServiceName+".pid")
 }
 
-// newWorkerService 把部署描述成 pier 的服务：worker 二进制、节点配置与网关证书
-// 三个文件，./worker 一个参数，nohup 托管（与 pier 之前的启动方式一致，不往主机
-// 装 systemd 单元），健康检查是「起来 2 秒后进程还活着」。配置与证书先物化到
-// staging 目录（pier 的 Files 收本地文件路径），调用方负责清理 staging。
+// newWorkerService 把部署描述成 pier 的服务：节点配置与网关证书，加上按安装模式
+// 二选一的主文件——完整上传是 worker 二进制本身（Argv 跑 ./worker）；瘦安装是
+// 引导脚本（Argv 跑 ./bootstrap.sh，脚本带执行位以 shebang 直接 exec，自取二进制
+// 后 exec 成 worker，pid 始终是同一个，nohup 托管与健康检查不受影响）。nohup 托管
+// （与 pier 之前的启动方式一致，不往主机装 systemd 单元），健康检查是「起来 2 秒
+// 后进程还活着」。配置、证书与引导脚本先物化到 staging 目录（pier 的 Files 收本地
+// 文件路径），调用方负责清理 staging。
 func newWorkerService(in linuxDeployInput, staging string) (deploy.Service, error) {
 	cfgPath := filepath.Join(staging, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte(in.configYAML), 0o600); err != nil {
 		return deploy.Service{}, fmt.Errorf("写节点配置暂存文件失败: %w", err)
 	}
 	files := []deploy.File{
-		{Remote: "worker", Local: in.workerLocal, Mode: 0o755},
 		{Remote: "config/config.yaml", Local: cfgPath, Mode: 0o600},
+	}
+	argv := []string{"./worker"}
+	if in.bootstrap != "" {
+		bootPath := filepath.Join(staging, thinBootstrapName)
+		if err := os.WriteFile(bootPath, []byte(in.bootstrap), 0o600); err != nil {
+			return deploy.Service{}, fmt.Errorf("写引导脚本暂存文件失败: %w", err)
+		}
+		files = append(files, deploy.File{Remote: thinBootstrapName, Local: bootPath, Mode: thinBootstrapMode})
+		argv = []string{"./" + thinBootstrapName}
+	} else {
+		files = append(files, deploy.File{Remote: "worker", Local: in.workerLocal, Mode: 0o755})
 	}
 	if len(in.caPEM) > 0 {
 		caPath := filepath.Join(staging, "node-gateway.crt")
@@ -592,7 +652,7 @@ func newWorkerService(in linuxDeployInput, staging string) (deploy.Service, erro
 		Name:    workerServiceName,
 		Dir:     in.dir,
 		Files:   files,
-		Argv:    []string{"./worker"},
+		Argv:    argv,
 		Restart: deploy.RestartAlways,
 		Manage:  deploy.ManageNohup,
 		Health: &deploy.Health{
@@ -723,22 +783,31 @@ func linuxStartCommand(dir string) string {
 }
 
 // deployLinuxLegacy 是 pier 部署认证失败时的回退：沿本请求的 SSH 会话（已经用
-// password 或 keyboard-interactive 认证过）走 pier 之前的那条路——SFTP 全量上传
-// （字典与托管工具一并推）、nohup 启动、起来 2 秒后进程还在算健康。先停掉 pier 托管
-// 的实例（若有），避免同一节点密钥两个进程并存。返回目标机的启动输出，占响应的
-// output 字段（形状不变）。
+// password 或 keyboard-interactive 认证过）走 pier 之前的那条路——SFTP 上传、
+// nohup 启动、起来 2 秒后进程还在算健康。完整上传推二进制＋字典＋托管工具；
+// 瘦安装只推节点配置、网关证书与引导脚本。先停掉 pier 托管的实例（若有），
+// 避免同一节点密钥两个进程并存。返回目标机的启动输出，占响应的 output 字段
+// （形状不变）。
 func deployLinuxLegacy(ctx context.Context, client *ssh.Client, in linuxDeployInput) (string, error) {
-	binary, err := os.ReadFile(in.workerLocal)
-	if err != nil {
-		return "", fmt.Errorf("读取 worker 二进制失败: %w", err)
-	}
 	if err := stopManagedWorker(ctx, client, in.dir); err != nil {
 		log.Printf("[Deploy] 停止 pier 托管的 worker 失败（可能与新实例并存）: %v", err)
 	}
-	if err := uploadNodeFiles(client, in.dir, "worker", binary, []byte(in.configYAML), "linux", in.caPEM); err != nil {
-		return "", fmt.Errorf("上传节点文件失败: %w", err)
+	startCmd := linuxStartCommand(in.dir)
+	if in.bootstrap != "" {
+		if err := uploadThinFiles(client, in.dir, []byte(in.configYAML), in.caPEM, []byte(in.bootstrap)); err != nil {
+			return "", fmt.Errorf("上传节点文件失败: %w", err)
+		}
+		startCmd = linuxThinStartCommand(in.dir)
+	} else {
+		binary, err := os.ReadFile(in.workerLocal)
+		if err != nil {
+			return "", fmt.Errorf("读取 worker 二进制失败: %w", err)
+		}
+		if err := uploadNodeFiles(client, in.dir, "worker", binary, []byte(in.configYAML), "linux", in.caPEM); err != nil {
+			return "", fmt.Errorf("上传节点文件失败: %w", err)
+		}
 	}
-	out, err := runSSHCommand(ctx, client, linuxStartCommand(in.dir), nil, 60*time.Second)
+	out, err := runSSHCommand(ctx, client, startCmd, nil, 60*time.Second)
 	if err != nil {
 		return "", fmt.Errorf("启动 worker 失败: %v\n%s", err, trimOutput(out, 4000))
 	}

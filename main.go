@@ -293,6 +293,9 @@ func main() {
 	if workerBinaryPath == "" {
 		workerBinaryPath = filepath.Join("data", "dist", "worker-linux-amd64.gz")
 	}
+	// 托管包缺失时用平台自身二进制补一份（master 与 worker 同二进制）：瘦安装的
+	// 引导脚本与心跳自更新都从这里取，缺了节点首次启动就自取失败。
+	workerBinaryPath = api.SeedNodeBinaryForGateway(workerBinaryPath)
 	nodeBinaryHandler := api.NewNodeBinaryHandler(workerBinaryPath)
 	nodeHub.SetBinaryVersionFn(nodeBinaryHandler.Version)
 	// 托管工具清单哈希：worker 心跳比对，不一致时拉清单同步工具。
