@@ -1,61 +1,76 @@
-# 对话模块 · 收尾清单（2026-12-28 17:00 封版）
+# 对话模块 · 收尾清单（2026-12-28 20:10 终版）
 
-本文件登记「对话独立模块」改造在**当前提交点的完成状态与全部未完成事项**。
-按用户指示封版：不等 CI、不等工作流收尾，先全部提交。分支 `feat/chat-module`，
-隔离 worktree `4zreark-chat/`，基座 master `663e65b`（主仓 master 现已被另一条
-工作流线推进到 `cdf162a`）。
+「对话独立模块」改造的状态登记。**已合并回 master、全部门禁通过、开发实例已实测**；
+本文件只保留剩余事项与需要拍板的问题，已完成的细节见各提交说明。
 
-## 一、已完成的提交（4 个）
+## 一、落地状态
 
-| 提交 | 内容 |
+- master：`069be4a`（合并 `feat/chat-module`，8 个提交）＋ `5c16924`（额度默认值修复）。**未推送**。
+- 分支 `feat/chat-module` 仍在隔离 worktree `4zreark-chat/`，推送后可
+  `git worktree remove 4zreark-chat && git branch -d feat/chat-module`。
+- 合并冲突只有 2 个文件 4 处（`SettingsPage.tsx` 1 处、`docs/UI-DESIGN.md` 3 处）：
+  master 的凭据收口把「GitHub Token」改名为「GitHub 凭据（…）」，对话分支在同一行追加
+  「· 对话助手」，两边都保留。
+
+## 二、已验证
+
+| 项 | 结果 |
 | --- | --- |
-| `54736d1` | eino v0.9.22 → v0.9.24；MCP `Dispatch` 统一入口＋chat 虚拟主体（非持久化合成 key） |
-| `46f43c1` | 6 个情报 MCP 工具（intel:read/intel:write）；会话分页/置顶/搜索；`chat_tool_calls` 台账；`llm_usage` 归属列；模型用途配置；`GET /api/llm/usage`；迁移 `docs/sql/migration_chat_module.sql` |
-| `efb4130` | adk 工具循环（MaxIterations=8、token 预算、load_skill 三来源）；`/chat` 前端整页（多会话并行流式）；写操作闸门＋确认/拒绝端点；设置页工具能力徽标与用量卡；SKILL.md 分层与 initialize 按 key 生成；非对话模型调用点统一记账；AGENTS/UI-DESIGN/arl-baseline/intel-module 四文档同笔 |
-| `5d4f999` | 手工终审修复：确认流 TOCTOU 双执行加固（`ClaimForConfirm` 原子认领 pending_confirm→executing、`Deny` 互斥、`Confirm` 只从 executing 收尾）＋ R-T8 权限边界测试 `test/chat_route_permission_test.go` |
+| gofmt（仓库自身代码）/ go build / go vet / 无库 `go test ./...` | 通过 |
+| 带库全套（全新容器 `postgres:16-alpine`，`apply_all` 两遍） | 通过 |
+| tsc / lint / build | 零错误 |
+| 路由快照 | master 609 ＋ 对话 12 ＝ 621，master 侧一条未丢 |
+| 独立三视角终审（工作流） | 完成；必修项 1 个已修（见下），非阻断建议 14 处已清（`8420e37`） |
+| 浏览器实测（开发实例） | 侧栏顺序 总览 / **对话** / 信息收集 / 代码审计 / 威胁情报 / 系统；新建、改名、置顶（刷新后持久）、搜索命中与无结果、清除、删除（确认弹窗）；`/sentinel/chat` → `/chat`，`?tab=skills` → `/sentinel/skills`；设置页「对话助手」面板与「模型接入」三用途编辑卡 |
 
-## 二、已验证的门禁（手工跑过，全绿）
+终审与实测各抓到一个真缺陷，均已修复并配回归用例：
 
-- `gofmt -l` 为空；`go build` / `go vet` 通过；无库 `go test ./...` 全绿
-- `tsc --noEmit` / `npm run lint` / `npm run build` 零错误
-- 路由快照先拍后比零差异（623 条路由，chat 相关 12 条）
-- 带库全套（独立容器 `postgres:16-alpine`，端口 25434，已回收）除下述两个主仓既有缺陷用例外全绿
+1. **模型用途覆盖「有配置、无消费方」**（终审必修项，`61aa041`）：`intel_report` / `pipeline`
+   两套覆盖能存能显示，但调用点仍走全局配置，配了永不生效。已接到全部消费链
+   （研判、哨兵判定/深审/发现/靶场、采集 Gate、PoC L2 审计、评测器）。
+2. **每日额度默认值被读成 0**（浏览器实测，`5c16924`）：`settingsRepo.Get` 对不存在的键返回
+   `(found=false, err=nil)`，读取处丢弃 `found`，全新部署下对话被额度闸直接拒绝。
+3. **`TestVulnVerifyEnqueueDedup` 的真实原因**（`61aa041`）：此前登记为「满载下与队列竞态」
+   是**误诊**。实际是 `VulnVerifyService`（进程级 `sync.Once` 单例）在初始化时捕获了连接池，
+   第一个起完整路由的用例把单例绑死在随后被关闭的测试连接池上。已改为逐次解析
+   `repo.Default()`，全新容器上的带库全套现已全绿。
 
-## 三、未完成事项
+## 三、没有覆盖到的
 
-### 1. 独立三视角终审未跑完（工作流被用量上限与凭据失效打断，默认放弃）
-- 原运行 `dwfrun-f485be69`：16:10 停于 individual-plan 账号 1308（限额）。
-- 16:45 按用户指示改走 bigmodel-api key（settings-only AmendWorkflow，同模型同档位）
-  → 新运行 **`dwfrun-6125402d-7ef7-4358-ba01-901dae96d442`**，16:47 停于 bigmodel-api
-  1308，随后该账号**登录态过期（auth_failed）**——不会再自动续跑。
-- 未做：安全与权限 / 设计与契约 / 文档与测试 三个独立复核员的审查（三次启动均被掐）。
-  手工已做过安全/权限视角（产出即 `5d4f999`），另两个视角未覆盖。
-- **用户已拍板封版（不等 CI、全部提交），默认放弃该运行**，直接走下面的合并流程。
-- 若日后想补三路独立复审：重新登录 bigmodel-api 后 `ResumeWorkflowRun`
-  （`dwfrun-6125402d`，已完成步骤从 journal 回放），其剩余即
-  「三路独立复审 → 门禁复跑 → 收尾提交 → 报告」；若运行在其他 key 上续跑并完成，
-  子代理模型需改回 `account:bigmodel-individual-coding-plan/GLM-5.3-Flash$high`
-  （用户「到点了再换回去」，settings-only AmendWorkflow）。
+- **真实模型对话**：开发库没有配置模型密钥，流式回答、工具调用卡片、确认卡、技能加载
+  只由单测（假模型）覆盖，没有在浏览器里用真模型走通过。接入密钥后建议按
+  UI-DESIGN §6.24 过一遍：多会话并行、断线重连、写工具确认/拒绝、`load_skill`。
 
-### 2. 合并回 master（未做）
-- `git merge feat/chat-module`（或 rebase 到 `cdf162a`）。
-- 预期冲突文件：`router/router.go`、`service/mcp_scopes.go`、`service/mcp_skill_export.go`、
-  `service/mcp_service.go`、`docs/sql/apply_all.sh`、`repo/repo.go`、`AGENTS.md`、
-  `docs/UI-DESIGN.md`、`frontend/src/components/layout/nav.ts`。
-- 合并后跑 `bash scripts/ci_db.sh test`（25433）与前端三门禁；改路由必跑路由快照。
+## 四、需要拍板的问题
 
-### 3. 上线前必做
-- **先灌库再启新二进制**：对 dev 库执行 `docs/sql/apply_all.sh`
-  （启动自检要求 `chat_tool_calls` 表存在；zre schema 需 `PGOPTIONS='-c search_path=zre,public'`）。
-- 浏览器实测 `/chat`（多会话、流式、工具卡片、确认卡）与侧栏顺序：
-  **总览 / 对话 / 信息收集 / 代码审计 / 威胁情报 / 系统**。
+1. **`request_intel_analysis`「一次会话至多一次」只是提示词约束**，没有机器约束：同一会话
+   多次确认即可多次研判、多次按 `intel_report` 计费。三道闸（双 scope、`llm_invoke_enabled`
+   默认关、确认卡）都在，风险限于成本。要做机器约束需定口径（按会话计数还是冷却窗口）。
+2. **工具调用能力探测只测全局配置**：`supports_tools` 是全局单值，而 `chat` 用途覆盖可以指向
+   另一个网关——全局不支持而覆盖支持时对话被锁在纯文本，反向则进循环后工具静默不触发。
+   建议探测按用途分存，或覆盖网关与探测网关不一致时忽略存库旗标重探。
+3. **纯文本降级对非管理员不可见**：`GET /api/llm/settings` 挂 `settings:write`，viewer / user /
+   operator 读不到 `supports_tools`，降级提示只有流内错误气泡；纯文本模式的回答在历史回放里
+   与普通回答外观一致。要改需后端在 SSE 里加模式事件。
+4. **旧单轮端点 `/api/sentinel/chat` 的用量 `user_id` 恒为空**（有意现状）：该端点定案不设额度闸，
+   而额度按 `user_id` 统计，归属到用户就等于间接施闸；代价是这部分用量无法按用户审计。
+   已把注释改为如实描述。要让它进额度口径需先改定案。
 
-### 4. 主仓既有缺陷（与本分支无关，文件未被本分支改动，建议 master 单独修）
-- `TestDictPathCandidatePipeline`：在复用库上被自己的驳回回写残留（dict_learning denied=t）
-  卡死；首次运行必过，主仓 ci_db 每次全新容器故从未暴露。
-- `TestVulnVerifyEnqueueDedup`：满载下与 river 队列竞态（断言在途任务数），单跑稳定通过。
+## 五、遗留小项
 
-### 5. 遗留小问题
-- `IntelDetailPage.tsx` 把规则生成的 FOFA/鹰图语句标成「AI 生成」（既有误标，非本模块引入）。
-- 前端 `ChatWorkspace.tsx` 已成无路由引用的遗留死代码（`api/chat.ts` 保留旧签名保其过 tsc），
-  可在后续清理。
+- `search_intel` 的 `kev` 参数未实现（`repo.IntelFilter` 没有 KEV 过滤位）；KEV 标记随每条返回，
+  可用 `tier=hunting` / `severity` 组合替代。
+- 「confirm 请求体的参数被忽略」只有结构性保障（handler 不解析请求体、服务方法签名无参数入口、
+  Dispatch 接缝逐字节断言），没有 HTTP 层用例。
+- `IntelDetailPage.tsx` 把规则生成的 FOFA / 鹰图语句标成「AI 生成」（既有误标，非本模块引入）。
+- `TestDictPathCandidatePipeline` 在**复用的**库上会被自己的驳回回写残留卡住（首次运行必过；
+  `scripts/ci_db.sh` 每次全新容器所以从未暴露）。只影响复用库跑测试的场景。
+- 开发实例的优雅停机会等待在途扫描任务收尾，有任务在跑时可能远超 40 秒——重启脚本应等更久，
+  或先取消任务再停。
+
+## 六、上线前必做
+
+- **先灌库再启新二进制**：`docs/sql/apply_all.sh`（启动自检要求 `chat_tool_calls` 表；
+  zre schema 需 `PGOPTIONS='-c search_path=zre,public'`）。
+- 默认值提醒：写工具总闸、发包扫描、平台模型调用三个开关默认关，每日额度默认 200000；
+  对话依赖「设置 → 模型接入」里配置的模型密钥。
