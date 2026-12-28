@@ -68,13 +68,39 @@ Web UI/管理 API 仍然在 `server.port`（默认 8080）；节点数据面走
 
 1. 选择目标系统：**Linux amd64** 或 **Windows amd64**。
 2. 填写 SSH 主机、端口、用户名，以及密码或私钥（私钥支持口令）。
-3. 平台通过 SFTP 上传 worker 二进制和一个只包含 `node.role=worker`、`platform_url`、
+3. 平台上传 worker 二进制和一个只包含 `node.role=worker`、`platform_url`、
    节点密钥、并发配置的 `config/config.yaml`（**不含数据库账号**）。
-4. Linux 执行 `nohup ./worker` 启动；Windows 用 PowerShell 在隐藏窗口启动 `worker.exe`。
-5. worker 自动连回 Master，节点页显示在线；启动日志随部署结果返回。
+4. Linux 由 [`4zrouter`](https://github.com/c1ayooo/4zrouter) 的 `pier/deploy` 托管启动
+   （见下节）；Windows 用 PowerShell 在隐藏窗口启动 `worker.exe`。
+5. worker 自动连回 Master，节点页显示在线；启动结果随部署响应返回。
 
 Linux 安装目录默认 `/opt/4zreark-worker`，Windows 默认 `C:\4zreark-worker`。Windows 的
 配置位于 `C:\4zreark-worker\config\config.yaml`，日志为 `worker.log` / `worker.err.log`。
+
+#### Linux 部署走 pier/deploy（2026-12-28 起）
+
+Linux 目标机的上传、起进程、健康检查交给 `pier/deploy`（`v1.0.0`），与 rem 隧道用的
+`pier/tunnel` 同出一个仓：
+
+- **上传**按 SHA-256 增量：worker、`config/config.yaml`（0600）、`config/node-gateway.crt`
+  与目标机上摘要一致就不重传；字典与托管工具仍经部署请求的 SFTP 会话推送，失败只记日志。
+- **启动**用 pier 的 nohup 托管（不往主机装 systemd 单元）：安装目录下多出三个点文件
+  `.zreark-worker.start.sh`（启动脚本）、`.zreark-worker.pid`、`.zreark-worker.log`；
+  worker 日志看后者，不再是 `worker.log`。重复部署幂等：文件没变不重启，变了才重启。
+- **健康检查**是「起来 2 秒后进程还活着」，没过按部署失败回滚（节点记录删除）。
+- pier 之前部署的 worker（进程号记在 `worker.pid`）在重新部署时先被停掉，避免同一
+  节点密钥两个进程并存。
+- **口令认证的回退**：pier 依赖的 `4zatom/ops` 只发 `password`、不回退
+  keyboard-interactive。目标机 sshd 只开放 keyboard-interactive（部分 Debian/Ubuntu）
+  时，pier 的认证过不去，平台自动改沿本次请求已认证的 SSH 会话走 pier 之前的
+  SFTP ＋ nohup 路径（进程号仍记在 `worker.pid`、日志仍是 `worker.log`），部署能力不回退。
+
+主机指纹信任全平台只有一套台账 `<数据目录>/ssh_known_hosts.json`（`ZRE_DATA_DIR` 覆盖
+根；格式与 pier 的 HostKeys 一致，平铺的 `host:port → SHA256 指纹`，0600）。TOFU 判定只在
+`internal/creds` 一处：Linux 部署前先做一次不发凭据的探测并记录/校验，pier 随后按台账核对
+它那条连接，不在部署路径里写台账。旧版 `{"entries": {…}}` 包裹格式的台账首次读取时自动
+摊平迁移，指纹不丢；台账读不进来时报错而不是当成空台账。首次信任的指纹写进平台日志并
+回显在部署响应的 `output` 里，供操作者核对。
 
 ### Windows 二进制
 
@@ -113,19 +139,33 @@ node:
 
 - relay 端口必须允许 Master 访问（云安全组/防火墙）；隧道端口只绑定目标机
   `127.0.0.1`，不会暴露到公网。
-- 通道密钥与 LINK 记录在 Master 的 `/tmp/4zreark-tunnels/<node_id>.json`（0600）。
-  rem 的链路认证是 `-k` 共享密钥 + wrapper 加密，没有 gost 那种 relay URL 级
-  user:pass；relay 端口暴露面应尽量收窄（安全组只放行 Master IP）。
+- 通道密钥与 LINK 记录在 Master 的 `<数据目录>/tunnels/<node_id>.json`（0600，目录 0700；
+  默认 `data/tunnels`，`node.tunnel_dir` 可覆盖）。rem 的链路认证是 `-k` 共享密钥 +
+  wrapper 加密，没有 relay URL 级 user:pass；relay 端口暴露面应尽量收窄（安全组只放行
+  Master IP）。
 - 删除/吊销节点会停止 Master 侧客户端；目标机上的 rem 服务端进程会保留，需要手动停止
   或重启目标机。
-- **平台启动时会自动恢复已有隧道**：进程还活着则跳过；进程已死就用记录里的 LINK 重新拉起。
-  注意 LINK 里的 wrapper 参数由目标机 rem 服务端每次启动时生成——目标机重启过服务端的，
-  记录里的 LINK 失效，需要重新部署。隧道记录默认在 `/tmp/4zreark-tunnels`；如果希望主机
-  重启后也能恢复，把 `node.tunnel_dir` 指到持久目录（例如 `/var/lib/4zreark/rem-tunnels`）。
-- **rem 二进制必须是含反向转发修复的构建**：官方 v0.3.0 的反向端口转发数据面不通
-  （fork 补丁见 `~/rem` 仓 commit “fix: 反向端口转发数据面不通”，判定测试
-  `ZRE_REM_VERDICT=1 go test ./internal/toolruntime/ -run TestRemReverseForwardVerdict`）。
+- **隧道由 `pier/tunnel` 的 rem 引擎监督**（2026-12-28 起）：目标机服务端的拉起/复用、
+  带 wrapper 的 LINK 现场提取、本机客户端的进程监督（退出按退避重启）与端口探测都在
+  引擎里；平台只提供目标机的 SSH 会话、落记录、按节点 ID 登记引擎。服务端启动命令比
+  旧版多两个参数：`-i <主机>`（把公告地址固定为平台可达的地址）与 `--no-sub`（关掉 rem
+  缺省监听全部地址的 `:29999` subscribe 端口），本机客户端同样带 `--no-sub`——**rem
+  二进制必须认这两个参数**（官方 v0.3.1 实测可以）。
+- **平台启动时会自动恢复已有隧道**（后台执行，不拖慢启动）：按记录交给引擎监督；上一
+  进程留下的客户端还活着就先停掉再接管。SSH 凭据只在部署请求内存在，恢复时到不了
+  目标机，只能拿记录里的 LINK 重连——LINK 里的 wrapper 参数由目标机 rem 服务端每次
+  启动时生成，目标机重启过服务端的，记录里的 LINK 失效：引擎观察窗里客户端起来又
+  退出，平台丢掉这条记录（日志文件保留）、在日志里提示**重新部署**，不会每次启动再等。
+  目标机端口暂时不通的记录保留，下次启动再试。旧版放在 tmp 目录（会被 48 小时清理
+  扫掉）的记录读一次、恢复成功后迁到数据目录。平台优雅停机时停掉全部引擎。
+- **请求结束后引擎到不了目标机**（没有凭据）：隧道断了而目标机服务端没重启过时，
+  引擎用已知的 LINK 重连；服务端重启过就只能重新部署。
+- **rem 二进制必须是含反向转发修复、且认 `-i` 与 `--no-sub` 的构建**：官方 v0.3.0 的
+  反向端口转发数据面不通（fork 补丁见 `~/rem` 仓 commit “fix: 反向端口转发数据面不通”，
+  判定测试 `ZRE_REM_VERDICT=1 go test ./internal/toolruntime/ -run TestRemReverseForwardVerdict`）。
   官方发布修复后可换回官方 release。
+- 反向拓扑（目标机只能主动外连、平台当 `-s` 一侧再开 `-l socks5`）实测不通，本期不做；
+  平台永远当客户端一侧。
 - rem 反连目前只支持 Linux 目标机；Windows 目标机关掉该开关走直接部署。
 - 目标机 sshd 如果禁用了密码认证，请在部署页改用私钥登录。
 
@@ -152,8 +192,11 @@ node:
 - 目标机需要已有扫描工具、字典、`pocs/` 等运行资产；一键部署只传二进制和节点配置。
 - SSH 用户需要对安装目录有写权限（Linux 默认 `/opt` 通常需要 root 或 sudo）。
 - SSH 密码/私钥只在该请求内使用，不落库、不写日志；请求本身应走 HTTPS。
-- 默认使用 `ssh.InsecureIgnoreHostKey()`，不校验目标机 host key；高安全环境建议改成固定指纹校验。
-- 部署完成后返回启动日志；若 worker 未上线，查看目标机的 `worker.log` 和节点页状态。
+- SSH 主机身份走 TOFU known-hosts（唯一台账 `<数据目录>/ssh_known_hosts.json`）：首次连接
+  记录指纹并在日志与部署响应里回显，之后指纹不一致直接拒绝；主机重装后在部署请求里带
+  `overwrite_fingerprint: true`（显式替换，部署页暂未暴露该字段）再部署。不再忽略主机密钥。
+- 部署完成后返回启动结果（`output`）；若 worker 未上线，Linux 看 `.zreark-worker.log`
+  （回退路径与 Windows 看 `worker.log`）和节点页状态。
 
 ## 配置
 

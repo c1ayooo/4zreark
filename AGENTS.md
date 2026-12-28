@@ -129,6 +129,7 @@
 | 内核 | `github.com/c1ayooo/4zrecon`（go.mod 依赖，唯一三方依赖是 yaml.v3） |
 | 前端 | React 18、TypeScript（strict）、Vite 5、antd 6、Tailwind、TanStack Query、zustand、axios、react-router-dom、lucide-react、recharts、@xyflow/react（图谱画布）、framer-motion、dayjs、clsx + tailwind-merge、@fontsource-variable 字体 |
 | 部署 | Docker 多阶段镜像 ＋ docker-compose（postgres ＋ app ＋ pocsmith）；不引入 Redis / MongoDB |
+| 节点轮子 | `github.com/c1ayooo/4zatom`（ops：SSH 拨号与连接模型，v0.1.0）与 `github.com/c1ayooo/4zrouter`（`pier/deploy` 上传/起进程/健康检查、`pier/tunnel` rem 与 gost 引擎，v1.0.0），经 go.mod 按 tag 引入；只 import 这两个包，**不得 import `pier/gostcmd`**（它把 gost 全组件注册进进程）；引擎一律子进程驱动 |
 
 ### 4.2 部署拓扑（✅）
 
@@ -286,6 +287,13 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
   全局通知管理页签在 `components/notify/`（挂系统设置）。
+- 节点部署与隧道：Linux 一键部署的上传/起进程/健康检查走 `pier/deploy`，rem 隧道走
+  `pier/tunnel` 的 rem 引擎（注册表存 `tunnel.Engine`，gost 中继引擎留位），宿主编排仍在
+  `api/node_deploy_handler.go` 与 `api/node_tunnel.go`；隧道记录落 `<数据目录>/tunnels/`（0600，
+  `datadir.DataRoot()`），不再放会被清理的 tmp。SSH 主机指纹信任只有一套台账
+  `<数据目录>/ssh_known_hosts.json`（`internal/creds` 单写、pier 只读核对，格式与 pier 的
+  HostKeys 一致）。目标机只支持 Linux（pier 的限制），Windows 保持 SFTP ＋ PowerShell 原路径；
+  只开放 keyboard-interactive 的 sshd 走 pier 之前的回退路径，能力不回退。
 
 ## 6. 约定（✅ 沿用基座）
 

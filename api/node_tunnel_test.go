@@ -706,6 +706,8 @@ func TestKillTunnelProcessChecksCmdlineMarker(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		// 刚 fork 出来的进程还没 exec，/proc 里的命令行是空的：等它真换了命令行再交给被测逻辑
+		waitFor(t, "进程完成 exec、命令行可读", func() bool { return processMatches(cmd.Process.Pid, "port://127.0.0.1:") })
 		done := make(chan struct{})
 		go func() { _, _ = cmd.Process.Wait(); close(done) }()
 		t.Cleanup(func() {

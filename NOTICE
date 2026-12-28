@@ -20,3 +20,12 @@ Copyright (C) 2026 c1ayoo
   IP 段索引数据（internal/recon/cdnmatch/data/sources_data.json.gz，快照信息
   与更新步骤见同目录 SOURCES.md）。只借用其数据文件，不引入代码与依赖；
   许可 MIT。
+* 4zatom（https://github.com/c1ayooo/4zatom v0.1.0）—— 公共积木库的 ops 包
+  （SSH 拨号、主机指纹探测、连接模型与凭据校验），经 go.mod 依赖引入；节点部署用它做
+  不发凭据的主机指纹探测（internal/creds/hostkey.go）。AGPL-3.0。
+* 4zrouter（https://github.com/c1ayooo/4zrouter v1.0.0）—— gost v3 与「栈桥」pier 同仓的
+  模块：本仓只引入 `pier/deploy`（Linux 节点部署的上传/起进程/健康检查）与 `pier/tunnel`
+  （rem 反向隧道引擎；gost 中继引擎留位未用），不引入 gost 本体与 `pier/gostcmd`。两部分许可
+  各自保留：pier 部分 AGPL-3.0（迁自 4zpier），gost 部分 MIT。pier/tunnel 的 rem 引擎改编自
+  本仓早先的 api/node_tunnel.go（同一作者）；rem 本身是 chainreactors/rem 的二进制，本仓不携带
+  其源码，节点反连要求含反向转发修复且认 `-i` / `--no-sub` 的构建。

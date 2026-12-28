@@ -1031,9 +1031,11 @@ func runSSHCommand(ctx context.Context, client *ssh.Client, cmd string, stdin []
 	}
 	defer sess.Close()
 
-	var buf bytes.Buffer
-	sess.Stdout = &buf
-	sess.Stderr = &buf
+	// stdout 与 stderr 由两个协程各自搬运，各用各的缓冲：共用一个 bytes.Buffer 是
+	// 数据竞争，输出会被搅乱或丢失。
+	var out, errOut bytes.Buffer
+	sess.Stdout = &out
+	sess.Stderr = &errOut
 	if stdin != nil {
 		sess.Stdin = bytes.NewReader(stdin)
 	}
@@ -1042,17 +1044,28 @@ func runSSHCommand(ctx context.Context, client *ssh.Client, cmd string, stdin []
 	service.GoSafe("ssh-session", func() { done <- sess.Run(cmd) })
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	// 回给调用方的是合并后的文本：stdout 在前、stderr 随后，与目标机终端上的先后无关
+	merged := func() string {
+		joined := out.String()
+		if s := errOut.String(); s != "" {
+			if joined != "" && !strings.HasSuffix(joined, "\n") {
+				joined += "\n"
+			}
+			joined += s
+		}
+		return joined
+	}
 	select {
 	case err := <-done:
-		return buf.String(), err
+		return merged(), err
 	case <-timer.C:
 		_ = sess.Close()
 		waitSessionDone(done)
-		return buf.String(), fmt.Errorf("命令超时（%s）", timeout)
+		return merged(), fmt.Errorf("命令超时（%s）", timeout)
 	case <-ctx.Done():
 		_ = sess.Close()
 		waitSessionDone(done)
-		return buf.String(), ctx.Err()
+		return merged(), ctx.Err()
 	}
 }
 
