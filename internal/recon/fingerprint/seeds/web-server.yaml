@@ -1,0 +1,16 @@
+# Web 服务器（Server 头）指纹种子
+# 目的：把扫描器 header 硬编码表（scanner/fingerprint/fingerprint_scanner.go detectFromHeaders）
+# 里「规则库没有对应规则」的 Web 服务器补成规则库条目，让命中能按名字映射到 rule_id，
+# 落进 fingerprint_hits / sites.tech。
+# 口径：只收 Server 头里的产品名子串（= 是忽略大小写的包含匹配），版本号不参与识别。
+# 为什么不等上游：fingers 快照只有 ngx_openresty（匹配模块头 ngx_openresty，Server 头为
+# openresty 的主流部署不命中），模板仓暂无 openresty；扫描器对 Server: openresty 只能靠
+# 硬编码表报 OpenResty，按名字映射不到 rule_id，整站进 UnmatchedRules（2026-12-28 开发库
+# 实测：raw_records 4608 行 server 全为 openresty，命中表 0 行）。上游收编后同名规则按
+# source 各占一行，这条种子可删。
+rules:
+  - name: "openresty"
+    category: "WebServer"
+    enabled: true
+    expression: 'header = "openresty"'
+    note: "Server: openresty（含 openresty/1.21.4 这类带版本写法）；= 是忽略大小写的包含匹配"
