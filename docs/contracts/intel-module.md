@@ -1004,14 +1004,16 @@ func (s *IntelPublishService) PublishToken() (string, error)
 func (s *IntelPublishService) PublishStatus(ctx context.Context) (map[string]any, error)
 ```
 
-### C.7 GitHub token 统一解析（S1/S2 共用）
+### C.7 GitHub token 统一解析（✅ 2026-12-28 定稿；原 IntelGithubTokenUnified 单链顺序从未实现，撤销）
+
+按用途解析，落 `service/github_token.go`（新文件）：
 
 ```go
-// intelGithubTokenUnified：GHP_TOKEN > GH_TOKEN > GITHUB_TOKEN > ZRE_GITHUB_TOKEN >
-// $HOME/.config/4zrecon/github.env(GH_TOKEN) > 数据源 github 凭据 > github_token_pool。
-// 放 service/github_token.go（新文件，S1 写，S2 只调用）。
-func IntelGithubTokenUnified(ctx context.Context) string
+func ResolveGitHubToken(ctx context.Context, purpose GitHubTokenPurpose) string
+func GitHubTokenSource(ctx context.Context, purpose GitHubTokenPurpose) string
 ```
+
+`purpose` ∈ `repo_access` / `search` / `git_auth`，取号顺序与测试缝见 AGENTS §7.3-12 与仓库内该文件注释；发布令牌 `PublishToken` 三级回退不受影响。
 
 ### C.8 `service/watch_service.go` ＋ `service/watch_match_service.go` — 关注清单与命中（S2）
 
@@ -1459,7 +1461,7 @@ UI-DESIGN §2.5 主题）、`FileTree`、`FileChipBar`、`CommandBar`、`HttpPai
 | PoC 管道代理（2026-12-24 越界登记） | `repo/intel_poc_repo.go` 中仅 `SetEvidenceMaturity` 一个方法（接口 ＋ 实现，护栏见 §B.2 与实现注释）；`service/intel_poc_service.go`、`service/poc_audit_service.go`、`service/template_publisher.go` 及各自 `_test.go` | `repo/` 其余一切；`internal/pocaudit/` 的 L1 规则改放 `service/intel_poc_service.go`（该代理未建 pocaudit 包） |
 | Repo 代理 | `repo/intel_repo.go`（扩展）、`repo/intel_poc_repo.go`、`repo/intel_alias_repo.go`、`repo/intel_http_pair_repo.go`、`repo/intel_audit_repo.go`、`repo/intel_exposure_repo.go`、`repo/watch_repo.go`、`repo/user_watch_repo.go`、`repo/watch_hit_repo.go`、`repo/sub_repo.go`、`repo/notify_delivery_repo.go`、`repo/notify_repo.go`（仅 §B.10 扩展）、`repo/repo.go`（仅 requiredTables 追加）；上述接口的 `_test.go` | service/api/frontend；建新表 DDL（归 DB 代理） |
 | Kernel 代理 | `internal/kernel/`（kernel.go、sync.go、templatesync.go 及测试）；`go.mod`/`go.sum`（仅新增 `github.com/c1ayooo/4zrecon` 依赖） | main.go（装配归集成修复工）；业务编排 |
-| 情报主线代理 S1 | `service/intel_merge.go`、`service/intel_analysis.go`、`service/poc_audit_service.go`、`service/intel_archive.go`、`service/intel_case.go`、`service/intel_publish.go`、`service/github_token.go`、`service/intel_queue.go`、`internal/pocaudit/`（含 `rules.go`、测试）；各自 `_test.go` | `service/intel_service.go`（既有文件，只允许在 §C.1-7 所述 `WithNotifyHook` 处追加一行入队调用；除此之外不动）、`internal/llm/`、`service/watch_*` |
+| 情报主线代理 S1 | `service/intel_merge.go`、`service/intel_analysis.go`、`service/poc_audit_service.go`、`service/intel_archive.go`、`service/intel_case.go`、`service/intel_publish.go`、`service/github_token.go`（统一解析，§C.7）、`service/intel_queue.go`、`internal/pocaudit/`（含 `rules.go`、测试）；各自 `_test.go` | `service/intel_service.go`（既有文件，只允许在 §C.1-7 所述 `WithNotifyHook` 处追加一行入队调用；除此之外不动）、`internal/llm/`、`service/watch_*` |
 | 关注订阅代理 S2 | `service/watch_service.go`、`service/watch_match_service.go`、`service/sub_service.go`、`service/watch_queue.go`、`service/intel_asset_match.go`（仅 §C.8 所述最小扩展）、`service/notify/delivery.go`、`service/notify/manager.go`（仅 §C.10 所述 user 隔离改动）、`service/notify/notifier.go`（仅 `NotifyConfig.UserID` 字段）；各自 `_test.go` | `service/notify` 其余文件（email/mask/security/targeted/sources）；`api/` |
 | API 代理 | `api/intel_entity_handler.go`、`api/watch_handler.go`、`api/sub_handler.go`、`api/intel_handler.go`（响应扩展）、`api/notify_handler.go`（scope 语义）；**`router/router.go`（唯一所有者；集成修复工除外）**；handler 测试 | service/repo 实现；权限中间件 |
 | 前端代理 | `frontend/src/api/intel.ts`（扩展）、`api/watch.ts`、`api/sub.ts`、`api/notify.ts`（scope 扩展）、`pages/intel/`（OverviewPage、IntelListPage、IntelDetailPage、components/）、`pages/watch/`、`App.tsx`（路由）、`layouts/`（侧栏/页头/铃铛）、`index.css`、`tailwind.config.*`、`components/`（新增通用组件） | 后端一切；引入新运行时依赖（AGENTS §10.5） |

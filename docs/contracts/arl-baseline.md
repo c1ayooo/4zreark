@@ -163,7 +163,7 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 | --- | --- |
 | `tasks.is_scheduled`/`cron_expr` 有字段无消费者 | ✅ P1 已交付：假开关收敛（对外输入面移除，仅巡航内部标记 ＋ reaper 排除读取；`cron_expr` 维持无调度器消费，表结构不动） |
 | 三套调度并列（cruise / monitoring / collection plans） | P1 门面 |
-| 指纹 / GitHub token / 数字资产导入路由重复 | P4 顺手收口 |
+| 指纹 / GitHub token / 数字资产导入路由重复 | P4 顺手收口（GitHub token 部分 ✅ 2026-12-28 已收口：/api/github-tokens 七条删除，检索池与仓库访问令牌统一挂 /api/github/*；指纹与数字资产导入路由仍待 P4） |
 | JS 审计流水线模块未接线 | P3 判定点一并处理 |
 
 ---

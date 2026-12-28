@@ -11,7 +11,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -22,13 +21,16 @@ import (
 
 // SourceService 数据源配置与连通性测试（G4）。
 // 凭据写入后再也读不出来：列表/详情只回 has_secret。
+// github 数据源类型已整体下线（2026-12-28）：GitHub 凭据统一走检索 Token 池 /
+// 仓库访问令牌两域（唯一取号入口 service/github_token.go），存量 github 行由
+// 启动迁移 MigrateGitHubCredentials 并入检索池后删除，不再支持新建与编辑。
 type SourceService struct{}
 
 func NewSourceService() *SourceService { return &SourceService{} }
 
 var sourceKinds = map[string]bool{
 	"fofa": true, "hunter": true, "quake": true, "zoomeye": true, "shodan": true,
-	"crtsh": true, "wayback": true, "github": true, "gitlab": true, "appstore": true,
+	"crtsh": true, "wayback": true, "gitlab": true, "appstore": true,
 	"import": true, "custom": true,
 }
 
@@ -208,10 +210,6 @@ func (s *SourceService) Test(ctx context.Context, id int64) (*SourceTestResult, 
 	start := time.Now()
 	res := &SourceTestResult{}
 	endpoint := strings.TrimSpace(src.Endpoint)
-	// GitHub 类型没填 endpoint 时用 rate_limit 做最小鉴权校验。
-	if endpoint == "" && src.Kind == "github" && src.HasSecret {
-		endpoint = "https://api.github.com/rate_limit"
-	}
 	if endpoint == "" {
 		if !src.HasSecret {
 			_ = r.RecordTest(ctx, id, false, "未配置 endpoint 或凭据")
@@ -223,36 +221,19 @@ func (s *SourceService) Test(ctx context.Context, id int64) (*SourceTestResult, 
 		return res, nil
 	}
 
-	// 审计 M6 的威胁模型是「GitHub token 不得被带去别的主机」，白名单只对
-	// github 类型生效；custom 等其他类型的 endpoint 是管理员自己配对的，
-	// 套 GitHub 白名单会让自定义源永远无法做连接测试。
-	if src.Kind == "github" {
-		if err := CheckSourceEndpointHost(endpoint); err != nil {
-			_ = r.RecordTest(ctx, id, false, err.Error())
-			return nil, err
-		}
-	} else {
-		// 其余类型只要求是可解析的绝对 http(s) URL。
-		if u, perr := url.Parse(endpoint); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			err := errors.New("endpoint 必须是完整的 http(s) URL")
-			_ = r.RecordTest(ctx, id, false, err.Error())
-			return nil, err
-		}
+	// endpoint 是管理员自己配对的，只要求是可解析的绝对 http(s) URL；
+	// 私网 / 元数据等目标的拦截由 SourceTestHTTPClient（safehttp.ModeStrict）兜底。
+	// （GitHub 类型专属的主机白名单随 github 数据源类型下线一并删除。）
+	if u, perr := url.Parse(endpoint); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		err := errors.New("endpoint 必须是完整的 http(s) URL")
+		_ = r.RecordTest(ctx, id, false, err.Error())
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	useragent.Apply(req)
-	// GitHub 必须带 token 才叫“测试凭据”，否则匿名请求只能证明网络通。
-	if src.Kind == "github" && src.CredentialRef != "" {
-		ct, nonce, cerr := r.LoadCredential(ctx, src.CredentialRef)
-		if cerr == nil {
-			if plain, derr := DecryptSecret(ct, nonce); derr == nil && strings.TrimSpace(plain) != "" {
-				req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(plain))
-			}
-		}
-	}
 	resp, err := SourceTestHTTPClient.Do(req)
 	res.ElapsedMS = time.Since(start).Milliseconds()
 	if err != nil {
@@ -315,15 +296,6 @@ func (s *SourceService) EngineKeys(ctx context.Context) map[string]string {
 
 func (s *SourceService) EngineKey(ctx context.Context, provider string) string {
 	return s.EngineKeys(ctx)[strings.ToLower(strings.TrimSpace(provider))]
-}
-
-// GitHubToken 统一解析 GitHub 凭据：环境变量优先，其次 sources 表里的密文凭据。
-// 情报富化与指纹上游同步共用，避免两个入口各自只认环境变量。
-func (s *SourceService) GitHubToken(ctx context.Context) string {
-	if v := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); v != "" {
-		return v
-	}
-	return s.EngineKey(ctx, "github")
 }
 
 // LegacyConfig 兼容旧 /thirdparty/config 的响应形状（key 脱敏）。
@@ -436,37 +408,4 @@ func randomHex(n int) string {
 		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b)
-}
-
-// allowedSourceHosts 是凭据测试允许的 GitHub 主机白名单（审计 M6）。
-// 企业版（GHE）主机用 ZRE_GITHUB_EXTRA_HOSTS（逗号分隔域名）显式放行。
-func allowedSourceHosts() map[string]bool {
-	hosts := map[string]bool{
-		"github.com":      true,
-		"api.github.com":  true,
-		"raw.github.com":  true,
-		"gist.github.com": true,
-	}
-	if extra := strings.TrimSpace(os.Getenv("ZRE_GITHUB_EXTRA_HOSTS")); extra != "" {
-		for _, h := range strings.Split(extra, ",") {
-			if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
-				hosts[h] = true
-			}
-		}
-	}
-	return hosts
-}
-
-// CheckSourceEndpointHost 校验 endpoint 的 scheme 与主机：
-// 必须 https 且主机精确命中白名单（防 "evil-github.com" 这类后缀仿冒）。
-func CheckSourceEndpointHost(endpoint string) error {
-	u, err := url.Parse(strings.TrimSpace(endpoint))
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return errors.New("endpoint 必须是完整的 https URL")
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !allowedSourceHosts()[host] {
-		return fmt.Errorf("endpoint 主机 %q 不在 GitHub 白名单内（企业版主机用 ZRE_GITHUB_EXTRA_HOSTS 放行）", host)
-	}
-	return nil
 }

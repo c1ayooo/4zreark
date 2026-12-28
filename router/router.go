@@ -199,11 +199,18 @@ func registerAssetRoutes(protected *gin.RouterGroup) {
 
 		// 模型接入（LLM）：判定与对话共用同一份配置，密钥加密落库，保存即生效
 		llmSettingsHandler := api.NewLLMSettingsHandler()
-		// GitHub Token 池（多条轮询，采集认证用）
+		// GitHub 凭据两域（取号唯一入口 service/github_token.go）：
+		// 检索 Token 池（多条轮换，settings:write 可写）＋ 仓库访问令牌
+		// （单条，secretbox 落 app_settings 键 github.repo_token，环境变量优先）。
 		githubTokenHandler := api.NewGitHubTokenHandler()
 		protected.GET("/github/tokens", middleware.RequirePermission("settings:read"), githubTokenHandler.List)
 		protected.POST("/github/tokens", middleware.RequirePermission("settings:write"), githubTokenHandler.Add)
 		protected.DELETE("/github/tokens/:id", middleware.RequirePermission("settings:write"), githubTokenHandler.Delete)
+		protected.PATCH("/github/tokens/:id/enabled", middleware.RequirePermission("settings:write"), githubTokenHandler.SetEnabled)
+		protected.POST("/github/tokens/refresh", middleware.RequirePermission("settings:write"), githubTokenHandler.RefreshAll)
+		protected.GET("/github/repo-token", middleware.RequirePermission("settings:read"), githubTokenHandler.RepoTokenGet)
+		protected.PUT("/github/repo-token", middleware.RequirePermission("settings:write"), githubTokenHandler.RepoTokenSave)
+		protected.DELETE("/github/repo-token", middleware.RequirePermission("settings:write"), githubTokenHandler.RepoTokenDelete)
 
 		protected.GET("/llm/settings", middleware.RequirePermission("settings:write"), llmSettingsHandler.Get)
 		protected.PUT("/llm/settings", middleware.RequirePermission("settings:write"), llmSettingsHandler.Save)
@@ -365,15 +372,8 @@ func registerGovernanceRoutes(protected *gin.RouterGroup) {
 		// 全局命中导出与原文查看（读侧：仅元数据 + 脱敏摘录，明文不进响应）
 		protected.GET("/github-leaks/export.csv", middleware.RequirePermission("asset:read"), ghLeakAdmin.ExportFindingsCSV)
 		protected.GET("/github-leaks/findings/:fid/content", middleware.RequirePermission("asset:read"), ghLeakAdmin.GlobalFindingContent)
-		// GitHub Token 池管理（多账号轮换 + 配额采集）
-		ghTokensHandler := api.NewGitHubTokensHandler()
-		protected.GET("/github-tokens", middleware.RequirePermission("asset:read"), ghTokensHandler.List)
-		protected.POST("/github-tokens", middleware.RequirePermission("asset:write"), ghTokensHandler.Add)
-		protected.DELETE("/github-tokens/:id", middleware.RequirePermission("asset:write"), ghTokensHandler.Delete)
-		protected.PATCH("/github-tokens/:id/enabled", middleware.RequirePermission("asset:write"), ghTokensHandler.SetEnabled)
-		protected.POST("/github-tokens/:id/refresh", middleware.RequirePermission("asset:write"), ghTokensHandler.RefreshOne)
-		protected.POST("/github-tokens/refresh", middleware.RequirePermission("asset:write"), ghTokensHandler.RefreshAll)
-		protected.POST("/github-tokens/prune", middleware.RequirePermission("asset:write"), ghTokensHandler.PrunePlaceholders)
+		// 旧 /github-tokens 段已收口：池管理走 /github/tokens（settings:*），
+		// 占位行清理由启动迁移 PrunePlaceholders 接管，不再暴露路由。
 		protected.GET("/cruise/v2/overview", middleware.RequirePermission("asset:read"), seedCollectionHandler.CruiseOverview)
 		protected.GET("/governance/fingerprints", middleware.RequirePermission("fingerprint:read"), govHandler.ListFingerprints)
 		protected.GET("/governance/fingerprints/sources", middleware.RequirePermission("fingerprint:read"), govHandler.FingerprintSources)

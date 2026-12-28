@@ -36,6 +36,13 @@ func MigratePlaintextSecrets(ctx context.Context) {
 	// 0) 旧 app_settings「github.tokens」池并入统一池（github_token_pool 表）；
 	//    两条池已合并，这一步只处理存量数据，搬完即删旧 key，幂等。
 	MigrateLegacyGitHubTokens(mctx)
+	// 0b) 存量 GitHub 凭据迁入检索池：sources 表 kind='github' 全部行与项目监控
+	//     token（github_monitor_settings）；收尾清池内占位行。幂等，失败行保留
+	//     下次启动重试（github_token_migrate.go）。
+	MigrateGitHubCredentials(mctx)
+	// 0c) 全局监控运行参数落 app_settings 键 github.monitor.runtime（键已存在即
+	//     跳过）：这些字段前端从未暴露，防止曾经经 API 写过值的部署被静默重置。
+	MigrateGitHubMonitorGlobals(mctx)
 	// 1) 数据源会话：cookie / password
 	total += migrateSessionColumn(mctx, "cookie")
 	total += migrateSessionColumn(mctx, "password")

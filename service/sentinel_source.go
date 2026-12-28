@@ -221,8 +221,9 @@ func (s *SentinelSource) syncMirror(ctx context.Context, r *repo.GitRepo, cloneU
 		return 0, 0, 0, fmt.Errorf("创建 mirror 目录失败: %w", err)
 	}
 
-	// GitHub token 池轮询：认证走 http.extraheader（token 只在单次命令行，
-	// 不落 mirror 的 remote 配置）；池为空回退匿名克隆。
+	// git 认证走统一解析器 git_auth 档（GitHubTokenAuthArgs 内部：检索池 rr 轮转
+	// → 仓库访问令牌链兜底），认证走 http.extraheader（token 只在单次命令行，
+	// 不落 mirror 的 remote 配置）；全空回退匿名克隆。
 	authArgs := GitHubTokenAuthArgs(ctx)
 
 	if _, statErr := os.Stat(mirror); statErr != nil {

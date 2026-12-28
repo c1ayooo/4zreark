@@ -512,7 +512,7 @@ export default function GitHubLeakMonitorPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card/40 px-3 py-2 text-[11px] text-muted-foreground">
         <span>
-          Token 池为平台统一池，此处仅展示配额消耗；添加、启停与删除统一在「系统设置 → GitHub Token 池」完成。
+          检索 Token 池为平台统一池，此处仅展示配额消耗；添加、启停与刷新在『系统设置 → 情报凭据 → 检索 Token 池』完成。
         </span>
         {canConfigureTokens ? (
           <Link to="/settings?tab=github-tokens" className="text-primary hover:underline">

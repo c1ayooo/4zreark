@@ -51,7 +51,6 @@ export const sourceKinds = [
   'shodan',
   'crtsh',
   'wayback',
-  'github',
   'gitlab',
   'appstore',
   'import',

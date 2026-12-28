@@ -45,6 +45,18 @@ func (h *GitHubMonitorHandler) Overview(c *gin.Context) {
 		utils.InternalError(c, err.Error())
 		return
 	}
+	// effective_enabled 与 ListAllEnabledRules 的 coalesce(s.enabled, true) 同口径：
+	// 没保存过设置的资产组默认参与监控（GetSettings 对缺行返回 Enabled=false，
+	// 直接用会让面板显示「已暂停」而实际关键词在跑）。
+	hasSettings, herr := r.HasSettings(c.Request.Context(), projectID)
+	if herr != nil {
+		utils.InternalError(c, herr.Error())
+		return
+	}
+	effective := true
+	if hasSettings {
+		effective = settings.Enabled
+	}
 
 	var stats githubleak.Stats
 	var latest githubleak.RunRecord
@@ -57,13 +69,32 @@ func (h *GitHubMonitorHandler) Overview(c *gin.Context) {
 	}
 
 	utils.Success(c, gin.H{
-		"settings":      settings,
-		"rules":         rules,
-		"stats":         stats,
-		"latest_run":    latest,
-		"monitor_ready": merr == nil,
-		"monitor_error": errString(merr),
+		"settings":          settings,
+		"rules":             rules,
+		"stats":             stats,
+		"latest_run":        latest,
+		"monitor_ready":     merr == nil,
+		"monitor_error":     errString(merr),
+		"token_pool":        poolSummary(c),
+		"effective_enabled": effective,
 	})
+}
+
+// poolSummary 检索 Token 池可用号数（面板只读展示，配置入口在系统设置）。
+// 池未就绪（无库/建表失败）按未配置处理。
+func poolSummary(c *gin.Context) gin.H {
+	n := 0
+	if store := service.GitHubTokenStore(); store != nil {
+		tokens, err := store.List(c.Request.Context())
+		if err == nil {
+			for _, t := range tokens {
+				if t.Enabled {
+					n++
+				}
+			}
+		}
+	}
+	return gin.H{"configured": n > 0, "enabled": n}
 }
 
 func errString(err error) string {
@@ -73,41 +104,19 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// SaveSettings 启用开关 / token / 间隔。
+// SaveSettings 启用开关。token 输入已删（出网取号统一走 service.ResolveGitHubToken），
+// 轮询间隔与误报治理等全局运行参数也已上收 app_settings 键 github.monitor.runtime；
+// 开关在这里就是「本资产组的关键词是否参与全局监控」的暂停开关。
 func (h *GitHubMonitorHandler) SaveSettings(c *gin.Context) {
 	projectID, ok := h.projectID(c)
 	if !ok {
 		return
 	}
 	var req struct {
-		Enabled         bool   `json:"enabled"`
-		Token           string `json:"token"`
-		IntervalSeconds int    `json:"interval_seconds"`
-		// 高级误报治理与动态规则（迁移自 4zreco 的 PatchSettings/PatchAdvancedSettings）；
-		// 指针 nil = 不变更，零值语义由 repo 层 excluded case 处理。
-		RepoMaxAgeDays        *int    `json:"repo_max_age_days,omitempty"`
-		LookbackDays          *int    `json:"lookback_days,omitempty"`
-		BoilerplateRepos      *int    `json:"boilerplate_repos,omitempty"`
-		BlobRescan            *bool   `json:"blob_rescan,omitempty"`
-		MaxBlobRescansPerRule *int    `json:"max_blob_rescans_per_rule,omitempty"`
-		ExtraRulesPath        *string `json:"extra_rules_path,omitempty"`
-		NotifyEnabled         *bool   `json:"notify_enabled,omitempty"`
+		Enabled bool `json:"enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "请求体不合法")
-		return
-	}
-	if req.Enabled && strings.TrimSpace(req.Token) == "" {
-		// 已配过 token 才允许只开开关
-		old, err := repo.Default().GitHubMonitor().GetSettings(c.Request.Context(), projectID)
-		if err != nil || (old != nil && !old.TokenConfigured) {
-			utils.BadRequest(c, "请先配置 GitHub Token（settings → tokens(classic) 需 repo 与 code search 权限）")
-			return
-		}
-	}
-	// 轮询间隔下限 300s：GitHub search 桶 30 次/分钟，低于 5 分钟一轮纯属烧配额。
-	if req.IntervalSeconds != 0 && req.IntervalSeconds < 300 {
-		utils.BadRequest(c, "轮询间隔不能小于 300 秒（5 分钟）")
 		return
 	}
 	r := repo.Default().GitHubMonitor()
@@ -116,46 +125,10 @@ func (h *GitHubMonitorHandler) SaveSettings(c *gin.Context) {
 		utils.InternalError(c, err.Error())
 		return
 	}
-	settings := &repo.GitHubMonitorSettings{
-		ProjectID:       projectID,
-		Enabled:         req.Enabled,
-		Token:           req.Token,
-		IntervalSeconds: req.IntervalSeconds,
-		// bool 字段缺省按开（与包层 Resolve 默认一致）：未传时不改库（nil → true 兜底）
-		BlobRescan:    true,
-		NotifyEnabled: true,
-	}
-	if req.RepoMaxAgeDays != nil {
-		settings.RepoMaxAgeDays = *req.RepoMaxAgeDays
-	}
-	if req.LookbackDays != nil {
-		settings.LookbackDays = *req.LookbackDays
-	}
-	if req.BoilerplateRepos != nil {
-		settings.BoilerplateRepos = *req.BoilerplateRepos
-	}
-	if req.BlobRescan != nil {
-		settings.BlobRescan = *req.BlobRescan
-	}
-	if req.MaxBlobRescansPerRule != nil {
-		settings.MaxBlobRescansPerRule = *req.MaxBlobRescansPerRule
-	}
-	if req.ExtraRulesPath != nil {
-		settings.ExtraRulesPath = *req.ExtraRulesPath
-	}
-	if req.NotifyEnabled != nil {
-		settings.NotifyEnabled = *req.NotifyEnabled
-	}
-	// 高级参数边界校验（与包层上限一致，防止把配额打爆）
-	if settings.LookbackDays != 0 && (settings.LookbackDays < 1 || settings.LookbackDays > 3650) {
-		utils.BadRequest(c, "lookback_days 取值范围 1~3650")
-		return
-	}
-	if settings.RepoMaxAgeDays != 0 && (settings.RepoMaxAgeDays < 0 || settings.RepoMaxAgeDays > 36500) {
-		utils.BadRequest(c, "repo_max_age_days 取值范围 0~36500")
-		return
-	}
-	if err := r.UpsertSettings(c.Request.Context(), settings); err != nil {
+	if err := r.UpsertSettings(c.Request.Context(), &repo.GitHubMonitorSettings{
+		ProjectID: projectID,
+		Enabled:   req.Enabled,
+	}); err != nil {
 		utils.InternalError(c, err.Error())
 		return
 	}

@@ -104,14 +104,23 @@ func (s *CycleService) expandRepoLive(ctx context.Context, projectID int64, raw 
 	}
 	warnings := []string{}
 	provider := "github"
+	// GitHub 取号走统一解析器 search 档（GITHUB_TOKEN → 检索池 → 仓库访问令牌）；
+	// gitlab 仍走数据源引擎凭据（EngineKey），不在统一解析器管辖范围。
+	var token string
 	if ref.Kind == "gitlab" {
 		provider = "gitlab"
+		token = NewSourceService().EngineKey(ctx, provider)
+	} else {
+		token = ResolveGitHubToken(ctx, GitHubTokenSearch)
 	}
-	token := NewSourceService().EngineKey(ctx, provider)
 	if token == "" {
-		warnings = append(warnings, fmt.Sprintf(
-			"未配置 %s Token，仓库展开可能在匿名限流处失败；可在「数据源」页补充 %s 凭据",
-			strings.ToUpper(provider), provider))
+		if provider == "github" {
+			warnings = append(warnings, "未配置 GitHub Token，仓库展开可能在匿名限流处失败；可在「系统设置 → 情报凭据 → 检索 Token 池」补充，或设置 GITHUB_TOKEN 环境变量")
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"未配置 %s Token，仓库展开可能在匿名限流处失败；可在「数据源」页补充 %s 凭据",
+				strings.ToUpper(provider), provider))
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)

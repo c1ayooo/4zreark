@@ -1,15 +1,11 @@
 package repo
 
 import (
-	"fmt"
-
 	"context"
 	"encoding/json"
 	"errors"
 	"sync"
 	"time"
-
-	"github.com/c1ayooo/4zreark/internal/secretbox"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -28,22 +24,14 @@ type GitHubMonitorRule struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// GitHubMonitorSettings 项目监控设置——现在只承载资产组的参与开关。全局运行
+// 参数（轮询间隔、误报治理、动态规则）在 app_settings 键 github.monitor.runtime
+// （service.loadGitHubMonitorGlobals），token 与高级列留在表里但不读不写
+// （既有表不做破坏性 DDL）。
 type GitHubMonitorSettings struct {
-	ProjectID       int64  `json:"project_id"`
-	Enabled         bool   `json:"enabled"`
-	Token           string `json:"-"` // 不回显
-	TokenConfigured bool   `json:"token_configured"`
-	IntervalSeconds int    `json:"interval_seconds,omitempty"`
-	// 高级误报治理与动态规则（迁移自 4zreco 的 PatchSettings/PatchAdvancedSettings 参数面）。
-	// 零值/空串语义为「沿用旧值」，UpsertSettings 里用 excluded case 实现。
-	RepoMaxAgeDays        int       `json:"repo_max_age_days,omitempty"`
-	LookbackDays          int       `json:"lookback_days,omitempty"`
-	BoilerplateRepos      int       `json:"boilerplate_repos,omitempty"`
-	BlobRescan            bool      `json:"blob_rescan"`
-	MaxBlobRescansPerRule int       `json:"max_blob_rescans_per_rule,omitempty"`
-	ExtraRulesPath        string    `json:"extra_rules_path,omitempty"`
-	NotifyEnabled         bool      `json:"notify_enabled"`
-	Updated               time.Time `json:"updated,omitempty"`
+	ProjectID int64     `json:"project_id"`
+	Enabled   bool      `json:"enabled"`
+	Updated   time.Time `json:"updated,omitempty"`
 }
 
 type GitHubMonitorRepo interface {
@@ -52,14 +40,16 @@ type GitHubMonitorRepo interface {
 	UpdateRule(ctx context.Context, r *GitHubMonitorRule) (*GitHubMonitorRule, error)
 	DeleteRule(ctx context.Context, projectID, ruleID int64) error
 	// ListAllEnabledRules 全部启用规则（监控循环同步用，跨项目）。
+	// 项目开关的参与口径是 coalesce(s.enabled, true)：没保存过设置的资产组
+	// 默认参与监控，只有显式关掉开关的才排除。
 	ListAllEnabledRules(ctx context.Context) ([]GitHubMonitorRule, error)
 	GetSettings(ctx context.Context, projectID int64) (*GitHubMonitorSettings, error)
+	// HasSettings 该项目是否保存过监控设置行。GetSettings 对缺行返回零值结构
+	// （Enabled=false），与 ListAllEnabledRules 的 coalesce(s.enabled, true) 口径
+	// 矛盾——未动过开关的资产组实际在参与监控，面板却会显示「已暂停」；
+	// 面板的「监控中/已暂停」要按行存在性算有效值（effective_enabled）。
+	HasSettings(ctx context.Context, projectID int64) (bool, error)
 	UpsertSettings(ctx context.Context, s *GitHubMonitorSettings) error
-	// FirstActiveSettings 任一已启用项目的监控设置（token 已解密）。
-	// 监控循环出网用它取 token 与轮询间隔；token 池化是后续事。
-	FirstActiveSettings(ctx context.Context) (*GitHubMonitorSettings, error)
-	// FirstToken 任一项目配过的 GitHub Token（FirstActiveSettings 的便捷包装）。
-	FirstToken(ctx context.Context) (string, error)
 	ProjectName(ctx context.Context, projectID int64) (string, error)
 	// EnsureSchema 建表与补列（幂等 DDL）。各读写方法首次调用时也会自动执行；
 	// 导出给启动流程用：M13 凭据迁移在 GitHub 监控首次使用之前就读监控设置表，
@@ -119,7 +109,9 @@ alter table github_monitor_settings add column if not exists boilerplate_repos i
 alter table github_monitor_settings add column if not exists blob_rescan boolean not null default true;
 alter table github_monitor_settings add column if not exists max_blob_rescans_per_rule int not null default 0;
 alter table github_monitor_settings add column if not exists extra_rules_path text not null default '';
-alter table github_monitor_settings add column if not exists notify_enabled boolean not null default true;`)
+alter table github_monitor_settings add column if not exists notify_enabled boolean not null default true;
+-- interval_seconds 等高级列已退役（全局参数在 app_settings github.monitor.runtime），
+-- 列保留防破坏性 DDL；启动迁移 MigrateGitHubMonitorGlobals 把存量非默认值搬进该键。`)
 	return err
 }
 
@@ -188,7 +180,9 @@ func (g *githubMonitorRepo) ListAllEnabledRules(ctx context.Context) ([]GitHubMo
 	rows, err := g.r.pool.Query(ctx, `
 select r.id, r.project_id, p.name || ': ' || r.name, coalesce(r.keywords,'[]'::jsonb), r.enabled, r.created_at
 from github_monitor_rules r join projects p on p.id = r.project_id
-where r.enabled and p.collection_paused = false order by r.id`)
+left join github_monitor_settings s on s.project_id = r.project_id
+where r.enabled and p.collection_paused = false and coalesce(s.enabled, true)
+order by r.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -211,105 +205,45 @@ func (g *githubMonitorRepo) GetSettings(ctx context.Context, projectID int64) (*
 		return nil, err
 	}
 	s := &GitHubMonitorSettings{ProjectID: projectID}
-	var token string
 	err := g.r.pool.QueryRow(ctx, `
-select enabled, token, interval_seconds, repo_max_age_days, lookback_days, boilerplate_repos,
-       blob_rescan, max_blob_rescans_per_rule, extra_rules_path, notify_enabled, updated
-from github_monitor_settings where project_id = $1`, projectID).
-		Scan(&s.Enabled, &token, &s.IntervalSeconds, &s.RepoMaxAgeDays, &s.LookbackDays,
-			&s.BoilerplateRepos, &s.BlobRescan, &s.MaxBlobRescansPerRule, &s.ExtraRulesPath,
-			&s.NotifyEnabled, &s.Updated)
+select enabled, updated from github_monitor_settings where project_id = $1`, projectID).
+		Scan(&s.Enabled, &s.Updated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	// 审计 M13：双读——enc:v1: 解密，存量明文原样返回（迁移共存期）。
-	if plain, derr := secretbox.DecryptText(token); derr != nil {
-		return nil, fmt.Errorf("解密监控 token 失败: %w", derr)
-	} else {
-		token = plain
-	}
-	s.Token = token
-	s.TokenConfigured = token != ""
 	return s, nil
+}
+
+// HasSettings 该项目是否保存过监控设置行（见接口注释：effective_enabled 的口径依据）。
+func (g *githubMonitorRepo) HasSettings(ctx context.Context, projectID int64) (bool, error) {
+	if err := g.ensureSchema(ctx); err != nil {
+		return false, err
+	}
+	var exists bool
+	err := g.r.pool.QueryRow(ctx,
+		`select exists(select 1 from github_monitor_settings where project_id = $1)`, projectID).
+		Scan(&exists)
+	return exists, err
 }
 
 func (g *githubMonitorRepo) UpsertSettings(ctx context.Context, s *GitHubMonitorSettings) error {
 	if err := g.ensureSchema(ctx); err != nil {
 		return err
 	}
-	// 审计 M13：token 信封加密落库；空 token 语义不变（表示"沿用旧值"）。
-	encToken, encErr := secretbox.EncryptText(s.Token)
-	if encErr != nil {
-		return fmt.Errorf("加密监控 token 失败: %w", encErr)
-	}
+	// 只写开关：token 列已被启动迁移清空（出网取号统一走
+	// service.ResolveGitHubToken），全局运行参数在 app_settings 键
+	// github.monitor.runtime，二者都不再经本入口读写。
 	_, err := g.r.pool.Exec(ctx, `
-insert into github_monitor_settings (project_id, enabled, token, interval_seconds,
-                                     repo_max_age_days, lookback_days, boilerplate_repos,
-                                     blob_rescan, max_blob_rescans_per_rule, extra_rules_path,
-                                     notify_enabled, updated)
-values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
+insert into github_monitor_settings (project_id, enabled, updated)
+values ($1,$2,now())
 on conflict (project_id) do update set
 	enabled = excluded.enabled,
-	token = case when excluded.token != '' then excluded.token else github_monitor_settings.token end,
-	interval_seconds = excluded.interval_seconds,
-	-- 高级参数零值/空串 = 沿用旧值（前端只传变更字段）
-	repo_max_age_days = case when excluded.repo_max_age_days > 0 then excluded.repo_max_age_days else github_monitor_settings.repo_max_age_days end,
-	lookback_days = case when excluded.lookback_days > 0 then excluded.lookback_days else github_monitor_settings.lookback_days end,
-	boilerplate_repos = case when excluded.boilerplate_repos > 0 then excluded.boilerplate_repos else github_monitor_settings.boilerplate_repos end,
-	blob_rescan = excluded.blob_rescan,
-	max_blob_rescans_per_rule = case when excluded.max_blob_rescans_per_rule > 0 then excluded.max_blob_rescans_per_rule else github_monitor_settings.max_blob_rescans_per_rule end,
-	extra_rules_path = case when excluded.extra_rules_path != '' then excluded.extra_rules_path else github_monitor_settings.extra_rules_path end,
-	notify_enabled = excluded.notify_enabled,
 	updated = now()`,
-		s.ProjectID, s.Enabled, encToken, s.IntervalSeconds,
-		s.RepoMaxAgeDays, s.LookbackDays, s.BoilerplateRepos,
-		s.BlobRescan, s.MaxBlobRescansPerRule, s.ExtraRulesPath,
-		s.NotifyEnabled)
+		s.ProjectID, s.Enabled)
 	return err
-}
-
-// FirstActiveSettings 取第一个「已启用且有 token」项目的设置，token 走与
-// GetSettings 相同的解密路径——此前这里直接返回 enc:v1 密文，导致监控循环
-// 拿密文当 Bearer，GitHub 一律 401。
-func (g *githubMonitorRepo) FirstActiveSettings(ctx context.Context) (*GitHubMonitorSettings, error) {
-	if err := g.ensureSchema(ctx); err != nil {
-		return nil, err
-	}
-	s := &GitHubMonitorSettings{}
-	var token string
-	err := g.r.pool.QueryRow(ctx, `
-select project_id, enabled, token, interval_seconds, repo_max_age_days, lookback_days,
-       boilerplate_repos, blob_rescan, max_blob_rescans_per_rule, extra_rules_path, notify_enabled
-from github_monitor_settings
-where token != '' and enabled
-order by project_id limit 1`).
-		Scan(&s.ProjectID, &s.Enabled, &token, &s.IntervalSeconds, &s.RepoMaxAgeDays,
-			&s.LookbackDays, &s.BoilerplateRepos, &s.BlobRescan, &s.MaxBlobRescansPerRule,
-			&s.ExtraRulesPath, &s.NotifyEnabled)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return s, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	plain, derr := secretbox.DecryptText(token)
-	if derr != nil {
-		return nil, fmt.Errorf("解密监控 token 失败: %w", derr)
-	}
-	s.Token = plain
-	s.TokenConfigured = plain != ""
-	return s, nil
-}
-
-func (g *githubMonitorRepo) FirstToken(ctx context.Context) (string, error) {
-	s, err := g.FirstActiveSettings(ctx)
-	if err != nil {
-		return "", err
-	}
-	return s.Token, nil
 }
 
 func (g *githubMonitorRepo) ProjectName(ctx context.Context, projectID int64) (string, error) {

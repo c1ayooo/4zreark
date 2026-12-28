@@ -143,8 +143,7 @@ export default function SourcesPage() {
             测绘引擎 / 被动源 / 导入源的配置与凭据台账。凭据以 AES-256-GCM 密文落库，
             只显示「已配置」，不回显明文（密钥来自 ZRE_SECRET_KEY）。
             <br />
-            GitHub Token 也在这里配置：类型选 <code className="font-mono">github</code>，
-            凭据填 Personal Access Token；它同时用于情报 PoC 富化与指纹上游同步。
+            GitHub 凭据在『系统设置 → 情报凭据』配置。
           </p>
         </div>
         <div className="flex gap-2">
@@ -215,11 +214,7 @@ export default function SourcesPage() {
           <div className="space-y-1">
             <label className="text-sm font-medium">Endpoint</label>
             <Input
-              placeholder={
-                form.kind === 'github'
-                  ? 'https://api.github.com/rate_limit（留空默认）'
-                  : 'https://api.example.com/search'
-              }
+              placeholder="https://api.example.com/search"
               value={form.endpoint}
               onChange={(e) => setForm({ ...form, endpoint: e.target.value })}
             />
@@ -228,19 +223,10 @@ export default function SourcesPage() {
             <label className="text-sm font-medium">凭据（API Key / Token）</label>
             <Input
               type="password"
-              placeholder={
-                form.kind === 'github'
-                  ? 'ghp_... / github_pat_...'
-                  : '保存后不可回显；留空表示不配置'
-              }
+              placeholder="保存后不可回显；留空表示不配置"
               value={form.secret}
               onChange={(e) => setForm({ ...form, secret: e.target.value })}
             />
-            {form.kind === 'github' && (
-              <p className="text-muted-foreground text-xs">
-                环境变量 GITHUB_TOKEN 优先于这里的凭据；两者都没配时，富化接口会明确报错。
-              </p>
-            )}
           </div>
           <label className="flex items-center gap-2 text-sm">
             <Switch checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />

@@ -122,15 +122,24 @@ func EnsureSchema(ctx context.Context, pool PgxPool) error {
 }
 
 // GithubToken 解析内核出网（模板仓同步、PoC 检索）用的 GitHub token：
-// ZRE_GITHUB_TOKEN → $HOME/.config/4zrecon/github.env 的 GH_TOKEN。
-// 这是 kernel 范围的两档；契约 §C.7 的统一解析器（GHP_TOKEN > GH_TOKEN >
-// GITHUB_TOKEN > 数据源凭据 > token 池）归 S1 的 service/github_token.go，
-// 两者不混用。找不到返回空串。硬规则 6：token 不落日志、不回显，
+// ZRE_GITHUB_TOKEN → GithubEnvFileToken()（$HOME/.config/4zrecon/github.env 的
+// GH_TOKEN）。平台统一的取号入口是 service/github_token.go 的三档解析器
+// （repo_access 档：ZRE_GITHUB_TOKEN → github.env → app_settings
+// github.repo_token），本函数只保留前两腿，供发布令牌链（publish_config.go /
+// template_publisher.go，有意独立于统一解析器）与 main.go 装配期兜底复用；
+// 签名与既有调用方不变。找不到返回空串。硬规则 6：token 不落日志、不回显，
 // 调用方打日志只允许"已配置 / 未配置"。
 func GithubToken() string {
 	if t := strings.TrimSpace(os.Getenv("ZRE_GITHUB_TOKEN")); t != "" {
 		return t
 	}
+	return GithubEnvFileToken()
+}
+
+// GithubEnvFileToken 读 $HOME/.config/4zrecon/github.env 的 GH_TOKEN
+// （统一解析器 repo_access 链的第二腿；解析逻辑原样取自旧 GithubToken）。
+// 文件不存在或没有有效条目返回空串。
+func GithubEnvFileToken() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return ""

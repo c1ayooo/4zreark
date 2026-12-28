@@ -1,17 +1,17 @@
 package service
 
-// GitHub Token 池（平台级唯一池）。
+// 检索池单例装配 ＋ git 认证取号；统一解析见 github_token.go（全部链路只许经
+// ResolveGitHubToken 按用途取号，本文件是被它引用的底层构件）。
 //
-// 历史上这里是一条独立的池（app_settings github.tokens JSON，简单轮询），
-// 与监控面板的 github_token_pool 表（internal/githubtokens，带配额管理）并存，
-// 导致「设置页加了 token、监控/情报却看不到」的割裂。现已合并：
-// 存储统一收敛到 github_token_pool 表（功能超集：按剩余配额轮换、启停、
-// 占位值校验、去重、配额采集），本文件只保留统一池的单例装配与
-// 采集认证取号（git clone 不受 API 配额影响，绕过配额过滤直接轮转）。
+// GitHub Token 池（平台级唯一池）：历史上这里是一条独立的池（app_settings
+// github.tokens JSON，简单轮询），与监控面板的 github_token_pool 表
+//（internal/githubtokens，带配额管理）并存，导致「设置页加了 token、监控/情报
+// 却看不到」的割裂。现已合并：存储统一收敛到 github_token_pool 表（功能超集：
+// 按剩余配额轮换、启停、占位值校验、去重、配额采集），本文件只保留统一池的
+// 单例装配与 git 认证的 rr 轮转取号（git clone 不受 API 配额影响，绕过配额
+// 过滤直接轮转）。
 //
-// 消费方：sentinel 采集（git 认证头）、GitHub 泄露监控（API 轮询）、
-// 情报富化（PoC 检索）；三个管理入口（/github/tokens、/github-tokens、面板）
-// 读写的是同一张表。
+// 管理入口（/github/tokens、面板）读写的是同一张表。
 
 import (
 	"context"
@@ -68,10 +68,11 @@ func GitHubTokenPool() *githubtokens.Pool {
 
 var ghPickCounter atomic.Uint64
 
-// PickGitHubToken 轮询取一个启用 token 的明文（git 采集认证用）。
+// PickGitHubToken 检索池 rr 轮转取一个启用 token 的明文（统一解析器 git_auth
+// 档的第一腿；本函数是池的底层轮换构件，新代码请经 ResolveGitHubToken 取号）。
 // 与 Pool.Pick 的配额优先策略刻意不同：API 配额打满不影响 git 认证，
 // 这里对全部启用号做 rr 轮转，把配额压力均摊到每个号。
-// 池为空/未就绪返回空串——调用方回退匿名克隆。
+// 池为空/未就绪返回空串——调用方回退下一腿。
 func PickGitHubToken(ctx context.Context) string {
 	store := GitHubTokenStore()
 	if store == nil {
@@ -96,9 +97,11 @@ func PickGitHubToken(ctx context.Context) string {
 }
 
 // GitHubTokenAuthArgs 返回采集用 git 认证参数（http.extraheader），
-// token 只存在于单次命令行，不落 mirror 的 remote 配置。空池返回 nil。
+// token 只存在于单次命令行，不落 mirror 的 remote 配置。取号走统一解析器
+// git_auth 档（检索池 rr 轮转 → 仓库访问令牌链兜底）；全空返回 nil，
+// 调用方回退匿名克隆——行为同现状。
 func GitHubTokenAuthArgs(ctx context.Context) []string {
-	tok := PickGitHubToken(ctx)
+	tok := ResolveGitHubToken(ctx, GitHubTokenGitAuth)
 	if tok == "" {
 		return nil
 	}

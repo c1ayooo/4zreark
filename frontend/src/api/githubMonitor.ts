@@ -76,20 +76,18 @@ export interface GitHubFindingsPage {
   total_pages: number
 }
 
+/** 项目监控设置：只承载资产组的参与开关；轮询间隔等全局运行参数在系统级
+ *  app_settings（github.monitor.runtime），不经此接口读写 */
 export interface GitHubMonitorSettings {
   project_id: number
   enabled: boolean
-  token_configured: boolean
-  interval_seconds?: number
-  /** 高级误报治理与动态规则（迁移自 4zreco 设置面） */
-  repo_max_age_days?: number
-  lookback_days?: number
-  boilerplate_repos?: number
-  blob_rescan?: boolean
-  max_blob_rescans_per_rule?: number
-  extra_rules_path?: string
-  notify_enabled?: boolean
   updated?: string
+}
+
+/** 检索 Token 池只读状态（面板展示用；配置入口在系统设置 → 情报凭据 → 检索 Token 池） */
+export interface GitHubTokenPoolSummary {
+  configured: boolean
+  enabled: number
 }
 
 export interface GitHubMonitorOverview {
@@ -99,6 +97,10 @@ export interface GitHubMonitorOverview {
   latest_run: Record<string, unknown>
   monitor_ready: boolean
   monitor_error: string
+  /** 检索 Token 池可用号数（只读） */
+  token_pool: GitHubTokenPoolSummary
+  /** 有效开关：没保存过设置的资产组默认参与监控（与后端 coalesce(s.enabled, true) 同口径） */
+  effective_enabled: boolean
 }
 
 /** 误报抑制规则（迁移自 4zreco suppressions） */
@@ -178,21 +180,7 @@ export interface GitHubRuntimeStatus {
 export const githubMonitorApi = {
   overview: (projectId: number) =>
     api.get<unknown, ApiResponse<GitHubMonitorOverview>>(`/projects/${projectId}/github-monitor`),
-  saveSettings: (
-    projectId: number,
-    body: {
-      enabled: boolean
-      token?: string
-      interval_seconds?: number
-      repo_max_age_days?: number
-      lookback_days?: number
-      boilerplate_repos?: number
-      blob_rescan?: boolean
-      max_blob_rescans_per_rule?: number
-      extra_rules_path?: string
-      notify_enabled?: boolean
-    },
-  ) =>
+  saveSettings: (projectId: number, body: { enabled: boolean }) =>
     api.put<unknown, ApiResponse<{ saved: boolean }>>(`/projects/${projectId}/github-monitor/settings`, body),
   createRule: (projectId: number, body: { name?: string; keywords: string[] }) =>
     api.post<unknown, ApiResponse<GitHubMonitorRule>>(`/projects/${projectId}/github-monitor/rules`, body),

@@ -6,9 +6,10 @@ import { cn, formatDate } from '@/lib/utils'
 import { LEAK_OPS_KEY } from './shared'
 
 /**
- * Token 池配额（只读）：数据源与「系统设置 → GitHub Token 池」完全同源
- * （GET /github-monitor/tokens → service.GitHubTokenStore()），这里只展示
- * 消耗情况，不提供任何配置/写操作；配置入口唯一保留在设置页。
+ * 检索 Token 池配额（只读）：GitHub 凭据两域中的检索池一域（仓库访问令牌是
+ * 另一域，配置在设置页「GitHub 凭据」卡）。数据源与「系统设置 → 情报凭据 →
+ * 检索 Token 池」完全同源（GET /github-monitor/tokens → service.GitHubTokenStore()），
+ * 这里只展示消耗情况，不提供任何配置/写操作；配置入口唯一保留在设置页。
  */
 export function TokenPoolCard() {
   const tokensQuery = useQuery({

@@ -20,12 +20,46 @@ import (
 )
 
 // defaultExtraRulesPath gitleaks 社区规则导入产物的缺省位置（相对 master 工作目录）。
-// 项目设置里显式配置 extra_rules_path 时覆盖此值。
+// 全局运行参数里显式配置 extra_rules_path 时覆盖此值。
 const defaultExtraRulesPath = "configs/gitleaks_extra_rules.json"
+
+// githubMonitorGlobals 全局监控运行参数（app_settings 键 github.monitor.runtime，
+// 存量值由启动迁移 MigrateGitHubMonitorGlobals 搬入）。历史上这些字段搭在「第一个
+// 启用项目的设置行」上（FirstActiveSettings）——轮询间隔与误报治理本是平台级
+// 参数，挂在资产组行上既取值碰运气（取决于哪个项目先建）又写不进前端；项目行
+// 收窄为只存开关后由全局键统一承载。
+type githubMonitorGlobals struct {
+	IntervalSeconds       int    `json:"interval_seconds"`
+	RepoMaxAgeDays        int    `json:"repo_max_age_days"`
+	LookbackDays          int    `json:"lookback_days"`
+	BoilerplateRepos      int    `json:"boilerplate_repos"`
+	MaxBlobRescansPerRule int    `json:"max_blob_rescans_per_rule"`
+	BlobRescan            bool   `json:"blob_rescan"`
+	NotifyEnabled         bool   `json:"notify_enabled"`
+	ExtraRulesPath        string `json:"extra_rules_path"`
+}
+
+// loadGitHubMonitorGlobals 读全局监控运行参数。缺键或读取失败回默认值（blob 重扫
+// 与通知默认开，其余零值——与 github_monitor_settings 各列的 DDL 缺省一致），
+// 监控不因参数读不到而停摆或静默关通知。
+func loadGitHubMonitorGlobals(ctx context.Context) githubMonitorGlobals {
+	def := githubMonitorGlobals{BlobRescan: true, NotifyEnabled: true}
+	r := repo.Default()
+	if r == nil {
+		return def
+	}
+	// 键缺失时 Get 不写 out，def 保持默认值原样返回。
+	if _, err := r.Settings().Get(ctx, ghMonitorRuntimeSettingKey, &def); err != nil {
+		log.Printf("[GitHubLeak] 全局监控参数读取失败，用默认值: %v", err)
+		return githubMonitorGlobals{BlobRescan: true, NotifyEnabled: true}
+	}
+	return def
+}
 
 // GitHubMonitorService 全局 GitHub 泄露监控编排：
 //   - 规则来自全部项目的启用规则（规则名带项目名前缀），每轮周期从 DB 重拉热更；
-//   - token 优先从 Token 池按剩余配额轮换（Pool.Pick），池空回退项目级单 token；
+//   - token 每轮 syncOnce（2 分钟）经统一解析器 search 档取号
+//     （GITHUB_TOKEN → 检索池按剩余配额轮换 → 仓库访问令牌链兜底）；
 //   - search 桶 30 次/分钟限速器三方共享（监控轮询 / dork 扫描 / 其它消费方）。
 
 type GitHubMonitorService struct {
@@ -70,13 +104,16 @@ func GetGitHubMonitor() (*GitHubMonitorService, error) {
 			githubMonitorSvc = nil
 			return
 		}
-		// Token 池：平台统一池（github_token_pool 表，github_tokens.go 单例装配）。
-		// 池为空时 Pick 返回 ""，监控自动回退项目级单 token，向后兼容。
-		if pool := GitHubTokenPool(); pool != nil {
-			svc.SetTokenPool(pool)
-			svc.SetSearchLimiter(githubtokens.NewSearchLimiter(0))
-		} else {
-			log.Printf("[GitHubLeak] 统一 Token 池未就绪（监控将退回单 token 模式）")
+		// 监控取号归统一解析器（github_token.go，syncOnce 每轮取 search 档），
+		// 不再注入池轮换——守住「全部链路只许经 ResolveGitHubToken」的不变量；
+		// 轮换粒度从每轮退到 2 分钟，对 search 桶（30 次/分钟、请求间隔 ≥60s）
+		// 无实际影响。搜索限流器与 token 无关，无条件挂上。
+		svc.SetSearchLimiter(githubtokens.NewSearchLimiter(0))
+		// 池未就绪只意味着 search 档少一腿：取号继续走 GITHUB_TOKEN → 仓库访问
+		// 令牌链；全链为空时监控停摆（syncOnce 里 Enabled=false），不是匿名轮询。
+		// 日志措辞与该实际行为同步，避免运维把停摆误读成有匿名兜底。
+		if GitHubTokenPool() == nil {
+			log.Printf("[GitHubLeak] 检索 Token 池未就绪：监控取号退回仓库访问令牌链，全链为空时监控停摆（不匿名轮询）")
 		}
 		// 通知出口：接 4zreark 通知设施（飞书/钉钉/企业微信/Telegram/邮件/自定义 webhook，
 		// 渠道与级别门槛由 notify 配置决定；未配置任何渠道时 Manager 静默跳过）。
@@ -269,22 +306,20 @@ func (g *GitHubMonitorService) syncOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// 出网设置：token（已解密）+ 项目配置的轮询间隔。
-	active, err := g.repo.FirstActiveSettings(ctx)
-	if err != nil {
-		return false, err
-	}
-	// Token 池优先：按剩余配额轮换多账号；池空/未初始化回退项目级单 token。
-	// 顺带刷新全池配额（rate_limit 端点不计配额；同步周期 2 分钟，调用方节流足够）。
-	token := active.Token
+	// 全局运行参数：app_settings 键 github.monitor.runtime（缺键/读失败回默认值，
+	// 不会让同步失败）；token 不再取自项目行——走下方统一解析器。
+	gv := loadGitHubMonitorGlobals(ctx)
+	// 出网 token 经统一解析器 search 档取号（GITHUB_TOKEN → 检索池按剩余配额
+	// 轮换 → 仓库访问令牌链兜底），每轮（2 分钟）取一次。池空且仓库令牌链全空时
+	// token 为空串，下方 Enabled=false 监控停摆——不是匿名轮询。
+	// 顺带刷新全池配额（rate_limit 端点不计配额；同步周期 2 分钟，调用方节流足够），
+	// 保证下一轮 Pick 的配额数据新鲜；刷新同样过 nil 守卫（池未就绪不碰）。
+	token := ResolveGitHubToken(ctx, GitHubTokenSearch)
 	if pool := GitHubTokenPool(); pool != nil {
 		if errs := pool.RefreshRates(ctx); len(errs) > 0 {
 			for _, e := range errs {
 				log.Printf("[GitHubLeak] Token 配额刷新失败: %v", e)
 			}
-		}
-		if picked := pool.Pick(ctx); picked != "" {
-			token = picked
 		}
 	}
 
@@ -327,20 +362,20 @@ func (g *GitHubMonitorService) syncOnce(ctx context.Context) (bool, error) {
 		IntervalSeconds: githubleak.DefaultIntervalSeconds,
 		BuiltinLLMScan:  true,
 	}
-	// 项目里配的 interval_seconds 语义是「多久搜一轮」，映射到 poll 间隔；
+	// 全局运行参数里的 interval_seconds 语义是「多久搜一轮」，映射到 poll 间隔；
 	// 请求间隔仍固定 60s，由 githubleak 的 31s 下限兜底，避免打爆 search 配额。
-	if active.IntervalSeconds > 0 {
-		settings.PollIntervalSeconds = active.IntervalSeconds
+	if gv.IntervalSeconds > 0 {
+		settings.PollIntervalSeconds = gv.IntervalSeconds
 	}
 	// 高级误报治理与动态规则（gitleaks 社区规则导入产物）。
 	// ExtraRulesPath 缺省指向仓库内规则文件，存在才生效，缺失只记日志不报错。
-	settings.RepoMaxAgeDays = active.RepoMaxAgeDays
-	settings.LookbackDays = active.LookbackDays
-	settings.BoilerplateRepos = active.BoilerplateRepos
-	settings.MaxBlobRescansPerRule = active.MaxBlobRescansPerRule
-	settings.BlobRescan = &active.BlobRescan
-	settings.NotifyEnabled = &active.NotifyEnabled
-	settings.ExtraRulesPath = active.ExtraRulesPath
+	settings.RepoMaxAgeDays = gv.RepoMaxAgeDays
+	settings.LookbackDays = gv.LookbackDays
+	settings.BoilerplateRepos = gv.BoilerplateRepos
+	settings.MaxBlobRescansPerRule = gv.MaxBlobRescansPerRule
+	settings.BlobRescan = &gv.BlobRescan
+	settings.NotifyEnabled = &gv.NotifyEnabled
+	settings.ExtraRulesPath = gv.ExtraRulesPath
 	if settings.ExtraRulesPath == "" {
 		settings.ExtraRulesPath = defaultExtraRulesPath
 	}
