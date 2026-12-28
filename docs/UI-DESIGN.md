@@ -908,6 +908,32 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
   `DELETE /api/tasks/:id`（`frontend/src/api/tasks.ts:290-303`）；完成后失效列表查询，toast 汇总
   "成功 X · 失败 Y"，失败的行保留选中。不新增批量后端接口（P1 不改后端契约）。
 
+**任务详情页签去重 `/tasks/:id`（✅ 2026-12-28 登记；信息收集重设计 C 项，只动前端、不改既有接口）**
+
+- **删除「爬虫」页签**：与「URL」是同一份数据——URL 是 crawler 记录按 `data->>'url'` 去重的派生视图
+  （`repo/result_repo.go` `ListURLsByTask`），爬虫表独有的「目标」列并进 URL 表。
+- **URL 表**列＝URL（外链过 `safeExternalURL`）｜方法｜状态码｜类型｜长度｜目标｜时间。状态码、类型
+  改为 camelCase 与展平 snake_case 双键读取（katana 纯文本行回退只写 URL，无状态码的行三列显「-」
+  是数据现状，不是渲染丢失）。
+- **「端口」与「Web服务」合并为「端口与服务」**一个页签（`?tab` 无 URL 状态，页签 id 仍为 `port`），
+  上下两段，功能一条不丢、接口一处不改：
+  - 上段「端口」＝按 IP 聚合表（IP｜端口｜服务｜时间）＋ 新增「Web 服务」列：该 IP 的端口结果
+    services 含 http/https 类标签（`internal/recon/portscan` `GuessService` 口径）时标「是」，否则「—」。
+    本段不做行多选（行键是 IP 而非结果 ID，多选了也无法批量删除）。
+  - 下段「Web 服务」＝原 Web 服务表整体平移（URL｜标题｜状态码｜Server｜技术栈｜指纹｜时间），
+    独立分页与多选；工具栏「批量删除」作用于下段选中行。搜索框对两段同时生效。
+  - 计数徽标取端口结果数（`stats.port`），下段标题在 `stats.service > 0` 时附计数；统计失败不显示数字。
+- **不设「来源」列**（设计文本原要求爬虫/目录扫描/敏感信息三态）：URL 视图的数据源只有 crawler 记录
+  （`ListURLsByTask` 只查 `type='crawler'`），来源恒为「爬虫」无信息量；目录扫描、敏感信息保留独立页签。
+  待后端把 URL 视图扩成多源后再补此列（涉及 `ListURLsByTask` 与 `StatsByTask` 的 `url` 口径，另行登记）。
+- **显隐与徽标**：`tabScanSources` 删 `crawler`、`service` 两项；`url` 源收敛为 `['crawler']`
+  （与数据源一致，开目录扫描不再展示恒空的 URL 页签）；`port` 源并入 service 的取值收敛为
+  `['port_scan', 'fingerprint']`（端口段只由端口扫描落库，Web 服务段来自指纹识别）。
+- **深链兼容**：`TaskAssetsView` 的「查看原始结果」按 stats 键跳页签，`crawler`→`url`、`service`→`port`
+  在 `onOpenTab` 处映射，旧键不会落到不存在的页签。
+- **导出不变**：CSV 按当前页签 type 原样透传（`url`＝WIH 接口候选记录、`port`＝端口原始记录，现状口径），
+  XLSX 全维度工作簿不受影响。`CrawlerResultsTable` 组件随页签删除，其余结果表不动。
+
 ### 6.10 资产搜索 `/assets`（🔶 P2 规格，未实现；ARL 对齐见 arl-baseline §2「12 维资产视图」「四档范围检索」行 ＋ §5 步骤 5）
 
 **目标**：资产页签集合与 ARL 12 维一一对应（契约 §6 P2 出口标准），范围检索从"只能按项目筛"扩为四档。

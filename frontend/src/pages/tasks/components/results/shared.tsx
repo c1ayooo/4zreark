@@ -29,7 +29,8 @@ export interface ResultsTableCtx {
   onViewVuln: (vuln: Record<string, unknown>) => void
 }
 
-// antd Table 公共包装：行选择/服务端分页/加载文案在各结果表间保持一致
+// antd Table 公共包装：行选择/服务端分页/加载文案在各结果表间保持一致。
+// selectable=false 关掉多选列（行键不是结果 ID 的聚合表用，选中了也无法批量删除）。
 export function ResultTable({
   ctx,
   rowKey,
@@ -37,6 +38,7 @@ export function ResultTable({
   scrollX,
   emptyText = '暂无数据',
   rowClassName,
+  selectable = true,
 }: {
   ctx: ResultsTableCtx
   rowKey: string
@@ -44,17 +46,22 @@ export function ResultTable({
   scrollX: number
   emptyText?: string
   rowClassName?: (record: Record<string, unknown>) => string
+  selectable?: boolean
 }) {
   return (
     <Table
       rowKey={rowKey}
       columns={columns}
       dataSource={ctx.results}
-      rowSelection={{
-        selectedRowKeys: ctx.selectedRows,
-        onChange: (keys: React.Key[]) => ctx.onSelectedRowsChange(keys.map(String)),
-        columnWidth: 48,
-      }}
+      rowSelection={
+        selectable
+          ? {
+              selectedRowKeys: ctx.selectedRows,
+              onChange: (keys: React.Key[]) => ctx.onSelectedRowsChange(keys.map(String)),
+              columnWidth: 48,
+            }
+          : undefined
+      }
       pagination={{
         current: ctx.page,
         pageSize: ctx.pageSize,
