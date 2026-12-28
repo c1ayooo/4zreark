@@ -1,10 +1,11 @@
-import { FileSearch, LayoutDashboard, Radar, Server, ShieldAlert } from 'lucide-react'
+import { FileSearch, LayoutDashboard, MessagesSquare, Radar, Server, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 // 导航模型（docs/UI-DESIGN.md §3，2026-12-25 三层定案；2026-12-27 起工作区与成员页面按
-// arl-baseline 契约 §3 的目标形态重排）：侧栏 5 个模块（单层、不折叠）→ 模块下的工作区
-// （页头 Tab，≥2 个才显示）→ 工作区内的成员页面（页内页签，WorkspaceTabs 由 MainLayout
-// 固定渲染在页头下方）。路由保持原址，只重排导航。
+// arl-baseline 契约 §3 的目标形态重排；2026-12-28 起侧栏第 2 项「对话」独立模块，紧跟
+// 总览排第二个，无工作区——同总览，页头不留页签）：侧栏 6 个模块（单层、不折叠）
+// → 模块下的工作区（页头 Tab，≥2 个才显示）→ 工作区内的成员页面（页内页签，WorkspaceTabs
+// 由 MainLayout 固定渲染在页头下方）。路由保持原址，只重排导航。
 // P1（2026-12-27）：新增 /policies /planning /mcp；/pocs 挪入武器库、/github-leaks 挪入
 // 威胁情报、/vulnerabilities 挪入资产工作区、/users /audit /nodes /queue /tools /settings
 // 归入系统「接入」「运维」两工作区；/seeds /verifications /digital-assets /local-documents
@@ -13,8 +14,9 @@ import type { LucideIcon } from 'lucide-react'
 // 总览没有工作区，不受该规则影响。
 //
 // 模块图标（2026-12-27 重选；lucide 线性，Sidebar 按 20px / 1.5px 描边渲染）：比喻按模块内容选，
-// 且五个剪影互不相像（窗格 / 圆 / 文档 / 盾 / 机柜）——雷达＝发现资产，文件检索＝审读代码，
-// 盾牌警示＝威胁告警（沿用旧盾牌的辨识习惯），机柜＝节点与运维。不用齿轮：它指的是「系统设置」
+// 且六个剪影互不相像（窗格 / 对话气泡 / 圆 / 文档 / 盾 / 机柜）——双向气泡＝对话（与五个既有
+// 模块的实物剪影都不重形），雷达＝发现资产，文件检索＝审读代码，盾牌警示＝威胁告警（沿用
+// 旧盾牌的辨识习惯），机柜＝节点与运维。不用齿轮：它指的是「系统设置」
 // 这一个页面（页头账户菜单里就用它），而「系统」模块还装着 MCP、用户、审计、队列。
 // ScanSearch 与 FileSearch 在 20px 下结构雷同（方框里带放大镜），同列易认错，只取其一。
 
@@ -38,9 +40,9 @@ export interface NavModule {
   id: string
   label: string
   icon: LucideIcon
-  /** 模块落地页（点侧栏模块跳这里）。UI-DESIGN §3 定死五个落地页：总览 /、信息收集
-      /projects、代码审计 /sentinel/repos、威胁情报 /intel、系统 /nodes——系统的落地页
-      保持 /nodes（运维工作区），与其第一个工作区「接入」的落地页 /mcp 不必一致。 */
+  /** 模块落地页（点侧栏模块跳这里）。UI-DESIGN §3 定死六个落地页：总览 /、对话 /chat、
+      信息收集 /projects、代码审计 /sentinel/repos、威胁情报 /intel、系统 /nodes——系统的
+      落地页保持 /nodes（运维工作区），与其第一个工作区「接入」的落地页 /mcp 不必一致。 */
   path: string
   workspaces: NavWorkspace[]
 }
@@ -56,6 +58,16 @@ export const NAV_MODULES: NavModule[] = [
     label: '总览',
     icon: LayoutDashboard,
     path: '/',
+    workspaces: [],
+  },
+  {
+    // 对话独立模块（2026-12-28）：侧栏第 2 项，紧跟总览排第二个；落地页 /chat，
+    // 无工作区（同总览，页头不留页签）。对话是个人数据，所有登录角色可用（visibleModules
+    // 对无工作区模块恒显示，不做角色过滤）。
+    id: 'chat',
+    label: '对话',
+    icon: MessagesSquare,
+    path: '/chat',
     workspaces: [],
   },
   {
@@ -124,9 +136,11 @@ export const NAV_MODULES: NavModule[] = [
         tabs: [{ path: '/sentinel/high-risk', label: '发现', roles: ROLE_ALL }],
       },
       {
-        label: 'AI 对话',
-        path: '/sentinel/chat',
-        tabs: [{ path: '/sentinel/chat', label: 'AI 对话', roles: ROLE_OPS }],
+        // 「AI 对话」已退役为独立模块（侧栏第 2 项「对话」，紧跟总览，落地页 /chat）：技能库顶替
+        // 其工作区席位；旧 /sentinel/chat 深链在 App.tsx 重定向（?tab=skills 分流到这里）。
+        label: '技能库',
+        path: '/sentinel/skills',
+        tabs: [{ path: '/sentinel/skills', label: '技能库', roles: ROLE_OPS }],
       },
     ],
   },
@@ -193,7 +207,7 @@ export function visibleTabs(tabs: NavTab[], role: string): NavTab[] {
 }
 
 /** 按角色过滤后的模块：页面过滤后空工作区丢弃；模块下的工作区全空时整块隐藏
-    （总览没有工作区，恒显示）。 */
+    （总览、对话没有工作区，恒显示）。 */
 export function visibleModules(role: string): NavModule[] {
   return NAV_MODULES.filter((module) => {
     if (module.workspaces.length === 0) return true

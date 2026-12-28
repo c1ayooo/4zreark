@@ -410,7 +410,7 @@ func skillCatalogFooter(currentID string) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n\n【可用审计技能】（按内容信号自动匹配，或由用户手动指定；未注入时按通用审计回答）")
+	b.WriteString("\n\n【可用审计技能】（可由内容信号自动匹配、用户手动指定，或由 AI 按意图加载；未注入时按通用审计回答）")
 	for _, s := range all {
 		mark := " "
 		if s.ID == currentID {
@@ -418,7 +418,7 @@ func skillCatalogFooter(currentID string) string {
 		}
 		b.WriteString("\n" + mark + " " + s.Name + " " + s.Version + "：" + s.Desc)
 	}
-	b.WriteString("\n（带 * 的是本次已注入的检查清单；用户想换领域时，说明哪个技能更合适并提示在输入框左侧切换，不要声称自己能调用工具切换。）")
+	b.WriteString("\n（带 * 的是本次已注入的检查清单；用户想换领域时，说明哪个技能更合适；需要换技能时可用 load_skill 工具按技能 ID 加载，ID 用 sentinel_list_skills 查询，每次对话至多加载一个。）")
 	return b.String()
 }
 

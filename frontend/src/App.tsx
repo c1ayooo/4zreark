@@ -64,8 +64,9 @@ const FingerprintsPage = lazy(() => import('@/pages/fingerprints/FingerprintsPag
 const AuditPage = lazy(() => import('@/pages/audit/AuditPage'))
 const SourcesPage = lazy(() => import('@/pages/sources/SourcesPage'))
 const DictionariesPage = lazy(() => import('@/pages/dictionaries/DictionariesPage'))
-// CommitSentinel 工作台：对话 + 代码审计三页，共用主布局侧栏
-const SentinelChatPage = lazy(() => import('@/pages/sentinel/chat/ChatWorkspace'))
+// 对话独立模块（侧栏第 2 项，紧跟总览）：会话号进 URL（/chat/:id），刷新不丢
+const ChatPage = lazy(() => import('@/pages/chat/ChatPage'))
+// CommitSentinel 工作台：代码审计页，共用主布局侧栏（AI 对话已退役为 /chat）
 const SentinelSkillsPage = lazy(() => import('@/pages/sentinel/skills/SkillsPage'))
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -83,6 +84,15 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 function QueryRedirect({ to }: { to: string }) {
   const location = useLocation()
   return <Navigate to={`${to}${location.search}`} replace />
+}
+
+/** /sentinel/chat 旧地址分流（QueryRedirect 模式）：?tab=skills 是原「技能库」页内页签的
+    深链，改道代码审计「技能库」工作区 /sentinel/skills；其余（对话本体）重定向到独立
+    模块落地页 /chat，query 不保留——/chat 没有 tab 语义。 */
+function SentinelChatRedirect() {
+  const location = useLocation()
+  const tab = new URLSearchParams(location.search).get('tab')
+  return <Navigate to={tab === 'skills' ? '/sentinel/skills' : '/chat'} replace />
 }
 
 /**
@@ -175,6 +185,9 @@ function App() {
               <Route path="/intel" element={<RoleRoute roles={ROLE_ALL}><IntelListPage /></RoleRoute>} />
               <Route path="/intel/:vpId" element={<RoleRoute roles={ROLE_ALL}><IntelDetailPage /></RoleRoute>} />
               <Route path="/watch" element={<RoleRoute roles={ROLE_ALL}><WatchPage /></RoleRoute>} />
+              {/* 对话独立模块（侧栏第 2 项，紧跟总览，所有角色登录即可用）：会话号进 URL，刷新不丢 */}
+              <Route path="/chat" element={<RoleRoute roles={ROLE_ALL}><ChatPage /></RoleRoute>} />
+              <Route path="/chat/:id" element={<RoleRoute roles={ROLE_ALL}><ChatPage /></RoleRoute>} />
               <Route path="/pocs" element={<RoleRoute roles={ROLE_ALL}><POCsPage /></RoleRoute>} />
               {/* 代码审计·提交/发现（原分析结果/分析产物并入：ALL） */}
               <Route path="/sentinel/commits" element={<RoleRoute roles={ROLE_ALL}><SentinelCommitsPage /></RoleRoute>} />
@@ -209,9 +222,10 @@ function App() {
               <Route path="/fingerprints" element={<RoleRoute roles={ROLE_OPS}><FingerprintsPage /></RoleRoute>} />
               <Route path="/dictionaries" element={<RoleRoute roles={ROLE_OPS}><DictionariesPage /></RoleRoute>} />
               <Route path="/sources" element={<RoleRoute roles={ROLE_OPS}><SourcesPage /></RoleRoute>} />
-              {/* CommitSentinel 工作台：数据来自 /api/sentinel/*，必须登录（JWT）；仓库/AI 对话为 OPS */}
+              {/* CommitSentinel 工作台：数据来自 /api/sentinel/*，必须登录（JWT）；仓库/技能库为 OPS。
+                  「AI 对话」退役为独立模块 /chat：旧 /sentinel/chat 重定向（?tab=skills 分流技能库） */}
               <Route path="/sentinel/repos" element={<RoleRoute roles={ROLE_OPS}><SentinelReposPage /></RoleRoute>} />
-              <Route path="/sentinel/chat" element={<RoleRoute roles={ROLE_OPS}><SentinelChatPage embedded /></RoleRoute>} />
+              <Route path="/sentinel/chat" element={<SentinelChatRedirect />} />
               <Route path="/sentinel/skills" element={<RoleRoute roles={ROLE_OPS}><SentinelSkillsPage /></RoleRoute>} />
               {/* 原分析任务并入仓库工作区：旧深链重定向 */}
               <Route path="/sentinel/audit/tasks" element={<Navigate to="/sentinel/repos" replace />} />

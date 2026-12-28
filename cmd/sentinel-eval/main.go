@@ -133,12 +133,18 @@ func main() {
 	}
 
 	cfg := loadConfig(*configPath)
-	evaluator, err := service.NewSentinelEvaluator(
-		cfg.Sentinel, service.EffectiveLLMConfig(context.Background(), cfg.LLM))
+	// 评测器构造内部按 pipeline 用途解析活配置（全局 → pipeline 覆盖层），是唯一的
+	// 解析点；这里传原始配置，不在外层预解析全局（那会让读者误以为 CLI 只认全局）。
+	evaluator, err := service.NewSentinelEvaluator(cfg.Sentinel, cfg.LLM)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化判定器失败: %v\n", err)
 		os.Exit(2)
 	}
+	// 离线评测按 sentinel_eval 记账（线上判定是 sentinel_judge，评测器默认不记）。
+	// 评测 CLI 通常不连库：repo 未初始化时静默跳过，只影响台账不影响评测。
+	evaluator.SetUsageRecorder(func(ctx context.Context, model string, promptTokens, completionTokens int) {
+		service.RecordSentinelEvalUsage(ctx, model, cfg.LLM, promptTokens, completionTokens)
+	})
 
 	samples, err := loadSamples(*dir, *limit)
 	if err != nil {

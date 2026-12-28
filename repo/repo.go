@@ -48,9 +48,12 @@ var requiredTables = []string{
 	// migration_fingerprint_candidates.sql）
 	"icp_queries", "icp_filings", "fingerprint_rules", "fingerprint_candidates",
 	"fingerprint_publish_log",
-	// 提交哨兵域（schema_sentinel.sql）
+	// 提交哨兵域（schema_sentinel.sql；chat_tool_calls 由 migration_chat_module.sql
+	// 建，与 docs/sql/apply_all.sh REQUIRED_TABLES 两处同笔——缺表拒绝启动，
+	// EnsureChatSchema 不为它建表，见 repo/chat_repo.go）
 	"repo", "commit", "judgment", "finding", "artifact",
 	"conversation", "message", "run", "run_event", "attachment", "audit",
+	"chat_tool_calls",
 	// 信息收集计划与 AI 数据面（migration_collection_*.sql）
 	"collection_plans", "collection_stages",
 	"raw_snapshots", "ai_gate_verdicts", "ai_items", "diff_jobs",
