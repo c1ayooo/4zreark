@@ -133,8 +133,9 @@ func main() {
 	}
 
 	cfg := loadConfig(*configPath)
-	evaluator, err := service.NewSentinelEvaluator(
-		cfg.Sentinel, service.EffectiveLLMConfig(context.Background(), cfg.LLM))
+	// 评测器构造内部按 pipeline 用途解析活配置（全局 → pipeline 覆盖层），是唯一的
+	// 解析点；这里传原始配置，不在外层预解析全局（那会让读者误以为 CLI 只认全局）。
+	evaluator, err := service.NewSentinelEvaluator(cfg.Sentinel, cfg.LLM)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化判定器失败: %v\n", err)
 		os.Exit(2)

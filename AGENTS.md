@@ -220,7 +220,7 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 | 渠道（扩展） | `notify_configs` ＋ `user_id` | 空值表示系统级；个人渠道按用户隔离 |
 | 投递记录 | `notify_deliveries` | 规则 × 情报 × 渠道、状态、去重键 |
 | 对话（扩展） | `conversation` ＋ `pinned_at` | 会话置顶时间（timestamptz）；会话列表置顶优先 ＋ 分页搜索（`ListConversationPage`，索引 `conversation_user_pin_idx`） |
-| 工具调用台账 | `chat_tool_calls` | 对话模块每次工具调用的参数（jsonb，12KB 截断）、结果文本、状态（running/ok/error/pending_confirm/denied）、耗时、会话与用户；行 id 即对外 call_id（SSE `tool.*` 事件与 confirm 端点按行定位）；不带外键；进启动自检必需表（`repo/repo.go` requiredTables ＋ `apply_all.sh` REQUIRED_TABLES 两处同笔），缺表拒绝启动 |
+| 工具调用台账 | `chat_tool_calls` | 对话模块每次工具调用的参数（jsonb，12KB 截断）、结果文本、状态（running/ok/error/pending_confirm/executing/denied；executing＝确认已原子认领、执行中的瞬态，终态不可改写）、耗时、会话与用户；行 id 即对外 call_id（SSE `tool.*` 事件与 confirm 端点按行定位）；不带外键；进启动自检必需表（`repo/repo.go` requiredTables ＋ `apply_all.sh` REQUIRED_TABLES 两处同笔），缺表拒绝启动 |
 | 用量归属（扩展） | `llm_usage` ＋ `user_id`、`conversation_id` | 非对话调用两列写空串（统计口径 `= ''` 即非对话）；对话按用户与会话归账，purpose='chat' 是每日 token 额度（`chat.assistant.daily_token_quota`，默认 200000）的口径 |
 
 既有表里 24 位十六进制 `oid` 与 `bigserial` 两种主键并存，不动；**新增表一律 `bigserial`**。

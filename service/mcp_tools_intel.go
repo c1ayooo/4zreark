@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -848,7 +849,7 @@ func (s *MCPService) intelStats(ctx context.Context) *mcpToolResult {
 		"archived_valid":    st.ArchivedValid,
 		"archived_t4":       st.MaturityT4,
 		"archived_t3":       st.MaturityT3,
-		"archive_mb":        float64(st.ArchiveBytes) / (1 << 20) * 100 / 100,
+		"archive_mb":        math.Round(float64(st.ArchiveBytes)/(1<<20)*100) / 100, // 保留两位小数
 		"kev":               st.KEV,
 		"poison_warning":    st.PoisonWarning,
 		"noise_intercepted": intercepted,

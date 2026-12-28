@@ -380,15 +380,6 @@ export interface ImportSkillResult {
 
 export const chatApi = {
   /**
-   * 会话列表（旧形状，仅 /sentinel/chat 时代的组件兼容用）：无参、只回第一页 items。
-   * /chat 页面请用 listConversationPage（带 q / page / page_size 与 total）。
-   */
-  listConversations: () =>
-    api
-      .get<unknown, ConversationPageResponse>('/chat/conversations')
-      .then((r) => r.data?.items ?? []),
-
-  /**
    * 会话列表（分页版，/chat 页面用）：q 标题检索、置顶优先、组内 updated_at 倒序。
    * 默认 page=1、page_size=100（与旧脚本「最多 100 条」对齐），上限 100。
    */
@@ -428,11 +419,6 @@ export const chatApi = {
   rename: (id: string, title: string) =>
     api
       .patch<unknown, ApiResponse<Conversation>>(`/chat/conversations/${id}`, { title })
-      .then((r) => r.data),
-
-  setSkill: (id: string, skillId: string) =>
-    api
-      .patch<unknown, ApiResponse<Conversation>>(`/chat/conversations/${id}`, { skill_id: skillId })
       .then((r) => r.data),
 
   setPinned: (id: string, pinned: boolean) =>

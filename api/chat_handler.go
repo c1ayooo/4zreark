@@ -195,7 +195,9 @@ func (h *ChatHandler) StreamMessage(c *gin.Context) {
 	// 不会出现「handler 已返回还写 ResponseWriter」的竞态。
 	hbStop := make(chan struct{})
 	hbDone := make(chan struct{})
-	go func() {
+	// 经 service.GoSafe 启动（章程 §6.1）。内层保留静默 recover：写已断开的连接
+	// 属预期内，不必每次打堆栈；GoSafe 是章程要求的统一兜底。
+	service.GoSafe("chat-sse-heartbeat", func() {
 		defer close(hbDone)
 		defer func() { _ = recover() }() // 写已断开的连接可能 panic，吞掉即可
 		t := time.NewTicker(15 * time.Second)
@@ -213,7 +215,7 @@ func (h *ChatHandler) StreamMessage(c *gin.Context) {
 				wmu.Unlock()
 			}
 		}
-	}()
+	})
 	defer func() {
 		close(hbStop)
 		<-hbDone
@@ -254,7 +256,7 @@ func (h *ChatHandler) StreamMessage(c *gin.Context) {
 // 落库，可整条重试。
 func streamErrorHint(err error) string {
 	if errors.Is(err, service.ErrChatQuotaExceeded) {
-		return "本轮消息未保存：超额请求在入口即被拒绝，不会写入会话；明天额度恢复或管理员在「设置 → 对话助手」调整后可重新发送"
+		return "本轮消息未保存：超额请求在入口即被拒绝，不会写入会话；明天额度恢复或管理员在「设置 → 情报凭据 → 对话助手」调整后可重新发送"
 	}
 	return "模型配置在「设置 → 模型接入」；会话与消息已保存，可直接重试"
 }

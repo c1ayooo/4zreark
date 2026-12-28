@@ -138,8 +138,12 @@ func (s *SentinelChatService) Chat(ctx context.Context, req ChatRequest) (*ChatR
 		reply.CompletionTokens = out.ResponseMeta.Usage.CompletionTokens
 	}
 	// 统一用量记账：这条端点的模型调用按 purpose='chat' 落 llm_usage。
-	// conversation_id 恒空串（无会话）；user_id 从请求上下文取（handler 经
-	// WithMCPUserID 注入时非空，否则空串——账号归属按现状，不因记账改变鉴权语义）。
+	// conversation_id 恒空串（无会话）。user_id 取请求上下文里的身份——本端点的
+	// handler 刻意不注入（全仓的 WithMCPUserID 注入点只在 /api/chat 会话路径），
+	// 所以这条路径恒为空串、不进任何用户的每日额度口径。这是有意的现状而非遗漏：
+	// 旧单轮端点定案不设额度闸（方案 §2.6），而额度按 user_id 统计，一旦归属到用户
+	// 就等于间接施闸；代价是这部分用量无法按用户审计。要让旧端点进额度口径，需先
+	// 改定案，再在 api/sentinel_chat_handler.go 注入身份。
 	if reply.PromptTokens > 0 || reply.CompletionTokens > 0 {
 		chatRecordLLMUsage(ctx, cfg, cfg.Model, reply.PromptTokens, reply.CompletionTokens,
 			MCPUserIDFromCtx(ctx), "")

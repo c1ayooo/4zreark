@@ -112,6 +112,10 @@ var chatRecordLLMUsage = func(_ context.Context, cfg config.LLMConfig, modelName
 // chatSupportsTools 判定当前模型配置能否驱动工具循环（方案 §2.9）：读设置记录的
 // supports_tools 探测结论；未探测（无库记录或 flag 为 nil）时就地轻量探测一次，
 // 进程内缓存 10 分钟。false ⇒ 对话退回纯文本，页面提示分开（未配密钥是另一种错）。
+//
+// 已知口径缺口（终审意见，待按用途分列探测结论）：存库旗标由「模型接入」页的测试
+// 按钮探得，探测的是全局配置；chat 用途覆盖指向另一网关时两者可能不一致——全局
+// 不支持而覆盖支持 ⇒ 对话被锁在纯文本，反向 ⇒ 进循环后工具静默不触发。
 var chatSupportsTools = func(ctx context.Context, cfg config.LLMConfig) bool {
 	if rec, found, err := loadLLMRecord(ctx); err == nil && found && rec != nil && rec.SupportsTools != nil {
 		return *rec.SupportsTools

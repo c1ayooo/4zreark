@@ -212,13 +212,20 @@ func (s *ChatSessionService) ConfirmToolCall(ctx context.Context, convID, userID
 		return nil, errors.New("该工具调用不在待确认状态（可能已执行、已拒绝或仍在执行中）")
 	}
 
+	// 认领成功后的复核、执行与收尾不随请求取消（终审意见）：用户点完确认立刻断开时，
+	// 请求 ctx 被取消会让 Dispatch 半途而废、台账行永久停在 executing（不可再确认、
+	// 无回执）。这里改用带墙钟上限的独立 ctx（与 runChat persist 的 Background 纪律
+	// 同款），已认领的操作一定走完。
+	dctx, cancelRun := context.WithTimeout(context.Background(), chatRunTimeout)
+	defer cancelRun()
+
 	deny := func(reason string) (*repo.ChatToolCall, error) {
-		if cErr := ledger.Confirm(ctx, callID, convID, userID, repo.ChatToolCallDenied, reason); cErr != nil {
+		if cErr := ledger.Confirm(dctx, callID, convID, userID, repo.ChatToolCallDenied, reason); cErr != nil {
 			return nil, cErr
 		}
 		row.Status = repo.ChatToolCallDenied
 		row.ResultText = reason
-		s.appendToolReceiptMessage(ctx, convID, row, reason, reason)
+		s.appendToolReceiptMessage(dctx, convID, row, reason, reason)
 		return row, fmt.Errorf("%w：%s", ErrChatConfirmDenied, reason)
 	}
 
@@ -227,8 +234,8 @@ func (s *ChatSessionService) ConfirmToolCall(ctx context.Context, convID, userID
 		return deny("工具已下线或不存在，无法确认执行")
 	}
 	caller := newChatCaller(role, username, userID, convID)
-	st := chatAssistantSettingsOf(ctx)
-	switches, _ := switchMap(ctx)
+	st := chatAssistantSettingsOf(dctx)
+	switches, _ := switchMap(dctx)
 	if allow, reason := chatWriteGateCheck(caller, h, st, switches); !allow {
 		return deny(reason)
 	}
@@ -238,14 +245,14 @@ func (s *ChatSessionService) ConfirmToolCall(ctx context.Context, convID, userID
 
 	// 执行：ctx 身份照循环口径注入（intel 工具的用户维度分支依赖它）；args 一律
 	// 取台账行原值——本方法签名没有参数入口，请求体进不到这里。
-	dctx := WithMCPUserID(ctx, userID)
+	dctx = WithMCPUserID(dctx, userID)
 	res := chatDispatch(dctx, s.mcp, caller, row.ToolName, row.Args)
 	out, errMsg, isErr := chatToolResultText(res)
 	status := repo.ChatToolCallOK
 	if isErr {
 		status = repo.ChatToolCallError
 	}
-	if err := ledger.Confirm(ctx, callID, convID, userID, status, chatTruncateBytes(out, chatToolPayloadMaxBytes)); err != nil {
+	if err := ledger.Confirm(dctx, callID, convID, userID, status, chatTruncateBytes(out, chatToolPayloadMaxBytes)); err != nil {
 		return nil, err
 	}
 	row.Status = status
@@ -253,7 +260,7 @@ func (s *ChatSessionService) ConfirmToolCall(ctx context.Context, convID, userID
 	row.Error = errMsg
 	now := time.Now()
 	row.ConfirmedAt = &now
-	s.appendToolReceiptMessage(ctx, convID, row, out, errMsg)
+	s.appendToolReceiptMessage(dctx, convID, row, out, errMsg)
 	return row, nil
 }
 
@@ -284,7 +291,10 @@ func (s *ChatSessionService) DenyToolCall(ctx context.Context, convID, userID st
 		return nil, errors.New("该工具调用不在待确认状态（可能已执行、已拒绝或仍在执行中）")
 	}
 	const reason = "用户在确认卡选择拒绝执行"
-	if err := ledger.Deny(ctx, callID, convID, userID, reason); err != nil {
+	// 收尾不随请求取消（与 ConfirmToolCall 同纪律）：拒绝是收敛操作，行状态一定要落成 denied。
+	dctx, cancelRun := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRun()
+	if err := ledger.Deny(dctx, callID, convID, userID, reason); err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
 			// 并发输家：Get 时还是 pending_confirm，条件更新时已被确认/拒绝抢先。
 			return nil, errors.New("该工具调用不在待确认状态（可能已执行、已拒绝或仍在执行中）")
@@ -297,7 +307,7 @@ func (s *ChatSessionService) DenyToolCall(ctx context.Context, convID, userID st
 	// 与 confirm 成功路径的返回口径一致（handler 原样序列化给前端）。
 	now := time.Now()
 	row.ConfirmedAt = &now
-	s.appendToolReceiptMessage(ctx, convID, row, reason, reason)
+	s.appendToolReceiptMessage(dctx, convID, row, reason, reason)
 	return row, nil
 }
 
@@ -305,8 +315,10 @@ func (s *ChatSessionService) DenyToolCall(ctx context.Context, convID, userID st
 // key 不绑定资产组（ProjectID=nil），项目维度工具的台账 args 必须显式带合法
 // project_id（>0），与工具内部 resolveKeyProject 的拒绝语义一致（mcp_service.go
 // 「未绑定资产组的 API key 需要显式传 project_id」）。判定依据＝注册表 InputSchema
-// 是否声明 project_id（写工具口径下，声明者全部走 resolveKeyProject 严格语义，
-// optionalProject 的可选 project_id 只出现在只读列表工具上，不进确认流）。
+// 是否声明 project_id。注意本复核严于工具本体：受控工具里 recheck_assets、
+// update_enterprise_settings 在 Dispatch 内走的是 optionalProject 弱语义（可不传），
+// 但 confirm 侧只要 InputSchema 声明了 project_id 就一律要求显式合法——方向是
+// fail-closed，不会放过工具本体更严的拒绝。
 // 这里提前拦是为了把边界拒绝记成 denied；Dispatch 内工具层还会再查一次（双保险）。
 func chatConfirmProjectBoundary(h mcpToolHandler, args json.RawMessage) error {
 	props, _ := h.Tool.InputSchema["properties"].(map[string]any)

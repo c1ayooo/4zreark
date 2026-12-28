@@ -1,6 +1,6 @@
 package service
 
-// 用途覆盖接线用例（终审缺陷回帰护栏）：intel_report / pipeline 两个用途此前
+// 用途覆盖接线用例（终审缺陷回归护栏）：intel_report / pipeline 两个用途此前
 // 「能存、能展示、但没有运行时消费点」，配置了永不生效。本文件钉死三件事：
 //  1. 两条用途解析缝各自只吃自己的覆盖（pipeline ≠ intel_report ≠ 全局）；
 //  2. 深审链的 ≥8192 输出下限在 pipeline 覆盖之后套用（plan §2.9 口径）；

@@ -259,22 +259,32 @@ export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => voi
 
   // 清空单个用途的已存密钥：整组载荷里对该用途带 clear_key（其余用途原样回传），
   // 全局密钥不受影响；成功后直接写入返回视图，草稿随之重建。
-  const clearPurposeKey = (key: string) => {
+  const clearPurposeKey = async (key: string) => {
+    if (busy) return // 保存/测试进行中不交错提交（后端按整组替换保存，后写覆盖先写）
     const payload = buildPayload()
     const target = payload.purposes?.[key]
     if (!target) return
-    llmApi
-      .save({
+    // 保存是整组替换：这一下会把当前全部草稿（含未保存的全局改动与其他用途）一并落库，
+    // 所以必须先确认——不能替用户悄悄保存他以为还在草稿态的改动。
+    const label = PURPOSE_DEFS.find((p) => p.key === key)?.label ?? key
+    const ok = await confirm({
+      title: `清空「${label}」的已存密钥？`,
+      description:
+        dirtyCount > 0
+          ? `模型接入是整组保存：确认后会同时保存当前 ${dirtyCount} 项未保存改动。`
+          : '只清除该用途的已存密钥，使其回退为沿用全局密钥。',
+    })
+    if (!ok) return
+    try {
+      const v = await llmApi.save({
         ...payload,
         purposes: { ...payload.purposes, [key]: { ...target, api_key: '', clear_key: true } },
       })
-      .then((v) => {
-        toast({ title: '已清空该用途密钥' })
-        queryClient.setQueryData(['llm-settings'], v)
-      })
-      .catch((err: unknown) => {
-        toast({ title: `清空密钥失败：${getErrorMessage(err)}`, variant: 'destructive' })
-      })
+      toast({ title: '已清空该用途密钥' })
+      queryClient.setQueryData(['llm-settings'], v)
+    } catch (err: unknown) {
+      toast({ title: `清空密钥失败：${getErrorMessage(err)}`, variant: 'destructive' })
+    }
   }
 
   // 能力徽标的当前结论：本次测试结果优先（探测写库是异步旁路，view 要等下一次

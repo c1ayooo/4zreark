@@ -179,7 +179,7 @@ func checkChatDailyQuota(ctx context.Context, userID string) (int64, int64, erro
 	}
 	if used >= cfg.DailyTokenQuota {
 		return used, cfg.DailyTokenQuota, fmt.Errorf(
-			"%w（已用 %d / 上限 %d），请明天再试或联系管理员在「设置 → 对话助手」中调整",
+			"%w（已用 %d / 上限 %d），请明天再试或联系管理员在「设置 → 情报凭据 → 对话助手」中调整",
 			ErrChatQuotaExceeded, used, cfg.DailyTokenQuota)
 	}
 	return used, cfg.DailyTokenQuota, nil

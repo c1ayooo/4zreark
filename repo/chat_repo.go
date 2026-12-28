@@ -138,11 +138,8 @@ type SkillUsageBySkill struct {
 type ChatRepo interface {
 	EnsureChatSchema(ctx context.Context) error
 
-	ListConversations(ctx context.Context, userID string, limit int) ([]ChatConversation, error)
-	// ListConversationPage 是对话独立模块的列表查询：q 按标题模糊检索、
-	// 置顶优先（组内 updated_at desc）、分页并返回匹配总数。旧三参
-	// ListConversations 签名与行为原样冻结（唯一调用点在 service 层，
-	// 由对话模块批次切换到本方法），两者并存不是疏漏。
+	// ListConversationPage 是会话列表的唯一查询：q 按标题模糊检索、
+	// 置顶优先（组内 updated_at desc）、分页并返回匹配总数。
 	ListConversationPage(ctx context.Context, userID, q string, page, pageSize int) ([]ChatConversation, int64, error)
 	CreateConversation(ctx context.Context, c *ChatConversation) (*ChatConversation, error)
 	GetConversation(ctx context.Context, id, userID string) (*ChatConversation, error)
@@ -277,35 +274,6 @@ func (r *chatRepo) EnsureChatSchema(ctx context.Context) error {
 	return nil
 }
 
-func (r *chatRepo) ListConversations(ctx context.Context, userID string, limit int) ([]ChatConversation, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	rows, err := r.r.pool.Query(ctx, `
-select c.id, c.user_id, c.title, c.commit_id, c.skill_id, c.model,
-       (select count(*) from message m where m.conversation_id = c.id) as message_count,
-       c.created_at, c.updated_at
-  from conversation c
- where c.user_id = $1
- order by c.updated_at desc
- limit $2`, userID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make([]ChatConversation, 0, 16)
-	for rows.Next() {
-		var c ChatConversation
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Title, &c.CommitID, &c.SkillID, &c.Model,
-			&c.MessageCount, &c.CreatedAt, &c.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
 // ListConversationPage 按页返回当前用户的会话列表：置顶优先（组内 updated_at desc）、
 // q 按标题模糊检索（通配符已转义）、附带匹配总数供前端算页码。
 // 检索暂不上 pg_trgm，单用户会话量级下 ILIKE 够用（plan §2.8 定案，实测慢再补）。
@@ -314,7 +282,7 @@ func (r *chatRepo) ListConversationPage(ctx context.Context, userID, q string, p
 		page = 1
 	}
 	if pageSize <= 0 || pageSize > 100 {
-		pageSize = 50
+		pageSize = 100 // 与服务层定案的默认页大小一致
 	}
 	pattern := ""
 	if strings.TrimSpace(q) != "" {
