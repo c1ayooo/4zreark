@@ -97,7 +97,8 @@ collection:
 node:
   id: ""                    # 节点唯一标识，默认取 name（同机多节点时必须显式区分）
   name: ""                  # 展示名，默认取 hostname
-  role: "master"
+  role: "master"            # master 与 all 同为控制面（行为等价）；worker 是数据面
+  local_scan: true          # 控制面是否在本机执行扫描：默认开（注册本机节点＋无远程节点时本地兜底）；显式 false 只派远程
   platform_url: ""          # worker 必填：https://master:9443
   token: ""                 # worker 必填：平台签发的节点密钥（可吊销）
   platform_ca: ""           # worker 可选：节点网关自签证书路径；一键部署会自动写入

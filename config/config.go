@@ -404,7 +404,7 @@ var DefaultNodeCapabilities = []string{
 }
 
 // NodeConfig 描述当前进程在集群里的身份。
-// master/all 连接 PostgreSQL 并持有扫描队列；
+// master/all 同为控制面（行为等价），连接 PostgreSQL 并持有扫描队列；
 // worker 只用 PlatformURL + Token 连平台，不接触数据库账号。
 type NodeConfig struct {
 	ID                string   `mapstructure:"id"`
@@ -427,6 +427,9 @@ type NodeConfig struct {
 	Capabilities      []string `mapstructure:"capabilities"`
 	MaxTasks          int      `mapstructure:"max_tasks"`
 	HeartbeatInterval int      `mapstructure:"heartbeat_interval"`
+	// LocalScan 控制面是否在本机执行扫描（本机自动节点）。指针 + LocalScanEnabled()
+	// 是为了区分「未配置（默认开）」与「显式 false（关闭本机执行，回退纯派单）」。
+	LocalScan *bool `mapstructure:"local_scan"`
 }
 
 // Normalize 填充节点默认值。必须在启动时调用一次。
@@ -465,6 +468,14 @@ func (n *NodeConfig) RunsControlPlane() bool {
 // RunsScanner 表示当前进程是否启动扫描 worker。
 func (n *NodeConfig) RunsScanner() bool {
 	return n.Role == NodeRoleAll || n.Role == NodeRoleWorker
+}
+
+// LocalScanEnabled 表示控制面是否在本机执行扫描（本机自动节点）。
+// 未配置默认开启：控制面启动即注册本机节点并启用本地回退；
+// 显式 false 关闭本机执行，进程退回纯派单（等价旧行为的 master）。
+// worker 恒为 false——worker 本来就只通过节点网关接单。
+func (n *NodeConfig) LocalScanEnabled() bool {
+	return n.RunsControlPlane() && (n.LocalScan == nil || *n.LocalScan)
 }
 
 // 说明：历史上的 log.*（slog 默认行为接管，无读者）与 alert.*（通知已迁移
@@ -741,6 +752,16 @@ func applyNodeEnv(c *Config) {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.Node.HeartbeatInterval = n
 		}
+	}
+	// 本机扫描开关：环境变量显式给值时才能覆盖 yaml 的默认开；
+	// 不设则保持 LocalScan==nil（LocalScanEnabled 视为开启）。
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ZRE_NODE_LOCAL_SCAN"))) {
+	case "1", "true", "yes", "on":
+		v := true
+		c.Node.LocalScan = &v
+	case "0", "false", "no", "off":
+		v := false
+		c.Node.LocalScan = &v
 	}
 }
 

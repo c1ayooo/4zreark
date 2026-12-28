@@ -42,7 +42,7 @@ type NodeRepo interface {
 
 type nodeRepo struct{ r *Repo }
 
-const nodeColumns = `id, node_id, name, description, type, status, ip, port, version,
+const nodeColumns = `id, node_id, name, description, type, status, is_local, ip, port, version,
 	capabilities, max_tasks, current_tasks, system_info, last_heartbeat,
 	heartbeat_interval, tags, token_hash, revoked_at, created_at, updated_at`
 
@@ -52,6 +52,7 @@ var nodeUpdatable = map[string]string{
 	"description":        "description",
 	"type":               "type",
 	"status":             "status",
+	"is_local":           "is_local", // 只有本机运行时注册路径会写；API 层已 delete 该字段
 	"ip":                 "ip",
 	"port":               "port",
 	"version":            "version",
@@ -96,7 +97,7 @@ func scanNode(row pgx.Row) (*models.ScannerNode, error) {
 		created  time.Time
 		updated  time.Time
 	)
-	err := row.Scan(&hexID, &n.NodeID, &n.Name, &n.Description, &nodeType, &status, &n.IP, &n.Port,
+	err := row.Scan(&hexID, &n.NodeID, &n.Name, &n.Description, &nodeType, &status, &n.IsLocal, &n.IP, &n.Port,
 		&n.Version, &n.Capabilities, &n.MaxTasks, &n.CurrentTasks, &infoB, &beat,
 		&n.HeartbeatInterval, &n.Tags, &n.TokenHash, &revoked, &created, &updated)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -140,8 +141,8 @@ func (r *nodeRepo) Create(ctx context.Context, n *models.ScannerNode) error {
 
 	_, err = r.r.pool.Exec(ctx,
 		`insert into scanner_nodes (`+nodeColumns+`)
-		 values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
-		n.ID.Hex(), n.NodeID, n.Name, n.Description, string(n.Type), string(n.Status), n.IP, n.Port,
+		 values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+		n.ID.Hex(), n.NodeID, n.Name, n.Description, string(n.Type), string(n.Status), n.IsLocal, n.IP, n.Port,
 		n.Version, textArray(n.Capabilities), n.MaxTasks, n.CurrentTasks, info,
 		timeToPG(n.LastHeartbeat), n.HeartbeatInterval, textArray(n.Tags),
 		n.TokenHash, timeToPGPtr(n.RevokedAt), n.CreatedAt.UTC(), n.UpdatedAt.UTC())

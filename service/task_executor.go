@@ -190,9 +190,9 @@ type TaskExecutor struct {
 	resultService resultStore
 	assets        assetStore
 	jobs          repo.JobRepo
-	// dispatcher 非空时，本执行器是 master：River Work 把任务推给远程 worker，而不是本地跑。
+	// dispatcher 非空时，本执行器是控制面：River Work 先把任务推给远程 worker。
 	dispatcher NodeDispatcher
-	// localFallback=true 时（role=all），没有远程节点就退回本地执行。
+	// localFallback=true 时（控制面且 node.local_scan 开启），没有可用远程节点就退回本机执行。
 	localFallback bool
 	remote        bool
 	// workers 是当前并发容量上限（River scan 队列 MaxWorkers 的镜像）。启动时
@@ -255,7 +255,7 @@ func (e *TaskExecutor) SetDispatcher(d NodeDispatcher) {
 	e.dispatcher = d
 }
 
-// SetLocalFallback 在 all 模式下启用：没有已连接的远程节点时退回本机扫描。
+// SetLocalFallback 在控制面且 node.local_scan 开启时启用：没有可用远程节点时退回本机扫描。
 func (e *TaskExecutor) SetLocalFallback(enabled bool) {
 	e.localFallback = enabled
 }
@@ -630,17 +630,44 @@ func (e *TaskExecutor) checkRunningTasks() {
 	}
 }
 
-// noNodeSlowRetryAfter / noNodeSlowRetry 是 master 派单模式下「无可用节点」的
-// 可见化阈值：前几轮每 3 秒快速重试（抓住刚接入的节点）；连续 noNodeSlowRetryAfter
-// 轮仍在等节点，就在任务运行日志与 last_error 里留一条可见的「等待节点」记录，
-// 并放慢到 noNodeSlowRetry 重试一次——此前是无上限的静默 snooze，任务在界面上
-// 永远「等待中」且零日志（2026-12-28 美团实测）。接入节点后下一轮派单成功即恢复。
+// noNodeSlowRetryAfter / noNodeSlowRetry 是「无可用节点」的可见化阈值：前几轮每
+// 3 秒快速重试（抓住刚接入的节点）；连续 noNodeSlowRetryAfter 轮仍在等节点，就在
+// 任务运行日志与 last_error 里留一条可见的「等待节点」记录，并放慢到
+// noNodeSlowRetry 重试一次——此前是无上限的静默 snooze，任务在界面上永远
+// 「等待中」且零日志（2026-12-28 美团实测）。接入节点后下一轮派单成功即恢复。
 const (
 	noNodeSlowRetryAfter = 10
 	noNodeSlowRetry      = 30 * time.Second
 )
 
-// noteNoNodeFailure 记录某任务连续派单失败的轮数（成功派单即清除）。
+// 「暂无可用扫描节点」只在两种走不通的情况下可见（文案与 docs/backend/guide/nodes.md 同笔）：
+//  1. 本机节点被管理员停用且没有可用远程节点（本地回退开启、执行器被置暂停）；
+//  2. 本机扫描被配置显式关闭（node.local_scan=false），只能等远程节点。
+//
+// 派单失败但本机兜底可用时直接回退本地执行——不提示、不计数（本机自动节点后这是常态路径）。
+const (
+	waitNodeLocalDisabled = "暂无可用扫描节点：本机节点已停用且没有可用的远程节点，任务将持续等待；" +
+		"在节点管理页启用本机节点，或接入可用远程节点后自动执行"
+	waitNodeRemoteOnly = "暂无可用扫描节点：本机扫描已关闭（node.local_scan=false），任务将持续等待派发，" +
+		"接入可用远程节点后自动执行"
+)
+
+// shouldFallbackLocal 判定派单失败时本机兜底是否真的可用：
+// localFallback 开启且本机节点未被停用（节点页停用本机节点会把执行器置 paused）。
+func (e *TaskExecutor) shouldFallbackLocal() bool {
+	return e.localFallback && !e.paused.Load()
+}
+
+// noNodeWaitMessage 返回派单失败时的用户可见提示文案。走到这里说明本机兜底不可用，
+// 文案区分「本机被停用」与「本机扫描被配置关闭」两种原因。
+func (e *TaskExecutor) noNodeWaitMessage() string {
+	if e.localFallback {
+		return waitNodeLocalDisabled
+	}
+	return waitNodeRemoteOnly
+}
+
+// noteNoNodeFailure 记录某任务连续派单失败的轮数（成功派单或本机兜底执行即清除）。
 func (e *TaskExecutor) noteNoNodeFailure(taskID string) int64 {
 	if v, ok := e.noNodeFailures.Load(taskID); ok {
 		n := v.(int64) + 1
@@ -653,10 +680,9 @@ func (e *TaskExecutor) noteNoNodeFailure(taskID string) int64 {
 
 // warnWaitingForNode 把「等待节点」写成用户可见的状态：任务运行日志一条 +
 // last_error 字段（任务详情可见）+ 服务端日志一条。只在首轮调用，不刷屏。
-func (e *TaskExecutor) warnWaitingForNode(taskID string) {
+func (e *TaskExecutor) warnWaitingForNode(taskID, msg string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	msg := "暂无可用扫描节点：任务将持续等待派发，接入节点后自动执行（master 部署需接入 worker，单机部署建议 role=all）"
 	if err := e.taskService.AddLogCategory(ctx, taskID, "system", "warn", msg, ""); err != nil {
 		log.Printf("[TaskExecutor] 任务 %s 等待节点日志写入失败: %v", taskID, err)
 	}
@@ -677,13 +703,16 @@ func (e *TaskExecutor) RunScanJob(ctx context.Context, taskID string, riverJobID
 	if e.dispatcher != nil {
 		err := e.runDispatch(ctx, taskID, riverJobID)
 		if errors.Is(err, ErrNoNodeAvailable) {
-			if e.localFallback {
+			if e.shouldFallbackLocal() {
+				// 本机兜底可用：直接本地执行，不算「无节点」。
 				e.noNodeFailures.Delete(taskID)
 				return e.runLocalScan(ctx, taskID, riverJobID)
 			}
+			// 本机兜底不可用（被停用或配置关闭）且没有可用远程节点：
+			// 首轮写可见提示，之后放慢重试，接入节点或启用本机后自动恢复。
 			n := e.noteNoNodeFailure(taskID)
 			if n == 1 {
-				e.warnWaitingForNode(taskID)
+				e.warnWaitingForNode(taskID, e.noNodeWaitMessage())
 			}
 			if n >= noNodeSlowRetryAfter {
 				return river.JobSnooze(noNodeSlowRetry)
@@ -733,6 +762,8 @@ func (e *TaskExecutor) runLocalScan(ctx context.Context, taskID string, riverJob
 	}
 
 	// 节点被管理员停用或并发已满：把作业 snooze 回队列，不占用也不丢失。
+	// 派单失败＋本机被停用的场景在 RunScanJob 里已提前拦下并写可见提示；
+	// 这里只剩竞态窗口内的静默兜底（暂停状态在检查后才生效）。
 	if e.paused.Load() {
 		return river.JobSnooze(2 * time.Second)
 	}

@@ -242,6 +242,7 @@ func (h *NodeHandler) UpdateNode(c *gin.Context) {
 	delete(req, "_id")
 	delete(req, "node_id")
 	delete(req, "created_at")
+	delete(req, "is_local") // 本机标记由控制面运行时写入，接口不接受修改
 
 	if err := h.nodeService.UpdateNode(nodeID, req); err != nil {
 		utils.Error(c, utils.ErrCodeInternalError, err.Error())
