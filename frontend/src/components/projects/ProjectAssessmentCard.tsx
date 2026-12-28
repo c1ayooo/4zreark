@@ -152,9 +152,9 @@ export default function ProjectAssessmentCard({ projectId }: { projectId: number
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1 px-4 py-2">
         {statTag('主体', latest.entities)}
         {statTag('数字资产', latest.digital_assets, false,
-          latest.digital_assets > 0 ? () => navigate('/digital-assets') : undefined)}
+          latest.digital_assets > 0 ? () => navigate(`/collection?tab=digital&project_id=${projectId}`) : undefined)}
         {statTag('域名候选', latest.domain_candidates)}
-        {statTag('种子', latest.seeds, false, () => navigate(`/seeds?project_id=${projectId}`))}
+        {statTag('种子', latest.seeds, false, () => navigate(`/collection?tab=targets&project_id=${projectId}`))}
         {statTag('站点', latest.sites, false, () => navigate(`/assets?project_id=${projectId}`))}
         {statTag('风险', latest.risks.length, true, latest.risks.length > 0 ? () => openFirstRiskDrill() : undefined)}
         <span className="text-xs text-muted-foreground">{latest.summary.split('；风险')[0]}</span>

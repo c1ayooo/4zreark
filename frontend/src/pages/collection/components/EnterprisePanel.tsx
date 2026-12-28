@@ -25,12 +25,13 @@ import {
   type EnterpriseProvider,
 } from '@/api/enterprise'
 import { useConfirm } from '@/components/common/confirm-provider'
+import ErrorPanel from '@/components/common/ErrorPanel'
 import { PulseDot } from '@/components/common/PulseDot'
 import { useToast } from '@/components/ui/use-toast'
 import EnterpriseWizard from '@/components/enterprise/EnterpriseWizard'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useCollectionStore } from '@/store/collection'
-import { formatDate } from '@/lib/utils'
+import { cn, formatDate } from '@/lib/utils'
 import { statusTagClass } from '@/components/ui/StatusTag'
 import {
   AlignedAssetsModal,
@@ -41,7 +42,13 @@ import {
   EntityTreeView,
   ImportEntitiesModal,
 } from './modals'
-import { ALL_PROJECTS, resolveEnterpriseProject, useProjectFilter, useProjects } from '../projectFilter'
+import {
+  ALL_PROJECTS,
+  resolveEnterpriseProject,
+  usePatchParams,
+  useProjectFilter,
+  useProjects,
+} from '../projectFilter'
 
 // 采集目标页「企业」页签（UI-DESIGN §6.24 / §6.16）：原 /enterprise「企业身份」页签的整体平移——
 // 实体列表 / 股权树、采集任务、全部弹窗与测绘向导，功能一项不减。候选域名表并入本页
@@ -81,6 +88,11 @@ export default function EnterprisePanel() {
   )
   const ready = resolved !== undefined
   const { projectId, setProjectId } = useProjectFilter(resolved ?? ALL_PROJECTS)
+  const patch = usePatchParams()
+
+  // 候选域名的确认入口在「采集目标」合并表（类型＝企业候选），这里只留一个跳转：带上当前资产组，
+  // 清掉分页与搜索，不让上一次的筛选把候选藏起来
+  const goCandidates = () => patch({ tab: 'targets', type: 'enterprise', status: null, q: null, page: null })
 
   const [q, setQ] = useState('')
   // 防抖后才是真正发请求的关键词：逐键输入不再每字符打一次后端
@@ -494,40 +506,60 @@ export default function EnterprisePanel() {
       </div>
 
       {view === 'tree' ? (
-        <div className="rounded-md border p-4">
-          <EntityTreeView
-            entities={treeItems}
-            jobs={jobItems}
-            total={treeTotal}
-            loading={treeList.isLoading}
-          />
-        </div>
+        <>
+          {treeList.isError && (
+            <ErrorPanel error={treeList.error} onRetry={() => treeList.refetch()} title="企业线索加载失败" />
+          )}
+          <div className="rounded-md border p-4">
+            <EntityTreeView
+              entities={treeItems}
+              jobs={jobItems}
+              total={treeTotal}
+              loading={treeList.isLoading}
+            />
+          </div>
+        </>
       ) : (
-        <div className="rounded-md border">
-          <Table<EnterpriseEntity>
-            columns={entityColumns}
-            dataSource={items}
-            rowKey="id"
-            loading={list.isLoading}
-            locale={{ emptyText: '还没有企业线索（手工新建、批量导入或从数据源采集）' }}
-            pagination={{
-              current: page,
-              pageSize: PAGE_SIZE,
-              total,
-              showQuickJumper: true,
-              onChange: (p) => setPage(p),
-            }}
-          />
-        </div>
+        <>
+          {list.isError && (
+            <ErrorPanel error={list.error} onRetry={() => list.refetch()} title="企业线索加载失败" />
+          )}
+          <div className="rounded-md border">
+            <Table<EnterpriseEntity>
+              columns={entityColumns}
+              dataSource={items}
+              rowKey="id"
+              loading={list.isLoading}
+              locale={{ emptyText: '还没有企业线索（手工新建、批量导入或从数据源采集）' }}
+              pagination={{
+                current: page,
+                pageSize: PAGE_SIZE,
+                total,
+                showQuickJumper: true,
+                onChange: (p) => setPage(p),
+              }}
+            />
+          </div>
+        </>
       )}
 
       <div className="rounded-md border">
         <div className="flex items-center justify-between border-b px-4 py-2 text-sm font-medium">
           <span>采集任务</span>
-          <Button type="text" size="small" onClick={() => jobs.refetch()}>
-            <RefreshCw className="mr-1 h-3.5 w-3.5" /> 刷新
-          </Button>
+          <span className="flex items-center gap-2">
+            <Button type="link" size="small" className="px-0" onClick={goCandidates}>
+              候选域名
+            </Button>
+            <Button type="text" size="small" onClick={() => jobs.refetch()}>
+              <RefreshCw className={cn('mr-1 h-3.5 w-3.5', jobs.isFetching && 'animate-spin')} /> 刷新
+            </Button>
+          </span>
         </div>
+        {jobs.isError && (
+          <div className="p-3">
+            <ErrorPanel error={jobs.error} onRetry={() => jobs.refetch()} title="采集任务加载失败" />
+          </div>
+        )}
         <Table<EnterpriseJob>
           columns={jobColumns}
           dataSource={jobItems}

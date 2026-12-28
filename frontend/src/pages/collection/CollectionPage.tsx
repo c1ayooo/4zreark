@@ -37,12 +37,15 @@ export default function CollectionPage() {
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <h1 className="text-xl font-semibold leading-7 text-ink-1">采集目标</h1>
-        <SegmentedControl<CollectionTab>
-          ariaLabel="采集目标页签"
-          value={tab}
-          onChange={setTab}
-          options={tabs.map((t) => ({ value: t.value, label: t.label }))}
-        />
+        {/* 只剩一个可见页签（user/viewer）时不出分段控件——一个选项的分段条只是噪音 */}
+        {tabs.length > 1 && (
+          <SegmentedControl<CollectionTab>
+            ariaLabel="采集目标页签"
+            value={tab}
+            onChange={setTab}
+            options={tabs.map((t) => ({ value: t.value, label: t.label }))}
+          />
+        )}
       </header>
 
       {tab === 'targets' && <TargetsPanel />}

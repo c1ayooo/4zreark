@@ -33,6 +33,11 @@ type QueryClient = ReturnType<typeof useQueryClient>
     cidr / repo / app / dict 后端本就跳过，前端直接不给「采集」按钮 */
 const COLLECTIBLE_KINDS = new Set(['domain', 'company', 'cert'])
 
+/** 这种类的种子有没有收集路径（合并表按它决定「采集」按钮显不显示） */
+export function seedCollectibleKind(kind: string): boolean {
+  return COLLECTIBLE_KINDS.has(kind)
+}
+
 export interface SeedLike {
   id: number
   kind: string
@@ -44,7 +49,7 @@ export interface SeedLike {
 /** 这条种子能不能发起收集：种类有收集路径，且处于启用状态（停用的后端会跳过并提示「已禁用」） */
 export function seedCollectible(seed: SeedLike): boolean {
   const enabled = seed.enabled ?? seed.status === 'enabled'
-  return COLLECTIBLE_KINDS.has(seed.kind) && enabled
+  return seedCollectibleKind(seed.kind) && enabled
 }
 
 export function useSeedDelete() {

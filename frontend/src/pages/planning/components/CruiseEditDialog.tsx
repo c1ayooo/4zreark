@@ -354,7 +354,7 @@ export default function CruiseEditDialog({ cruise, open, onOpenChange }: CruiseE
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {isDeep
-                    ? '每次执行遍历资产组企业线索，逐个错峰启动 BFS 子公司树展开（分支/投资/集团成员 + 数字资产顺带）；任务进度在企业测绘页查看。'
+                    ? '每次执行遍历资产组企业线索，逐个错峰启动 BFS 子公司树展开（分支/投资/集团成员 + 数字资产顺带）；任务进度在采集目标页「企业」页签查看。'
                     : '每次执行遍历资产组企业线索，从数据源拉取 APP / 小程序 / 公众号 / 新媒体；diff 后只把新增上榜送进数字资产候选池，确认后才落名单。'}
                 </div>
               </div>

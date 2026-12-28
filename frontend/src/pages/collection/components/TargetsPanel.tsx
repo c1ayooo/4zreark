@@ -19,6 +19,7 @@ import { ROLE_OPS } from '@/components/layout/nav'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
   seedCollectible,
+  seedCollectibleKind,
   useSeedCollect,
   useSeedDelete,
   useSeedSetEnabled,
@@ -412,18 +413,23 @@ export default function TargetsPanel() {
         const stop = (e: React.MouseEvent) => e.stopPropagation()
         if (t.src === 'seed') {
           const enabled = t.status === 'enabled'
+          // 采集只对有收集路径的三类种子显示（其余后端本就跳过，不给一个永远灰着的按钮）
+          const collectible = seedCollectibleKind(t.kind)
           return (
             <div className="flex items-center gap-0" onClick={stop}>
-              <Button
-                type="link"
-                size="small"
-                className="px-1"
-                disabled={!seedCollectible({ id: Number(t.id), kind: t.kind, status: t.status, project_id: t.project_id })}
-                loading={seedCollect.isPending && seedCollect.variables?.some((s) => s.id === Number(t.id))}
-                onClick={() => collectSeeds([t])}
-              >
-                采集
-              </Button>
+              {collectible && (
+                <Button
+                  type="link"
+                  size="small"
+                  className="px-1"
+                  disabled={!enabled}
+                  title={enabled ? undefined : '停用中的种子不收集，先启用'}
+                  loading={seedCollect.isPending && seedCollect.variables?.some((s) => s.id === Number(t.id))}
+                  onClick={() => collectSeeds([t])}
+                >
+                  采集
+                </Button>
+              )}
               <Button
                 type="link"
                 size="small"
@@ -532,7 +538,7 @@ export default function TargetsPanel() {
       icon={Crosshair}
       title="这里还没有采集目标"
       hints={[
-        '种子在资产组详情的「采集目标」页签添加',
+        '种子在资产组详情页添加',
         '企业候选由「企业」页签的深度采集产出',
         '发现候选由巡航的发现轮产出',
       ]}

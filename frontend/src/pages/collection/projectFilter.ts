@@ -67,9 +67,9 @@ export function useProjectFilter(defaultId: string) {
 
 /**
  * 企业页签的默认资产组（UI-DESIGN §6.24「企业页签不空白」）：
- * ?project_id= 深链优先；否则最近访问的资产组（已删除的组不算）；都没有则第一个资产组；
- * 一个资产组都没有时退回「全部资产组」。清单未回来前返回 undefined——调用方据此先不发请求，
- * 避免「先按全部查一遍、清单回来再按第一个组查一遍」的两次请求。
+ * ?project_id= 深链优先；否则最近访问的资产组（已删除的组不算，「全部资产组」也不算——它不是资产组，
+ * 落到第一个）；都没有则第一个资产组；一个资产组都没有时退回「全部资产组」。清单未回来前返回
+ * undefined——调用方据此先不发请求，避免「先按全部查一遍、清单回来再按第一个组查一遍」的两次请求。
  */
 export function resolveEnterpriseProject(
   raw: string | null,
@@ -78,8 +78,9 @@ export function resolveEnterpriseProject(
   projectsLoaded: boolean
 ): string | undefined {
   if (raw !== null) return raw
-  if (!projectsLoaded) return remembered != null ? String(remembered) : undefined
+  // 记忆是具体的某个组才能在清单回来前直接用；0（全部）或没记忆都要等清单定第一个组
+  if (!projectsLoaded) return remembered ? String(remembered) : undefined
   if (projects.length === 0) return ALL_PROJECTS
-  if (remembered != null && projects.some((p) => p.id === remembered)) return String(remembered)
+  if (remembered && projects.some((p) => p.id === remembered)) return String(remembered)
   return String(projects[0].id)
 }

@@ -1435,7 +1435,8 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
 | `本地文档` | `docs` | `LocalDocumentsPage.tsx` 整体平移（同上） | OPS |
 | `备案查询` | `icp` | `IcpPanel.tsx` | OPS |
 
-- 页面壳 `pages/collection/CollectionPage.tsx`：标题行只有 `h1 采集目标` ＋ 分段控件（无副标题）；页签清单与
+- 页面壳 `pages/collection/CollectionPage.tsx`：标题行只有 `h1 采集目标` ＋ 分段控件（无副标题；当前角色只剩
+  一个可见页签——user/viewer——时分段控件不渲染，一个选项的分段条只是噪音）；页签清单与
   角色档在 `pages/collection/tabs.ts`；URL 里的 `?tab=` 值非法、或当前角色看不到（user/viewer 直敲
   `?tab=enterprise`）都回退默认页签，不改写 URL。
 - 页面路由 `ROLE_ALL`；对 user/viewer 隐藏后四个页签（页内按 `nav.ts` 的 `ROLE_OPS` 过滤），只剩合并表。
@@ -1465,8 +1466,9 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
   警示色，其余描边），发现候选旁附置信度 `NN%`；资产组名可点进详情；创建时间取 `created_at`（三张源表都没有
   `updated_at`，列名不写「更新」）。
 - 操作按行类型渲染（与各源既有 API 一一对应，不新造动作；删除、忽略、拒绝过 `useConfirm`，结果走 toast）：
-  - 种子：采集（`POST /projects/:id/seeds/collect` 单条入队；只对启用中的 域名 / 企业 / 证书组织 显示——其余
-    类型与停用种子后端本就跳过，`service/seed_collection_service.go` `liveCapableKinds`）｜停用 / 启用
+  - 种子：采集（`POST /projects/:id/seeds/collect` 单条入队；只对有收集路径的 域名 / 企业 / 证书组织 三类
+    显示，停用中的种子按钮禁用并提示先启用——其余类型后端本就跳过，`service/seed_collection_service.go`
+    `liveCapableKinds`）｜停用 / 启用
     （`PUT /api/seeds/:id`，✅ 本阶段新增，权限 `seed:write`；`DuePlans` 已按 `s.enabled` 过滤，停用即停止
     按计划展开）｜删除（`DELETE /api/seeds/:id`）。
   - 企业候选：转种子（`candidates/confirm`，按行自己的 `project_id`）｜忽略（`candidates/reject`）；已导入 / 已忽略的行无操作。
@@ -1483,12 +1485,14 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
   「没有匹配的采集目标」＋ 清空筛选，否则「这里还没有采集目标」＋ 打开资产组）。
 
 **企业页签不空白**（`components/EnterprisePanel.tsx`）：保留「全部资产组」跨项目视图；进入页签时默认选中「最近访问的
-资产组」（记忆的组已删除则不算，无记忆则第一个资产组，一个资产组都没有才退回「全部」；`?project_id=` 深链优先，
+资产组」（记忆的组已删除则不算；上次选的是「全部资产组」也不算——它不是资产组，落到第一个；无记忆则第一个
+资产组，一个资产组都没有才退回「全部」；`?project_id=` 深链优先，
 含显式的 `0`），资产组清单回来前不发请求（避免先按全部查一遍再按第一个组查一遍）；选择器改动写回 URL 并记忆。
 采集任务进行中在动作行下方显示进度行：`采集中 N`｜数据源（provider 代号翻成中文名）｜已完成任务数｜已落地
 实体 / 域名数（`enterprise-entities/jobs` 3s 条件轮询，实体列表同周期刷新，数据随采集落地增长；全部终态后轮询
 自动停，并在结束的那一刻补拉一次实体列表，拿到最后一批落地的数据）。「全部资产组」视图下采集任务表多一列
-归属资产组。
+归属资产组；任务卡头部「候选域名」跳到合并表的企业候选分段（带当前资产组，清掉分页与搜索）。实体列表 /
+股权树 / 采集任务加载失败各自给 `ErrorPanel` 重试（AGENTS §6.2 三态显式），总数在失败时显示「—」。
 
 **纪律**：合并表是管理视图，三类数据的写入口仍是各源既有接口（`seed:write` / `digital:write` /
 `asset:write` 权限码不变）；本页不发起对目标的新探测，采集动作只入既有串行队列（硬规则 1、4）。

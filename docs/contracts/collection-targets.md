@@ -30,7 +30,7 @@
 | `/collection?tab=digital` | 数字资产（原 `/digital-assets`） | 仅 ROLE_OPS |
 | `/collection?tab=docs` | 本地文档（原 `/local-documents`） | 仅 ROLE_OPS |
 | `/collection?tab=icp` | 备案查询（原「企业身份」内的 ICP 区） | 仅 ROLE_OPS |
-| `/seeds` | → `/collection?tab=targets` | `QueryRedirect`：保留原 query（`/seeds?project_id=N` → `/collection?tab=targets&project_id=N`） |
+| `/seeds` | → `/collection?tab=targets` | `QueryRedirect`：保留原 query（`/seeds?project_id=N` → `/collection?tab=targets&project_id=N`）；目标自带的键与原 query 同名时以目标为准（按键合并，不是字符串拼接） |
 | `/enterprise` | → `/collection?tab=enterprise` | `App.tsx` 的 `LegacyEnterpriseRedirect`：保留原 query，旧 `?tab=` 值映射 identity→enterprise、digital→digital、docs→docs、icp→icp，非法 / 缺省→enterprise（先删旧 `tab` 再写新值，不会出现两个 `tab`） |
 | `/digital-assets` | → `/collection?tab=digital` | 保留原 query |
 | `/local-documents` | → `/collection?tab=docs` | 保留原 query |
@@ -42,7 +42,9 @@
 - 「最近访问的资产组」记在浏览器本地（zustand persist `collection-storage`）；`?project_id=` 深链优先。
 - 随页面搬家同步改指向的入口：首页资产视角「资产组分布」的种子列（`/seeds?project_id=` →
   `/collection?tab=targets&project_id=`）、巡航页「发现与巡检」的待确认候选列与副标题、发现轮通知的
-  文案与 `link`（`service/discovery_service.go`：`/projects/:id` → `/collection?tab=targets&project_id=:id`）。
+  文案与 `link`（`service/discovery_service.go`：`/projects/:id` → `/collection?tab=targets&project_id=:id`）、
+  资产组详情页 `CollectOverviewCard`（「去确认候选域名」→ `/collection?tab=targets&project_id=:id&type=enterprise&status=candidate`）
+  与 `ProjectAssessmentCard`（数字资产 / 种子下钻）、巡航编辑弹窗里「任务进度在…查看」的文案。
 
 ## 3. 接口（✅ 2026-12-28；只新增，既有接口形状不变）
 

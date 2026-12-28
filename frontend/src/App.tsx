@@ -82,10 +82,21 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 /** 保留原 query 的旧地址重定向：/cruise 改道 /planning，原 ?tab=cruise|inspect|batches
     三页签值由规划页同名承接（UI-DESIGN §4 / §6.7）；页级归并的旧地址可复用——
     2026-12-28 起 /seeds、/digital-assets、/local-documents 也走这里（§6.24），
-    /seeds?project_id=N 的深链筛选不丢。 */
+    /seeds?project_id=N 的深链筛选不丢。
+    to 自带 query 时（如 /collection?tab=targets）按键合并而不是字符串拼接：直接拼会得到
+    /collection?tab=targets?project_id=5 两个问号，tab 值带上后半截成了非法值、project_id 也丢；
+    同名键以 to 为准（目标页签是旧地址的指定去向，旧地址的 ?tab= 对新页没有意义）。 */
+function mergeRedirectSearch(to: string, search: string): string {
+  const [path, toSearch = ''] = to.split('?')
+  const params = new URLSearchParams(search)
+  for (const [k, v] of new URLSearchParams(toSearch)) params.set(k, v)
+  const merged = params.toString()
+  return merged ? `${path}?${merged}` : path
+}
+
 function QueryRedirect({ to }: { to: string }) {
   const location = useLocation()
-  return <Navigate to={`${to}${location.search}`} replace />
+  return <Navigate to={mergeRedirectSearch(to, location.search)} replace />
 }
 
 /** /enterprise → /collection 的旧地址重定向（UI-DESIGN §6.24）：原 ?tab= 四个值映射到采集目标页
