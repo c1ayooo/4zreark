@@ -268,6 +268,21 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   业务编排仍在 `service/`。存量例外（搬自内核包，待收进 kernel）：`service/intel_poc_service.go` 与
   `service/intel_adopt.go` 直接用 `ghintel` / `ghintel/quarantine`，`service/template_publisher.go` 直接用
   `intel.GitSafe*` 与 `template.Validate`；新代码不要再直接 import 4zrecon。
+- 内核 v0.2.0 采用登记（2026-12-28，节点泳道「采用内核 v0.2.0」）：内核把宿主侧可离线测试的逻辑下沉为
+  导出 API（`intel.HuntPoCs/HuntPoCsWith`、`intel.SchemaSQL`、`intel.BootstrapNVDCursor`、
+  `intel.DeriveHTTPPairs`、`intel.Publisher/PublishTarget/RedactAuth`、`finger.RuleToDSL`、
+  `ghintel.ScanLines/PoisonRiskScore/ParseRepoURL`、`source.CleanArchiveName`），宿主已删除与之重复的实现：
+  `internal/kernel/hunt.go` 只剩 `PgxPool→intel.Store` 接线壳（`HuntResult` 为内核类型别名，检索场景测试随
+  实现移入内核 `intel/hunt_test.go`）；`internal/kernel/sync.go` 的 NVD 游标引导改调
+  `intel.BootstrapNVDCursor`；`EnsureSchema` 直接执行 `intel.SchemaSQL()`（`intel_schema.sql` 副本与漂移比对
+  测试删除）；regexps→DSL 翻译改调 `finger.RuleToDSL`（正则/字面量分流改按内核 matcher 的 hasRegexMeta）；
+  新增 `internal/kernel/adopt.go` 承接推演 / 条目名 / URL 解析的一行转发壳，service 层经它调用、不新增对
+  4zrecon 的直接 import。`service/intel_poc_service.go` 删除模板推演段、tar 条目名过滤、GitHub URL 解析与
+  L1 补充规则 / 投毒打分（改调 `ghintel.ScanLines` / `ghintel.PoisonRiskScore`）；`l1QualityScore`/
+  `qualityGrade`（§4.6 已定案口径）与 `kernelLeadMalicious`（宿主 triage 特征表）按口径留在宿主。
+  `service/template_publisher.go` 的 PoC 发布 git 流程改调 `intel.Publisher`（提交身份仍为 4zreark）；
+  指纹发布的「读克隆现状→追加规则」编辑流内核 Publisher 尚不覆盖，git 外壳（ensureClone/syncBranch/gitOut
+  一组）仍留本文件供 `service/fingerprint_publish.go` 使用。
 - 关注与订阅：`service/watch_*.go`、`service/sub_*.go`、`api/watch_handler.go`；投递并入 `service/notify/delivery.go`。
 - 情报模块开关管理面与高危待捕检索：`service/intel_module_settings.go`（全部 §C.12 键的定义表、
   校验与操作日志审计；`PUT /api/vuln-intel/settings` 的 `module` 对象）、`service/intel_hunt.go`（检索轮转）、

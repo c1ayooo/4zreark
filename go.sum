@@ -108,8 +108,8 @@ github.com/bytedance/sonic/loader v0.5.0 h1:gXH3KVnatgY7loH5/TkeVyXPfESoqSBSBEiD
 github.com/bytedance/sonic/loader v0.5.0/go.mod h1:AR4NYCk5DdzZizZ5djGqQ92eEhCCcdf5x77udYiSJRo=
 github.com/c1ayooo/4zatom v0.1.0 h1:SgpM8xuCvoD3xLmkdi6RCKg0VJ2qdKM4qfWrzDesBoY=
 github.com/c1ayooo/4zatom v0.1.0/go.mod h1:CwAftZt+suiIwypB+6fWSDjQ5BG5QrkkowjvDQimLhE=
-github.com/c1ayooo/4zrecon v0.1.0 h1:9/hmM9GT0OW0I7hnNpixkkcaTLmqg+yvu8LF2lbzXGQ=
-github.com/c1ayooo/4zrecon v0.1.0/go.mod h1:FtkPgl7LzkgAGt7OfxxbWwirSQJveFi4Dqs+uRqWFKk=
+github.com/c1ayooo/4zrecon v0.2.0 h1:IY/8hA94Yxv3f7KreZ1rNNAm+HNWGe8iqFt6AOS7rRs=
+github.com/c1ayooo/4zrecon v0.2.0/go.mod h1:FtkPgl7LzkgAGt7OfxxbWwirSQJveFi4Dqs+uRqWFKk=
 github.com/c1ayooo/4zrouter v1.0.0 h1:llJzaPohdPB89i93to5dQxd7a5btHDNYHTHOEM/GoRA=
 github.com/c1ayooo/4zrouter v1.0.0/go.mod h1:t0RBUHTlOKuC17wfC/SAzoFkuFFOW10bGxgvuAoV9uA=
 github.com/cenkalti/backoff/v4 v4.3.0 h1:MyRJ/UdXutAwSAT+s3wNd7MfTIcy71VQueUuFK343L8=

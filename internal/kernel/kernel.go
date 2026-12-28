@@ -3,16 +3,14 @@
 // 按契约 intel-module.md §C.0，本包是唯一允许 import 4zrecon 的包，只做适配、
 // 不做业务编排——归并、AI 研判、审计等编排在 service/。
 //
-// 依赖来源：4zrecon 以 go.mod 依赖引入（AGPL-3.0，见 NOTICE），不复制其源码；
-// 唯一的例外是 intel_schema.sql——内核没有 go:embed 这份 DDL，宿主无法在运行期
-// 读取模块目录里的文件，只能随本仓携带一份并在测试里与依赖版本逐字节比对
-// （kernel_test.go 的 TestKernelSchemaMatchesModule），升级依赖后不一致会失败提醒。
+// 依赖来源：4zrecon 以 go.mod 依赖引入（AGPL-3.0，见 NOTICE），不复制其源码。
+// 情报表 DDL 自 4zrecon v0.2.0 起随库发行（intel.SchemaSQL），宿主不再携带
+// intel/schema.sql 的逐字节副本（v0.1.0 时代的漂移比对测试随之删除）。
 package kernel
 
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"errors"
 	"fmt"
 	"log"
@@ -106,16 +104,14 @@ func IntelStore(pool PgxPool) *intel.Store {
 	return intel.New(&pgxDB{pool: pool})
 }
 
-//go:embed intel_schema.sql
-var intelSchemaSQL string
-
-// EnsureSchema 幂等执行 4zrecon 的 intel/schema.sql（vuln_cves / vuln_cpe_products /
-// vuln_pocs / vuln_sync_state）。应在 main.go 的运行期幂等 DDL 阶段调用
-// （装配归集成修复工，生产传 *pgxpool.Pool）。无参数的 Exec 走 pgx 简单协议，
-// 可一次执行整份多语句 DDL；DDL 自身全是 IF NOT EXISTS / ADD COLUMN IF NOT
-// EXISTS，重复执行安全。
+// EnsureSchema 幂等执行 4zrecon 的情报表 DDL（vuln_cves / vuln_cpe_products /
+// vuln_pocs / vuln_sync_state）。DDL 正文取自内核随库发行的 intel.SchemaSQL()
+// （4zrecon v0.2.0 起；宿主不再携带副本）。应在 main.go 的运行期幂等 DDL 阶段
+// 调用（装配归集成修复工，生产传 *pgxpool.Pool）。无参数的 Exec 走 pgx 简单
+// 协议，可一次执行整份多语句 DDL；DDL 自身全是 IF NOT EXISTS / ADD COLUMN IF
+// NOT EXISTS，重复执行安全。
 func EnsureSchema(ctx context.Context, pool PgxPool) error {
-	if _, err := pool.Exec(ctx, intelSchemaSQL); err != nil {
+	if _, err := pool.Exec(ctx, intel.SchemaSQL()); err != nil {
 		return fmt.Errorf("执行内核情报表 DDL 失败: %w", err)
 	}
 	return nil

@@ -22,6 +22,7 @@ import (
 	"github.com/c1ayooo/4zreark/internal/kernel"
 	reconfp "github.com/c1ayooo/4zreark/internal/recon/fingerprint"
 	"github.com/c1ayooo/4zreark/repo"
+	"github.com/c1ayooo/4zrecon/intel"
 	"github.com/riverqueue/river"
 	"gopkg.in/yaml.v3"
 )
@@ -189,7 +190,7 @@ func (s *IntelPublishService) publishFingerprintToRepo(
 		return "", fmt.Errorf("git commit 失败: %w", err)
 	}
 	if _, err := s.gitOut(ctx, dir, remoteURL, token, "push", "origin", "HEAD:refs/heads/"+cfg.Ref); err != nil {
-		log.Printf("[FpPublish] push 非快进失败，尝试同步后重试: %v", redactAuth(err.Error()))
+		log.Printf("[FpPublish] push 非快进失败，尝试同步后重试: %v", intel.RedactAuth(err.Error()))
 		if err2 := s.syncBranch(ctx, dir, remoteURL, cfg.Ref, token); err2 != nil {
 			s.restoreWorktree(ctx, dir, remoteURL, token, origHead, relPath)
 			return "", fmt.Errorf("远端分叉且同步失败，已回滚: %w", err2)
