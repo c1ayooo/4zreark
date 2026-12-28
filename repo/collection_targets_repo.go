@@ -67,21 +67,25 @@ type CollectionTargetFilter struct {
 var ErrInvalidTargetSrc = errors.New("非法的采集目标源")
 
 // targetBranches 每个源的 UNION 分支；列序即 CollectionTarget 的扫描序。
+// 三个分支必须给每一列起同名别名：UNION 的列名由第一个分支决定，只放开单个源时它就是第一个分支，
+// 少一个别名，外层 select 那一列就会报 column does not exist（CI 的 TestListCollectionTargets 抓到过）。
 var targetBranches = map[CollectionTargetSrc]string{
 	TargetSrcSeed: `
-    select 'seed' as src, s.id as src_id, s.project_id, s.kind, s.value,
+    select 'seed' as src, s.id as src_id, s.project_id, s.kind as kind, s.value as value,
            '' as source, '' as entity_name, 0 as confidence,
            case when s.enabled then 'enabled' else 'disabled' end as status,
-           s.created_at as created_at, null::timestamptz as decided_at, s.capability, '' as evidence
+           s.created_at as created_at, null::timestamptz as decided_at, s.capability as capability, '' as evidence
       from seeds s`,
 	TargetSrcEnterprise: `
-    select 'enterprise', c.id, c.project_id, 'domain', c.domain,
-           '', c.entity_name, 0, c.status, c.created_at, null, null::jsonb,
-           trim(coalesce(c.site, '') || ' ' || coalesce(c.icp, ''))
+    select 'enterprise' as src, c.id as src_id, c.project_id, 'domain' as kind, c.domain as value,
+           '' as source, c.entity_name as entity_name, 0 as confidence, c.status as status,
+           c.created_at as created_at, null::timestamptz as decided_at, null::jsonb as capability,
+           trim(coalesce(c.site, '') || ' ' || coalesce(c.icp, '')) as evidence
       from enterprise_candidates c`,
 	TargetSrcDiscovery: `
-    select 'discovery', a.id, a.project_id, a.kind, a.value,
-           a.source, '', a.confidence, a.status, a.created_at, a.decided_at, null::jsonb, ''
+    select 'discovery' as src, a.id as src_id, a.project_id, a.kind as kind, a.value as value,
+           a.source as source, '' as entity_name, a.confidence as confidence, a.status as status,
+           a.created_at as created_at, a.decided_at as decided_at, null::jsonb as capability, '' as evidence
       from asset_candidates a`,
 }
 
