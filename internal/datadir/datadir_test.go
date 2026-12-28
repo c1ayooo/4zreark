@@ -17,6 +17,22 @@ func TestBinRootEnv(t *testing.T) {
 	}
 }
 
+// 数据根目录：ZRE_DATA_DIR 覆盖，默认工作目录下的 data；不缓存，覆盖值按调用即时生效。
+func TestDataRoot(t *testing.T) {
+	t.Setenv(dataRootEnv, "")
+	if got := DataRoot(); got != "data" {
+		t.Fatalf("默认 DataRoot = %q, want data", got)
+	}
+	t.Setenv(dataRootEnv, "/var/lib/4zreark")
+	if got := DataRoot(); got != "/var/lib/4zreark" {
+		t.Fatalf("DataRoot = %q, want /var/lib/4zreark", got)
+	}
+	t.Setenv(dataRootEnv, "  ")
+	if got := DataRoot(); got != "data" {
+		t.Fatalf("空白的覆盖值应回退默认, got %q", got)
+	}
+}
+
 func TestBinRootDefault(t *testing.T) {
 	once = sync.Once{} // 重置缓存测默认分支
 	defer func() { once = sync.Once{} }()

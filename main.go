@@ -232,8 +232,10 @@ func main() {
 		service.MigratePlaintextSecrets(context.Background())
 	})
 
-	// 恢复上次部署的 rem 反连隧道：进程还活着则跳过，死了就按记录重新拉起。
+	// 恢复上次部署的 rem 反连隧道：按 data/tunnels 下的记录交给 pier 的 rem 引擎监督
+	// （后台执行，不拖慢启动）；停机收尾时停掉全部引擎，下次启动再按记录重拉。
 	api.RestoreRemTunnels()
+	defer api.StopRemTunnels()
 
 	if cfg.Node.RunsControlPlane() {
 		// JWT 签名密钥是随仓库入库的默认值时拒绝启动：任何知道该值的人都能

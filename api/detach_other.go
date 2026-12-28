@@ -4,10 +4,7 @@ package api
 
 import (
 	"fmt"
-	"os/exec"
 )
-
-func detachCmd(cmd *exec.Cmd) {}
 
 func processAlive(pid int) bool { return false }
 
