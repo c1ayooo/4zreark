@@ -82,7 +82,11 @@ export default function InspectOverviewPanel() {
       width: 100,
       render: (v: number, row) =>
         v > 0 ? (
-          <Link to={`/projects/${row.project_id}`} className="text-sm text-green-600">
+          // 待确认候选的确认入口在采集目标页的合并表（UI-DESIGN §6.24），深链带上资产组与类型
+          <Link
+            to={`/collection?tab=targets&project_id=${row.project_id}&type=discovery&status=pending`}
+            className="text-sm text-green-600"
+          >
             {v}
           </Link>
         ) : (
@@ -136,7 +140,7 @@ export default function InspectOverviewPanel() {
   return (
     <SectionCard
       title="资产巡航 v2（发现 + 巡检）"
-      subtitle="被动发现与站点内容巡检的按资产组汇总。新内容在资产组详情「发现候选」面板确认；本页签每 60 秒自动刷新"
+      subtitle="每 60 秒自动刷新"
     >
       {overviewFailed ? (
         <div className="flex items-center justify-between gap-3 px-4 py-6">

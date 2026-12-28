@@ -251,12 +251,8 @@ export default function ProjectsPage() {
     <div className="space-y-4">
       {/* 工作区页内页签：资产工作区（资产组 / 资产搜索 / 变更时间线 / 资产图谱 / 资产漏洞），详情页自动不渲染 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">资产组</h1>
-          <p className="text-muted-foreground mt-1 text-sm">
-            资产组是公司 / SRC 的资产边界，资产、种子与持续监控计划都挂在资产组下。
-          </p>
-        </div>
+        {/* 标题行不放副标题（UI-DESIGN §3 内容区，2026-12-28）：页面只留操作与数据 */}
+        <h1 className="text-2xl font-bold">资产组</h1>
         <div className="flex items-center gap-2">
           <Button
             size="small"

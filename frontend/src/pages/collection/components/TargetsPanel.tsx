@@ -1,0 +1,704 @@
+import { useEffect, useMemo, useRef, useState, type Key } from 'react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Button, Input, Select, Table } from 'antd'
+import type { TableProps } from 'antd'
+import { Crosshair, RefreshCw, Search } from 'lucide-react'
+
+import { collectionApi, type CollectionTarget, type CollectionTargetSrc } from '@/api/collection'
+import { discoveryApi } from '@/api/discovery'
+import { enterpriseApi } from '@/api/enterprise'
+import { SegmentedControl } from '@/components/intel'
+import { useConfirm } from '@/components/common/confirm-provider'
+import EmptyState from '@/components/common/EmptyState'
+import ErrorPanel from '@/components/common/ErrorPanel'
+import RecordDetailDrawer, { type RecordDetailField } from '@/components/common/RecordDetailDrawer'
+import { StatusTag, type BadgeVariant } from '@/components/ui/StatusTag'
+import { useToast } from '@/components/ui/use-toast'
+import { ROLE_OPS } from '@/components/layout/nav'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
+import {
+  seedCollectible,
+  seedCollectibleKind,
+  useSeedCollect,
+  useSeedDelete,
+  useSeedSetEnabled,
+} from '@/hooks/useSeedWrite'
+import { getErrorMessage } from '@/lib/errors'
+import { useAuthStore } from '@/store/auth'
+import { formatDate } from '@/lib/utils'
+import { ALL_PROJECTS, usePatchParams, useProjectFilter, useProjects } from '../projectFilter'
+
+// 采集目标合并表（UI-DESIGN §6.24）：种子 / 企业候选 / 发现候选三类「盯什么」合成一张表。
+// 数据来自只读聚合 GET /api/collection/targets（服务端已按调用方可读的源过滤——user/viewer
+// 只会拿到发现候选行）；写动作全部走各源既有接口，不新造语义。筛选与分页写 URL。
+
+const PAGE_SIZE = 20
+
+type TypeFilter = CollectionTargetSrc | ''
+
+const SRC_LABEL: Record<CollectionTargetSrc, string> = {
+  seed: '种子',
+  enterprise: '企业候选',
+  discovery: '发现候选',
+}
+
+const TYPE_OPTIONS: { value: CollectionTargetSrc; label: string }[] = [
+  { value: 'seed', label: '种子' },
+  { value: 'enterprise', label: '企业候选' },
+  { value: 'discovery', label: '发现候选' },
+]
+
+// 可读源与后端 targetSourcePerm 的权限码同档：admin / operator 三源全出；user / viewer 只有
+// asset:read，只见发现候选。前端没有权限码钩子，按角色档映射（与 router 的 RequireAnyPermission 一致）。
+const OPS_SOURCES: CollectionTargetSrc[] = ['seed', 'enterprise', 'discovery']
+const VIEWER_SOURCES: CollectionTargetSrc[] = ['discovery']
+
+const SEED_KIND_LABEL: Record<string, string> = {
+  domain: '域名',
+  cidr: '网段',
+  company: '企业',
+  cert: '证书组织',
+  repo: '仓库',
+  app: '应用',
+  dict: '字典',
+}
+
+const DISCOVERY_KIND_LABEL: Record<string, string> = {
+  domain: '域名',
+  cidr: '网段',
+  company: '公司',
+  cert: '证书组织',
+  repo: '代码仓库',
+  app: '应用',
+}
+
+const DISCOVERY_SOURCE_LABEL: Record<string, string> = {
+  crtsh: '证书透明日志',
+  engine: '测绘引擎',
+}
+
+/** 各源的原生状态值与文案（与后端 status 筛选值一致） */
+const STATUS_OPTIONS: Record<CollectionTargetSrc, { value: string; label: string }[]> = {
+  seed: [
+    { value: 'enabled', label: '启用' },
+    { value: 'disabled', label: '停用' },
+  ],
+  enterprise: [
+    { value: 'candidate', label: '候选' },
+    { value: 'imported', label: '已导入' },
+    { value: 'rejected', label: '已忽略' },
+  ],
+  discovery: [
+    { value: 'pending', label: '待处理' },
+    { value: 'accepted', label: '已接受' },
+    { value: 'rejected', label: '已拒绝' },
+  ],
+}
+
+function kindLabel(t: CollectionTarget): string {
+  const table = t.src === 'seed' ? SEED_KIND_LABEL : DISCOVERY_KIND_LABEL
+  return table[t.kind] ?? t.kind
+}
+
+/** 来源：发现候选看来源渠道，企业候选看归属企业，种子没有来源 */
+function sourceText(t: CollectionTarget): string {
+  if (t.src === 'discovery') return DISCOVERY_SOURCE_LABEL[t.source] ?? t.source ?? '—'
+  if (t.src === 'enterprise') return t.entity_name || '—'
+  return '—'
+}
+
+function statusLabel(t: CollectionTarget): string {
+  return STATUS_OPTIONS[t.src].find((o) => o.value === t.status)?.label ?? t.status
+}
+
+/** 待处理的用警示色、已完成的用成功色、已关闭的用描边——三源同一套读法 */
+function statusVariant(t: CollectionTarget): BadgeVariant {
+  switch (t.status) {
+    case 'enabled':
+    case 'accepted':
+    case 'imported':
+      return 'success'
+    case 'candidate':
+    case 'pending':
+      return 'warning'
+    default:
+      return 'outline'
+  }
+}
+
+/** 行键：三类主键类型不同，裸 id 会撞车 */
+const targetKey = (t: CollectionTarget) => `${t.src}:${t.id}`
+
+/** 这一行还有没有可做的动作（勾选只对这类行开放；已处理的候选不可再操作） */
+function actionable(t: CollectionTarget): boolean {
+  if (t.src === 'seed') return true
+  if (t.src === 'enterprise') return t.status === 'candidate'
+  return t.status === 'pending'
+}
+
+/** 按资产组分桶：候选的转种子 / 接受 / 拒绝都是按资产组的接口，「全部资产组」视图下勾选可能跨组 */
+function groupByProject(rows: CollectionTarget[]): Map<number, CollectionTarget[]> {
+  const byProject = new Map<number, CollectionTarget[]>()
+  for (const r of rows) {
+    const bucket = byProject.get(r.project_id) ?? []
+    bucket.push(r)
+    byProject.set(r.project_id, bucket)
+  }
+  return byProject
+}
+
+export default function TargetsPanel() {
+  const { toast } = useToast()
+  const confirm = useConfirm()
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const role = useAuthStore((s) => s.user?.role ?? 'viewer')
+  const patch = usePatchParams()
+  const [searchParams] = useSearchParams()
+  const { projects, nameOf } = useProjects()
+  const { projectId, setProjectId } = useProjectFilter(ALL_PROJECTS)
+
+  // —— 筛选状态以 URL 为唯一事实源 ——
+  const readable = ROLE_OPS.includes(role) ? OPS_SOURCES : VIEWER_SOURCES
+  const typeParam = searchParams.get('type') as TypeFilter
+  const type: TypeFilter = readable.includes(typeParam as CollectionTargetSrc) ? typeParam : ''
+  const status = searchParams.get('status') ?? ''
+  const q = searchParams.get('q') ?? ''
+  const page = Math.max(1, Number(searchParams.get('page')) || 1)
+
+  // 搜索框是本地态，防抖后才写 URL（逐键写 URL 会让 queryKey 每字符变一次）。
+  // 两个 ref 把「用户输入导致的 URL 变化」与「外部导致的 URL 变化（后退、深链）」分开：
+  // 外部变化只同步输入框，不再被回写成旧值。
+  const [qInput, setQInput] = useState(q)
+  useEffect(() => {
+    setQInput(q)
+  }, [q])
+  const qRef = useRef(q)
+  qRef.current = q
+  const appliedQ = useRef(q)
+  const debouncedQ = useDebouncedValue(qInput)
+  useEffect(() => {
+    if (appliedQ.current === debouncedQ || debouncedQ === qRef.current) {
+      appliedQ.current = debouncedQ
+      return
+    }
+    appliedQ.current = debouncedQ
+    patch({ q: debouncedQ, page: null })
+  }, [debouncedQ, patch])
+
+  const setType = (next: TypeFilter) => patch({ type: next, status: null, page: null })
+  const setStatus = (next: string) => patch({ status: next, page: null })
+  const clearFilters = () => patch({ q: null, status: null, type: null, page: null })
+
+  const targetsQuery = useQuery({
+    queryKey: ['collection-targets', { projectId, type, status, q, page }],
+    queryFn: () =>
+      collectionApi.listTargets({
+        projectId: Number(projectId),
+        type,
+        status: status || undefined,
+        q: q || undefined,
+        page,
+        pageSize: PAGE_SIZE,
+      }),
+    // 切筛选 / 翻页时保留上一份数据渲染，列表不塌陷
+    placeholderData: keepPreviousData,
+  })
+  const rows = targetsQuery.data?.data ?? []
+  const total = targetsQuery.data?.total
+
+  // 勾选只覆盖当前页；筛选一变就清空，避免拿上一页的 id 去批量操作
+  const [selectedKeys, setSelectedKeys] = useState<Key[]>([])
+  useEffect(() => {
+    setSelectedKeys([])
+  }, [projectId, type, status, q, page])
+  const selectedRows = rows.filter((r) => selectedKeys.includes(targetKey(r)))
+
+  const [detail, setDetail] = useState<CollectionTarget | null>(null)
+
+  const invalidate = () => {
+    for (const key of [
+      ['collection-targets'],
+      ['enterprise-candidates'],
+      ['project-candidates'],
+      ['project-cruise-status'],
+      ['project-seeds'],
+    ]) {
+      queryClient.invalidateQueries({ queryKey: key })
+    }
+  }
+
+  // —— 种子的写操作与资产组详情「采集目标」页签共用一份实现（hooks/useSeedWrite.ts） ——
+  const seedDelete = useSeedDelete()
+  const seedSetEnabled = useSeedSetEnabled()
+  const seedCollect = useSeedCollect()
+
+  const promoteCand = useMutation({
+    mutationFn: (targets: CollectionTarget[]) =>
+      Promise.all(
+        [...groupByProject(targets)].map(([pid, rs]) => enterpriseApi.confirmCandidates(pid, rs.map((r) => r.id)))
+      ),
+    onSuccess: (res) => {
+      const seeded = res.reduce((sum, r) => sum + (r.data?.seeded ?? 0), 0)
+      toast({ title: '已转入域名种子', description: `新增种子 ${seeded} 条` })
+      setSelectedKeys([])
+      invalidate()
+    },
+    onError: (e) =>
+      toast({ title: '转种子失败', description: getErrorMessage(e, '未知错误'), variant: 'destructive' }),
+  })
+
+  const rejectCand = useMutation({
+    mutationFn: (targets: CollectionTarget[]) =>
+      enterpriseApi.rejectCandidates(targets.map((r) => r.id)),
+    onSuccess: (res, targets) => {
+      toast({ title: '已忽略候选域名', description: `${res.data?.rejected ?? targets.length} 条` })
+      setSelectedKeys([])
+      invalidate()
+    },
+    onError: (e) =>
+      toast({ title: '忽略失败', description: getErrorMessage(e, '未知错误'), variant: 'destructive' }),
+  })
+
+  const decide = useMutation({
+    mutationFn: ({ targets, accept }: { targets: CollectionTarget[]; accept: boolean }) =>
+      Promise.all(
+        [...groupByProject(targets)].map(([pid, rs]) =>
+          discoveryApi.decide(pid, rs.map((r) => Number(r.id)), accept)
+        )
+      ),
+    onSuccess: (_res, { targets, accept }) => {
+      toast({
+        title: accept
+          ? `已接受 ${targets.length} 个候选（已转为资产组种子）`
+          : `已拒绝 ${targets.length} 个候选`,
+      })
+      setSelectedKeys([])
+      invalidate()
+    },
+    onError: (e) =>
+      toast({ title: '处理失败', description: getErrorMessage(e, '未知错误'), variant: 'destructive' }),
+  })
+
+  const runDiscovery = useMutation({
+    mutationFn: (pid: number) => discoveryApi.runDiscovery(pid),
+    onSuccess: (res) => {
+      const s = res.data
+      toast({
+        title: `发现轮完成，新增 ${s?.new_count ?? 0} 个候选`,
+        description: `来源 ${s?.sources ?? 0} 个 · 证书透明日志 ${s?.from_ctlog ?? 0} · 测绘引擎 ${s?.from_engines ?? 0}`,
+      })
+      invalidate()
+    },
+    onError: (e) =>
+      toast({ title: '手动发现失败', description: getErrorMessage(e, '未知错误'), variant: 'destructive' }),
+  })
+
+  // —— 单行与批量动作（删除 / 忽略 / 拒绝先过 useConfirm） ——
+  const deleteSeeds = async (targets: CollectionTarget[]) => {
+    const values = targets.map((t) => t.value)
+    const ok = await confirm({
+      title: targets.length === 1 ? `删除种子「${values[0]}」？` : `删除选中的 ${targets.length} 个种子？`,
+      description: '关联的监控计划与批次一并移除。',
+      confirmText: '删除',
+      destructive: true,
+    })
+    if (!ok) return
+    seedDelete.mutate(targets.map((t) => Number(t.id)))
+  }
+
+  const toggleSeed = (t: CollectionTarget, enabled?: boolean) =>
+    seedSetEnabled.mutate({ ids: [Number(t.id)], enabled: enabled ?? t.status !== 'enabled' })
+
+  const collectSeeds = (targets: CollectionTarget[]) =>
+    seedCollect.mutate(targets.map((t) => ({ id: Number(t.id), kind: t.kind, status: t.status, project_id: t.project_id })))
+
+  const rejectEnterprise = async (targets: CollectionTarget[]) => {
+    const ok = await confirm({
+      title: targets.length === 1 ? `忽略候选域名「${targets[0].value}」？` : `忽略选中的 ${targets.length} 条候选域名？`,
+      description: '忽略后不再展示与重加。',
+      confirmText: '忽略',
+      destructive: true,
+    })
+    if (!ok) return
+    rejectCand.mutate(targets)
+  }
+
+  const rejectDiscovery = async (targets: CollectionTarget[]) => {
+    const ok = await confirm({
+      title: targets.length === 1 ? '拒绝这个候选？' : `拒绝这 ${targets.length} 个候选？`,
+      description: '拒绝后不再进入资产组种子；后续同一候选也不会重复冒出来。',
+      confirmText: '拒绝',
+      destructive: true,
+    })
+    if (!ok) return
+    decide.mutate({ targets, accept: false })
+  }
+
+  const anyBusy =
+    seedDelete.isPending || seedSetEnabled.isPending || seedCollect.isPending || promoteCand.isPending || rejectCand.isPending || decide.isPending
+
+  const columns: TableProps<CollectionTarget>['columns'] = [
+    {
+      title: '值',
+      dataIndex: 'value',
+      key: 'value',
+      render: (v: string) => (
+        <span className="block max-w-[420px] truncate font-mono text-xs" title={v}>
+          {v}
+        </span>
+      ),
+    },
+    {
+      title: '类型',
+      key: 'kind',
+      width: 160,
+      render: (_, t) => (
+        <span className="flex items-center gap-1.5">
+          <span className="text-muted-foreground text-xs">{SRC_LABEL[t.src]}</span>
+          <span className="text-xs">{t.src === 'enterprise' ? '域名' : kindLabel(t)}</span>
+        </span>
+      ),
+    },
+    {
+      title: '来源',
+      key: 'source',
+      width: 180,
+      render: (_, t) => (
+        <span className="block max-w-[180px] truncate text-xs text-muted-foreground" title={sourceText(t)}>
+          {sourceText(t)}
+        </span>
+      ),
+    },
+    {
+      title: '状态',
+      key: 'status',
+      width: 130,
+      render: (_, t) => (
+        <span className="flex items-center gap-1.5">
+          <StatusTag variant={statusVariant(t)}>{statusLabel(t)}</StatusTag>
+          {t.src === 'discovery' && <span className="text-xs text-muted-foreground">{t.confidence}%</span>}
+        </span>
+      ),
+    },
+    {
+      title: '资产组',
+      key: 'project',
+      width: 160,
+      render: (_, t) => (
+        <Link
+          to={`/projects/${t.project_id}`}
+          className="block max-w-[160px] truncate text-xs hover:text-primary"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {nameOf(t.project_id)}
+        </Link>
+      ),
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      width: 150,
+      render: (v: string) => (
+        <span className="whitespace-nowrap text-xs text-muted-foreground">{formatDate(v)}</span>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 190,
+      render: (_, t) => {
+        const stop = (e: React.MouseEvent) => e.stopPropagation()
+        if (t.src === 'seed') {
+          const enabled = t.status === 'enabled'
+          // 采集只对有收集路径的三类种子显示（其余后端本就跳过，不给一个永远灰着的按钮）
+          const collectible = seedCollectibleKind(t.kind)
+          return (
+            <div className="flex items-center gap-0" onClick={stop}>
+              {collectible && (
+                <Button
+                  type="link"
+                  size="small"
+                  className="px-1"
+                  disabled={!enabled}
+                  title={enabled ? undefined : '停用中的种子不收集，先启用'}
+                  loading={seedCollect.isPending && seedCollect.variables?.some((s) => s.id === Number(t.id))}
+                  onClick={() => collectSeeds([t])}
+                >
+                  采集
+                </Button>
+              )}
+              <Button
+                type="link"
+                size="small"
+                className="px-1"
+                disabled={seedSetEnabled.isPending}
+                onClick={() => toggleSeed(t)}
+              >
+                {enabled ? '停用' : '启用'}
+              </Button>
+              <Button
+                type="link"
+                size="small"
+                className="text-destructive px-1"
+                disabled={seedDelete.isPending}
+                onClick={() => deleteSeeds([t])}
+              >
+                删除
+              </Button>
+            </div>
+          )
+        }
+        if (!actionable(t)) return null
+        return (
+          <div className="flex items-center gap-0" onClick={stop}>
+            <Button
+              type="link"
+              size="small"
+              className="px-1"
+              loading={t.src === 'enterprise' ? promoteCand.isPending : decide.isPending && decide.variables?.accept === true}
+              disabled={anyBusy}
+              onClick={() => (t.src === 'enterprise' ? promoteCand.mutate([t]) : decide.mutate({ targets: [t], accept: true }))}
+            >
+              {t.src === 'enterprise' ? '转种子' : '接受'}
+            </Button>
+            <Button
+              type="link"
+              size="small"
+              className="text-destructive px-1"
+              loading={t.src === 'enterprise' ? rejectCand.isPending : decide.isPending && decide.variables?.accept === false}
+              disabled={anyBusy}
+              onClick={() => (t.src === 'enterprise' ? rejectEnterprise([t]) : rejectDiscovery([t]))}
+            >
+              {t.src === 'enterprise' ? '忽略' : '拒绝'}
+            </Button>
+          </div>
+        )
+      },
+    },
+  ]
+
+  const detailFields = useMemo<RecordDetailField[]>(() => {
+    if (!detail) return []
+    const base: RecordDetailField[] = [
+      { label: '值', value: detail.value },
+      { label: '类型', value: `${SRC_LABEL[detail.src]} · ${detail.src === 'enterprise' ? '域名' : kindLabel(detail)}` },
+      { label: '状态', value: statusLabel(detail) },
+      { label: '归属资产组', value: nameOf(detail.project_id) },
+      { label: '创建时间', value: formatDate(detail.created_at) },
+    ]
+    if (detail.src === 'seed') {
+      return [
+        ...base,
+        { label: '能力配置（JSON）', value: detail.capability ? JSON.stringify(detail.capability, null, 2) : '' },
+      ]
+    }
+    if (detail.src === 'enterprise') {
+      return [...base, { label: '归属企业', value: detail.entity_name }, { label: '证据', value: detail.evidence }]
+    }
+    return [
+      ...base,
+      { label: '来源', value: sourceText(detail) },
+      { label: '置信度', value: `${detail.confidence}%` },
+      { label: '决策时间', value: detail.decided_at ? formatDate(detail.decided_at) : '' },
+    ]
+  }, [detail, nameOf])
+
+  const onRow: TableProps<CollectionTarget>['onRow'] = (t) => ({
+    className: 'cursor-pointer',
+    onClick: (e) => {
+      if ((e.target as HTMLElement).closest('.ant-table-selection-column')) return
+      setDetail(t)
+    },
+  })
+
+  const filtering = Boolean(q || status)
+  const singleProject = Number(projectId) > 0
+  const collectibleSelected = selectedRows.filter((r) => r.src === 'seed' && seedCollectible({ id: Number(r.id), kind: r.kind, status: r.status, project_id: r.project_id }))
+  const enabledSelected = selectedRows.filter((r) => r.src === 'seed' && r.status === 'enabled')
+  const disabledSelected = selectedRows.filter((r) => r.src === 'seed' && r.status === 'disabled')
+
+  const emptyText = filtering ? (
+    <EmptyState
+      className="my-8"
+      icon={Crosshair}
+      title="没有匹配的采集目标"
+      description="换个关键词或清空筛选查看全部。"
+      actions={
+        <Button size="small" onClick={clearFilters}>
+          清空筛选
+        </Button>
+      }
+    />
+  ) : (
+    <EmptyState
+      className="my-8"
+      icon={Crosshair}
+      title="这里还没有采集目标"
+      hints={[
+        '种子在资产组详情页添加',
+        '企业候选由「企业」页签的深度采集产出',
+        '发现候选由巡航的发现轮产出',
+      ]}
+      actions={
+        <Button size="small" onClick={() => navigate('/projects')}>
+          打开资产组
+        </Button>
+      }
+    />
+  )
+
+  return (
+    <div className="space-y-3">
+      {/* 工具行：资产组筛选 ｜ 类型 ｜ 状态（单类型时）｜ 搜索 ｜ 总数 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Select
+          className="w-[200px]"
+          value={projectId}
+          onChange={setProjectId}
+          options={[
+            { value: ALL_PROJECTS, label: '全部资产组' },
+            ...projects.map((p) => ({ value: String(p.id), label: p.name })),
+          ]}
+        />
+        <SegmentedControl<TypeFilter>
+          ariaLabel="采集目标类型"
+          value={type}
+          onChange={setType}
+          options={[{ value: '' as TypeFilter, label: '全部' }, ...TYPE_OPTIONS.filter((o) => readable.includes(o.value))]}
+        />
+        {type && (
+          <Select
+            className="w-32"
+            value={status || 'all'}
+            onChange={(v) => setStatus(v === 'all' ? '' : v)}
+            options={[{ value: 'all', label: '全部状态' }, ...STATUS_OPTIONS[type]]}
+          />
+        )}
+        <Input
+          className="w-64"
+          allowClear
+          value={qInput}
+          onChange={(e) => setQInput(e.target.value)}
+          placeholder="搜索目标值"
+          prefix={<Search className="h-4 w-4 text-muted-foreground" />}
+        />
+        <Button
+          onClick={() => targetsQuery.refetch()}
+          disabled={targetsQuery.isFetching}
+          icon={<RefreshCw className={targetsQuery.isFetching ? 'animate-spin' : undefined} />}
+        />
+        <span className="ml-auto flex items-center gap-3">
+          {type === 'discovery' && (
+            <Button
+              size="small"
+              disabled={!singleProject}
+              title={singleProject ? undefined : '先选择一个资产组'}
+              loading={runDiscovery.isPending}
+              onClick={() => runDiscovery.mutate(Number(projectId))}
+            >
+              手动发现一轮
+            </Button>
+          )}
+          <span className="text-sm text-muted-foreground tabular-nums">
+            {total === undefined ? '—' : `共 ${total} 条`}
+          </span>
+        </span>
+      </div>
+
+      {/* 批量动作条：只在单类型分段且勾选了行时出现 */}
+      {type && selectedRows.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-card border border-line bg-s1 px-3 py-2">
+          <span className="text-xs text-muted-foreground">已选 {selectedRows.length} 条</span>
+          {type === 'seed' && (
+            <>
+              <Button size="small" disabled={collectibleSelected.length === 0} loading={seedCollect.isPending} onClick={() => collectSeeds(collectibleSelected)}>
+                收集选中
+              </Button>
+              <Button size="small" disabled={enabledSelected.length === 0} loading={seedSetEnabled.isPending} onClick={() => seedSetEnabled.mutate({ ids: enabledSelected.map((r) => Number(r.id)), enabled: false })}>
+                批量停用
+              </Button>
+              <Button size="small" disabled={disabledSelected.length === 0} loading={seedSetEnabled.isPending} onClick={() => seedSetEnabled.mutate({ ids: disabledSelected.map((r) => Number(r.id)), enabled: true })}>
+                批量启用
+              </Button>
+              <Button size="small" danger disabled={seedDelete.isPending} onClick={() => deleteSeeds(selectedRows)}>
+                批量删除
+              </Button>
+            </>
+          )}
+          {type === 'enterprise' && (
+            <>
+              <Button size="small" type="primary" disabled={promoteCand.isPending} onClick={() => promoteCand.mutate(selectedRows)}>
+                批量转种子
+              </Button>
+              <Button size="small" disabled={rejectCand.isPending} onClick={() => rejectEnterprise(selectedRows)}>
+                批量忽略
+              </Button>
+            </>
+          )}
+          {type === 'discovery' && (
+            <>
+              <Button size="small" type="primary" disabled={decide.isPending} onClick={() => decide.mutate({ targets: selectedRows, accept: true })}>
+                批量接受
+              </Button>
+              <Button size="small" danger disabled={decide.isPending} onClick={() => rejectDiscovery(selectedRows)}>
+                批量拒绝
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="bg-background overflow-hidden rounded-md border">
+        {targetsQuery.isError ? (
+          <div className="p-3">
+            <ErrorPanel error={targetsQuery.error} onRetry={() => targetsQuery.refetch()} title="采集目标加载失败" />
+          </div>
+        ) : (
+          <Table<CollectionTarget>
+            columns={columns}
+            dataSource={rows}
+            rowKey={targetKey}
+            onRow={onRow}
+            loading={targetsQuery.isLoading}
+            pagination={{
+              current: page,
+              pageSize: PAGE_SIZE,
+              total: total ?? 0,
+              showSizeChanger: false,
+              onChange: (p) => patch({ page: p === 1 ? null : String(p) }),
+            }}
+            rowSelection={
+              type
+                ? {
+                    selectedRowKeys: selectedKeys,
+                    onChange: (keys) => setSelectedKeys(keys),
+                    columnWidth: 48,
+                    getCheckboxProps: (t) => ({ disabled: !actionable(t) }),
+                  }
+                : undefined
+            }
+            locale={{ emptyText: emptyText }}
+          />
+        )}
+      </div>
+
+      <RecordDetailDrawer
+        open={detail !== null}
+        onClose={() => setDetail(null)}
+        title={detail ? `${SRC_LABEL[detail.src]}详情 · ${detail.value}` : '采集目标详情'}
+        fields={detailFields}
+        raw={detail ?? undefined}
+        footer={
+          detail ? (
+            <Button type="primary" block onClick={() => navigate(`/projects/${detail.project_id}`)}>
+              进入资产组
+            </Button>
+          ) : null
+        }
+      />
+    </div>
+  )
+}

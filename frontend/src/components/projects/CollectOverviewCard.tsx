@@ -156,7 +156,11 @@ export default function CollectOverviewCard({ projectId, canEdit }: {
           <p className="mt-1 text-xl font-semibold tabular-nums">{data?.site_count ?? 0}</p>
           <p className="text-muted-foreground mt-0.5 text-xs">
             {pending > 0 && canEdit ? (
-              <Link to="/enterprise" className="text-primary hover:underline">
+              // 候选域名的确认入口在采集目标页合并表（类型＝企业候选，UI-DESIGN §6.24）；带上资产组深链
+              <Link
+                to={`/collection?tab=targets&project_id=${projectId}&type=enterprise&status=candidate`}
+                className="text-primary hover:underline"
+              >
                 去确认候选域名 →
               </Link>
             ) : (
@@ -173,7 +177,7 @@ export default function CollectOverviewCard({ projectId, canEdit }: {
         rowKey={(j) => `${j.provider}-${j.created_at}-${j.keyword}`}
         loading={overview.isLoading}
         pagination={false}
-        locale={{ emptyText: '还没有企业采集任务（资产组页「一键侦察」或企业测绘页「深度采集」发起）' }}
+        locale={{ emptyText: '还没有企业采集任务（资产组页「一键侦察」或采集目标页「企业」页签的「深度采集」发起）' }}
       />
     </div>
   )

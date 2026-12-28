@@ -295,6 +295,8 @@ func registerGovernanceRoutes(protected *gin.RouterGroup) {
 		protected.POST("/seeds/batch", middleware.RequirePermission("seed:write"), seedCatalogHandler.CreateBatch)
 		protected.POST("/seeds", middleware.RequirePermission("seed:write"), govHandler.CreateSeed)
 		protected.DELETE("/seeds/:id", middleware.RequirePermission("seed:write"), govHandler.DeleteSeed)
+		// 种子启停（采集目标页 / 资产组详情「停用 / 启用」，UI-DESIGN §6.24）：与删除同档 seed:write
+		protected.PUT("/seeds/:id", middleware.RequirePermission("seed:write"), govHandler.UpdateSeed)
 		protected.POST("/seeds/:id/restart-preview", middleware.RequirePermission("seed:write"), seedRestartHandler.PreviewRestart)
 		protected.POST("/seeds/:id/restart", middleware.RequirePermission("seed:write"), seedRestartHandler.Restart)
 		protected.GET("/monitoring-presets", middleware.RequirePermission("governance:read"), monitoringHandler.ListPresets)
@@ -461,12 +463,16 @@ func registerTaskRoutes(protected *gin.RouterGroup) {
 		taskGroup.GET("/:id/results/export", middleware.RequirePermission("task:read"), resultHandler.ExportResults)
 	}
 
-	// 信息收集计划与阶段账本（只读）
+	// 信息收集计划与阶段账本（只读）＋ 采集目标合并表（种子 / 企业候选 / 发现候选，
+	// UI-DESIGN §6.24）。合并表挂三个源各自读权限的 OR：能读任一源就进得来，处理器只返回
+	// 调用方可读的源——只挂 governance:read 会把 user/viewer 整张表挡成 403，可他们在资产组
+	// 详情页本就能看发现候选（asset:read）；只挂登录态又会把种子值降级给全角色。
 	collectionHandler := api.NewCollectionHandler()
 	collectionGroup := protected.Group("/collection")
 	{
 		collectionGroup.GET("/plans", middleware.RequirePermission("task:read"), collectionHandler.ListPlans)
 		collectionGroup.GET("/plans/:id", middleware.RequirePermission("task:read"), collectionHandler.GetPlan)
+		collectionGroup.GET("/targets", middleware.RequireAnyPermission("governance:read", "digital:read", "asset:read"), collectionHandler.ListTargets)
 	}
 
 	// Results routes (for tag management and batch operations)

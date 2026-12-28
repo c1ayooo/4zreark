@@ -38,7 +38,8 @@ import CruiseLogsDialog from './components/CruiseLogsDialog'
 import InspectOverviewPanel from './components/InspectOverviewPanel'
 import PlanRunsPanel from './components/PlanRunsPanel'
 
-// 计划与调度 /planning（docs/UI-DESIGN.md §6.7）：页内三页签——
+// 巡航 /planning（docs/UI-DESIGN.md §6.7；2026-12-28 导航名与页面标题由「计划与调度」改称「巡航」，
+// 路径与页内页签不变）：页内三页签——
 //   计划（?tab= 省略或 cruise，默认）：三套调度面并成一张只读管理表，
 //     行数据来自聚合门面 GET /api/schedule（cruise_tasks ＋ monitoring_plans/runs ＋
 //     collection_plans，表不合并）；变更按 source 直调各源既有 API（cruises / plans），
@@ -247,14 +248,11 @@ export default function PlanningPage() {
 
   return (
     <div className="space-y-4">
-      {/* 标题行 ＋ 页内页签（§6.7：计划｜发现与巡检｜计划批次，写 ?tab=） */}
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold leading-7 text-ink-1">计划与调度</h1>
-          <p className="mt-1 text-xs text-ink-5">自动巡航、站点巡检与采集计划的统一入口</p>
-        </div>
+      {/* 标题行 ＋ 页内页签（§6.7：计划｜发现与巡检｜计划批次，写 ?tab=）；标题不放副标题（§3 内容区 2026-12-28） */}
+      <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <h1 className="text-xl font-semibold leading-7 text-ink-1">巡航</h1>
         <SegmentedControl<PlanningTab>
-          ariaLabel="计划与调度页签"
+          ariaLabel="巡航页签"
           value={tab}
           onChange={setTab}
           options={[

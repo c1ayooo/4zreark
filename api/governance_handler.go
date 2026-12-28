@@ -121,6 +121,37 @@ func (h *GovernanceHandler) CreateSeed(c *gin.Context) {
 	utils.SuccessWithMessage(c, "创建成功", seed)
 }
 
+// UpdateSeed 启停种子：停用后调度器不再为它展开批次。PUT /api/seeds/:id
+// 请求体 {"enabled": boolean}。采集目标页与资产组详情「停用 / 启用」共用的落点（UI-DESIGN §6.24）。
+func (h *GovernanceHandler) UpdateSeed(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		utils.BadRequest(c, "非法种子 ID")
+		return
+	}
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Enabled == nil {
+		utils.BadRequest(c, "参数错误: enabled 必填（boolean）")
+		return
+	}
+	seeds, _, err := h.stores()
+	if err != nil {
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	if err := seeds.SetSeedEnabled(c.Request.Context(), id, *body.Enabled); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			utils.NotFound(c, "种子不存在")
+			return
+		}
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	utils.SuccessWithMessage(c, "已更新", nil)
+}
+
 // DeleteSeed 删除种子（计划随之级联删除）。DELETE /api/seeds/:id
 func (h *GovernanceHandler) DeleteSeed(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)

@@ -167,7 +167,7 @@ export default {
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│ [资产] [任务] [测绘] [武器库]  🔍 搜索  ⌘K  🔔  用户 │ 52px（工作区页签随侧栏模块切换；P1 实现，✅ 2026-12-27）
+│ [资产] [采集] [调度] [武器库]  🔍 搜索  ⌘K  🔔  用户 │ 52px（工作区页签随侧栏模块切换；P1 实现，✅ 2026-12-27；✅ 2026-12-28 信息收集改 资产 / 采集 / 调度 / 武器库，§6.24）
 │╭────────────╮                                             │
 ││ 4zreark    │                                             │
 ││ ▦ 总览     │   内容区：工作区页内页签（WorkspaceTabs）      │
@@ -217,9 +217,9 @@ export default {
   | 模块 | 工作区 | 成员页面（路径 · 名称 · 落地阶段） |
   | --- | --- | --- |
   | 总览 | — | `/` 统一首页（不动） |
-  | 信息收集 | 资产 | `/projects` 资产组（✅ 2026-12-27：P1 改称；🔶 P2 `/seeds` 并为「资产范围」页签、`/verifications` 并入）· `/assets` 资产搜索（✅ 2026-12-27：P1 改称；🔶 P2 补维度页签 ＋ 四档范围检索）· `/events` 变更时间线（不动）· `/topology` 资产图谱（不动）· `/vulnerabilities` 资产漏洞（✅ 2026-12-27：P1 自「发现」工作区挪入，页面不动） |
-  | 信息收集 | 任务 | `/tasks` 任务管理（✅ 2026-12-27：P1 列表改形，规格 §6.9）· `/policies` 策略（✅ 2026-12-27：P1 新页，规格 §6.6）· `/planning` 计划与调度（✅ 2026-12-27：P1 新页——巡航 / 站点巡检 / 采集计划并单表，规格 §6.7）· `/tasklogs` 运行日志（不动） |
-  | 信息收集 | 测绘 | `/enterprise` 企业测绘（✅ 2026-12-27：P1 改称换骨架、自「项目」工作区挪入「测绘」；✅ P3 页签整合——数字资产 / 本地文档 / 备案查询并入，旧地址已重定向；✅ P3 测绘向导，规格 §6.16） |
+  | 信息收集 | 资产 | `/projects` 资产组（✅ 2026-12-27：P1 改称；✅ 2026-12-28：`/seeds` 改道采集目标页 §6.24，不再并为资产组页签；🔶 P2 `/verifications` 并入）· `/assets` 资产搜索（✅ 2026-12-27：P1 改称；🔶 P2 补维度页签 ＋ 四档范围检索）· `/events` 变更时间线（不动）· `/topology` 资产图谱（不动）· `/vulnerabilities` 资产漏洞（✅ 2026-12-27：P1 自「发现」工作区挪入，页面不动） |
+  | 信息收集 | 采集 | `/collection` 采集目标（✅ 2026-12-28 新页，单成员工作区：种子／企业候选／发现候选合并表 ＋ 企业 / 数字资产 / 本地文档 / 备案查询，共五页签，规格 §6.24；原「测绘」工作区 `/enterprise` 并入，旧地址重定向） |
+  | 信息收集 | 调度 | `/tasks` 任务管理（✅ 2026-12-27：P1 列表改形，规格 §6.9）· `/policies` 策略（✅ 2026-12-27：P1 新页，规格 §6.6）· `/planning` 巡航（✅ 2026-12-27：P1 新页——巡航 / 站点巡检 / 采集计划并单表，规格 §6.7；✅ 2026-12-28 导航名与页面标题由「计划与调度」改称「巡航」，路径与页内页签不变）· `/tasklogs` 运行日志（不动） |
   | 信息收集 | 武器库 | `/fingerprints` 指纹库（不动）· `/pocs` POC 与模板（✅ 2026-12-27：P1 自威胁情报挪入、改称「POC 与模板」，页面充实 ✅ P3 模板工作台已实现（§6.18）、🔶 P4 其余）· `/dictionaries` 字典（✅ 2026-12-28 增「路径发布」页签：学得路径 → 语义分类＋置信度 → 人工审批 → poc_publish 队列推模板仓 `dicts/dirscan/<分类>.txt`，回灌为 `dirscan-learned-<分类>` 内置字典；🔶 P4 其余）· `/sources` 数据源（不动） |
   | 威胁情报 | — | `/intel` 漏洞情报（不动）· `/github-leaks` 代码泄露（✅ 2026-12-27：P1 自信息收集「发现」挪入、改称「代码泄露」，页面充实 ✅ P3 研判工作台已落地，规格 §6.17）· `/watch` 关注与订阅（不动） |
   | 代码审计 | 不变 | ARL 无对应物，本仓独有（`仓库` `提交` `发现` `AI 对话` 四个单页工作区照旧） |
@@ -237,11 +237,14 @@ export default {
   「漏洞情报」工作区的管理员页内切换「原始记录」（`/intel?tab=raw`）、`通知管理`并入 `/watch` 通知中心
   页签（系统级全局通知移至系统设置）；个人设置不占侧栏，头像菜单进 `/account`。
   契约新增去向（✅ 2026-12-27）：导航归属重排与 `/cruise` 重定向在 P1；页级归并随对应阶段落地，沿用
-  `frontend/src/App.tsx` 既有 `<Route><Navigate>` 模式。**P1 起移出导航、路由保留直达**（P2 归并时旧地址
-  才切换重定向）：`/seeds`（P2 → 资产组「资产范围」页签）、`/verifications`（P2 → 资产组）、
-  指纹评分 `/assets/fingerprint-scores`（P2 → 资产搜索）、关系图 `/relations`（P2 → 资产图谱）、
-  数字资产 / 本地文档（✅ P3：`/digital-assets` → `/enterprise?tab=digital`、`/local-documents` →
-  `/enterprise?tab=docs`，规格 §6.16；备案查询并入 `/enterprise?tab=icp`，无独立旧地址）。
+  `frontend/src/App.tsx` 既有 `<Route><Navigate>` 模式。**P1 起移出导航、路由保留直达**（归并时旧地址
+  才切换重定向）：`/verifications`（→ 资产组）、指纹评分 `/assets/fingerprint-scores`（→ 资产搜索）、
+  关系图 `/relations`（→ 资产图谱）。
+  **✅ 2026-12-28 采集目标页归并重定向**（规格 §6.24；`QueryRedirect` 保留原 query，`/seeds?project_id=N`
+  不丢筛选）：`/seeds` → `/collection?tab=targets`、`/enterprise` → `/collection?tab=enterprise`（旧 `?tab=`
+  值映射：identity→enterprise、digital→digital、docs→docs、icp→icp）、`/digital-assets` →
+  `/collection?tab=digital`、`/local-documents` → `/collection?tab=docs`；原「`/seeds` P2 并为资产组
+  「资产范围」页签」计划作废。
   **P1 同批重定向**：`/cruise` → `/planning`（原 `?tab=cruise|inspect|batches` 三页签由规划页页签承接）。
 - 移动端 <1024px 隐藏，抽屉导航兜底。
 
@@ -250,6 +253,7 @@ export default {
 - 自行从路由定位「模块 → 工作区」，渲染该工作区成员页面的页签；仅当当前路由精确等于
   某个成员页签路径且成员 ≥2 个时渲染（详情页、单页工作区、总览一律返回 null）。
 - 页面自带的视角切换（如 /planning 的 计划|发现与巡检|计划批次——原 /cruise 三页签由规划页承接、
+  /collection 的 采集目标|企业|数字资产|本地文档|备案查询（§6.24，2026-12-28）、
   /topology 的 星图|关系、
   /watch 的 通知中心|关注清单|订阅规则|推送渠道|命中记录）是页面自身控件，与 WorkspaceTabs 并存、互不替代。
 
@@ -263,7 +267,10 @@ export default {
 **内容区**
 
 - 流式宽度，上 24px、左右 40px；≥1920px 时左右可放宽到 48px。
-- 页面骨架统一：标题行（标题 + 副标题 + 右侧动作）→ 指标卡 → 主体（工作区页内页签已上移为页头下方的固定条，不再属于页面）。
+- 页面骨架统一：标题行（标题 + 右侧动作）→ 指标卡 → 主体（工作区页内页签已上移为页头下方的固定条，不再属于页面）。
+  ✅ 2026-12-28 修订（信息收集模块重设计总原则）：标题行**不再放副标题 / 说明文字**，页面只留操作与数据，
+  靠布局表达含义；次要标签一并删除，删完看不懂就改布局而不是把文字加回来。空态文案仍保留（它回答
+  「为什么空、下一步做什么」，§5.17）。
 
 ## 4. 信息架构与路由（✅ 2026-12-25 随三层导航重排：路由保持原址，旧地址一律重定向；✅ 2026-12-27 P1 路由定案：`/policies` `/planning` `/mcp` 三页 P1 实现（规格 §6.6–§6.8），`/cruise` 重定向 `/planning`，被归并页路由保留至 P2）
 
@@ -274,10 +281,12 @@ export default {
 | `/intel/:vpId?tab=overview\|http\|detect\|source` | 漏洞详情 | P03–P06 | 列表行、首页 feed、全局搜索 |
 | `/watch?tab=center\|list\|rules\|channels\|hits` | 通知推送与关注产品监控（五段页签：通知中心｜关注清单｜订阅规则｜推送渠道｜命中记录） | P07–P08 | 侧栏「威胁情报」工作区「关注与订阅」、顶栏通知「查看全部」 |
 | `/projects` `/assets` `/intel` `/nodes` … | 各模块与工作区的落地页 | 无 | 侧栏模块、页头工作区点击跳转 |
-| `/policies` | 策略：`task_templates` 提升为独立策略页，规格 §6.6（三档预设＝fast/normal/deep 快速/标准/完整发现，ARL 原生在下发弹窗 `TaskList.vue:1258-1267`；四面板＝域名与资产发现/端口与服务/Web 发现/漏洞与风险扫描，`Policy.vue:82-107`；＋ 立即下发——定义见 arl-baseline §2 policy 行） | 无 | ✅ 2026-12-27 P1 实现，挂信息收集「任务」工作区 |
-| `/planning` | 计划与调度：巡航 / 站点巡检 / 采集计划并单表，规格 §6.7；`/cruise` 重定向至此（原 `?tab=cruise\|inspect\|batches` 三页签由本页页签承接） | 无 | ✅ 2026-12-27 P1 实现，挂信息收集「任务」工作区 |
+| `/policies` | 策略：`task_templates` 提升为独立策略页，规格 §6.6（三档预设＝fast/normal/deep 快速/标准/完整发现，ARL 原生在下发弹窗 `TaskList.vue:1258-1267`；四面板＝域名与资产发现/端口与服务/Web 发现/漏洞与风险扫描，`Policy.vue:82-107`；＋ 立即下发——定义见 arl-baseline §2 policy 行） | 无 | ✅ 2026-12-27 P1 实现，挂信息收集「调度」工作区（✅ 2026-12-28 由「任务」改称） |
+| `/planning` | 巡航（✅ 2026-12-28 导航名与页面标题修订，原「计划与调度」；页内页签 计划｜发现与巡检｜计划批次 不变）：巡航 / 站点巡检 / 采集计划并单表，规格 §6.7；`/cruise` 重定向至此（原 `?tab=cruise\|inspect\|batches` 三页签由本页页签承接） | 无 | ✅ 2026-12-27 P1 实现，挂信息收集「调度」工作区 |
+| `/collection?tab=targets\|enterprise\|digital\|docs\|icp` | 采集目标（五页签，默认 `targets`；筛选 `?project_id= ?type= ?status= ?q= ?page=` 一并进 query string）：种子／企业候选／发现候选合并表 ＋ 企业 / 数字资产 / 本地文档 / 备案查询，规格 §6.24 | 无 | ✅ 2026-12-28 实现，挂信息收集「采集」工作区（单成员工作区，WorkspaceTabs 不渲染；页内切换用 §5.2 分段控件写 `?tab=`；路由 ROLE_ALL，后四页签仅 OPS 档） |
 | `/mcp` | MCP 中心：接入 / 调用审计 / 密钥 / 安全策略四页签，规格 §6.8（接入与治理面板自设置页拆出） | 无 | ✅ 2026-12-27 P1 实现，挂系统「接入」工作区（✅ 2026-12-27 P5：只读试跑台与 SKILL 下载） |
-| `/seeds` `/verifications` `/digital-assets` `/local-documents` `/relations` `/assets/fingerprint-scores` | 被归并页：P1 起移出导航、路由保留直达；旧地址在并入宿主页时重定向（资产组 / 资产图谱 / 资产搜索 ✅ P2，企业测绘 ✅ P3——页签整合见 §6.16，`/digital-assets` `/local-documents` 已重定向） | 无 | 旧深链直达，导航内不再出现 |
+| `/seeds` `/enterprise` `/digital-assets` `/local-documents` | 被归并页（✅ 2026-12-28 已重定向，`QueryRedirect` 保留原 query）：`/seeds` → `/collection?tab=targets`、`/enterprise` → `/collection?tab=enterprise`（旧 `?tab=` 值映射 identity→enterprise，其余同名）、`/digital-assets` → `/collection?tab=digital`、`/local-documents` → `/collection?tab=docs` | 无 | 旧深链直达，导航内不再出现 |
+| `/verifications` `/relations` `/assets/fingerprint-scores` | 被归并页：P1 起移出导航、路由保留直达；旧地址在并入宿主页时重定向（资产组 / 资产图谱 / 资产搜索 🔶 P2） | 无 | 旧深链直达，导航内不再出现 |
 | `/account` | 个人设置 | 无 | 顶栏用户菜单 |
 | 通知中心（弹层） | 未读与历史站内通知 | 无 | 图标栏铃铛 |
 | 全局搜索（命令面板） | 跨漏洞情报 / 站点资产 / 任务 / 资产组 | 无 | 顶栏搜索框、`⌘K` |
@@ -299,6 +308,15 @@ export default {
   `/local-documents`、`/relations`、`/assets/fingerprint-scores` 六条路由保留、移出导航，随宿主页归并
   再切换重定向（去向与阶段见 §3——资产组 / 图谱 / 搜索 ✅ P2，企业测绘 ✅ P3）；其余旧地址重定向
   沿用既有 `<Route><Navigate>` 模式。
+- 采集目标页路由落地清单（✅ 2026-12-28，页面规格 §6.24，契约见
+  [contracts/collection-targets.md](contracts/collection-targets.md)）：`frontend/src/App.tsx` 新增
+  `/collection` 路由（ROLE_ALL，与原 `/seeds` 同档）并挂进 `nav.ts`「采集」工作区；`/seeds` `/digital-assets`
+  `/local-documents` 三条旧路由改为 `QueryRedirect` 重定向（保留原 query），`/enterprise` 走专用的
+  `LegacyEnterpriseRedirect`（旧 `?tab=` 值映射到新页签后再拼其余 query——直接拼会得到两个 `tab`）；
+  `pages/seeds/`、`pages/enterprise/` 页面文件删除，`pages/enterprise/components/`、`pages/digital-assets/`、
+  `pages/local-documents/` 整体 `git mv` 到 `pages/collection/components/`；后端新增
+  `GET /api/collection/targets`（只读聚合，权限 `governance:read` / `digital:read` / `asset:read` 任一，按调用方
+  可读的源过滤）与 `PUT /api/seeds/:id`（种子启停，权限 `seed:write`），进路由快照基线。
 
 ## 5. 通用组件
 
@@ -741,7 +759,7 @@ ARL `Policy.vue`：三档预设 ＋ 四面板 ＋ 立即下发。挂信息收集
 执行、忽略 `scan_types`，仅 custom 走 `applyScanTypes` 装配，`service/task_executor.go:942-949`）；
 ② `scan_types` 含 `vuln_scan` 时弹 `useConfirm`（文案同漏洞开关确认——编辑器侧确认只拦创建，拦不到下发）。
 
-### 6.7 计划与调度 `/planning`（✅ 2026-12-27，P1 实现；ARL 对齐见 arl-baseline §2 task_schedule 行）
+### 6.7 巡航 `/planning`（✅ 2026-12-27，P1 实现；✅ 2026-12-28 导航名与页面标题由「计划与调度」改称「巡航」，页面结构与页内页签不变；ARL 对齐见 arl-baseline §2 task_schedule 行）
 
 **目标**：把三套并列的调度面——自动巡航（`cruise_tasks`）、站点巡检（资产巡航 v2 ＋ `monitoring_plans`）、
 采集计划（`collection_plans`）——并成一张管理表。**表不合并**：后端收 `service/schedule` 门面
@@ -965,7 +983,11 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
   显示与生效共用 `effective_enabled` 口径（`coalesce(settings.enabled,true)`：未动过开关的资产组默认参与、
   显示「监控中」，关闭即暂停）；不提供项目级 token 输入——凭据统一在系统设置；开关下方展示检索 Token 池
   状态（管理员带 `/settings?tab=github-tokens` 深链，operator 仅状态）；关键词规则与命中列表不变。
-- 现有种子 / 巡航 / 统计区块保留；`/seeds`「资产范围」页签、`/verifications` 站点可达性随 P2 归并以页签并入（§3）。
+- 现有巡航 / 统计区块保留；`/verifications` 站点可达性随 P2 归并以页签并入（§3）。
+  ✅ 2026-12-28：种子索引改道采集目标页（`/seeds` → `/collection?tab=targets`，规格 §6.24），
+  详情页「发现候选」面板的查看 / 接受 / 拒绝 / 手动发现入口并入该页合并表（面板本体随详情页重排另案移除，
+  本阶段未动 `ProjectDetailPage`）；详情页本体的重排（头部一行关键数字 ＋ 采集进度 ＋ 七页签）
+  另案登记，本节不预先展开。
 
 ### 6.13 站点详情页 `/assets/:id`（🔶 P2；笔记时间线入口 ＋ 截图按钮与预览）
 
@@ -1012,30 +1034,25 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
   同样拒绝，`service/mcp_tools_scans.go:157`）。属硬规则 4 危险能力：开启需管理员 ＋ `useConfirm`
   二次确认，改动写操作日志；设置键 🔶 提案 `scanner.weak_password.enabled`，即时生效。
 
-### 6.16 企业测绘页 `/enterprise`（✅ 2026-12-27 P3 落地；ARL 对齐见 arl-baseline §3「测绘」工作区、§5 步骤 1、§6 P3「企业测绘向导」）
+### 6.16 企业测绘（✅ 2026-12-27 P3 落地；✅ 2026-12-28 起整页并入采集目标页 `/collection`（§6.24），本节保留测绘向导规格与页签对照；ARL 对齐见 arl-baseline §5 步骤 1、§6 P3「企业测绘向导」）
 
-**目标**：企业名进、资产组出，全程一个入口（契约 §6 P3 出口标准）。P3 两件事均已落地：**页签整合**——
-数字资产 / 本地文档 / 备案查询并入本页，旧地址重定向；**测绘向导**——候选勾选 → 建组表单
-（`components/enterprise/EnterpriseWizard.tsx`）。
+**目标**：企业名进、资产组出，全程一个入口（契约 §6 P3 出口标准）。P3 落地**页签整合**——数字资产 /
+本地文档 / 备案查询并入企业测绘页；✅ 2026-12-28 起整页并入采集目标页 `/collection`：原「企业身份 /
+数字资产 / 本地文档 / 备案查询」四页签成为 `/collection` 的 `enterprise / digital / docs / icp` 四页签
+（`/enterprise`、`/digital-assets`、`/local-documents` 旧地址重定向，见 §4），功能一项不减。
+**测绘向导**——候选勾选 → 建组表单（`components/enterprise/EnterpriseWizard.tsx`），主按钮在
+`/collection` 的「企业」页签工具行。
 
-**标题行**：`企业测绘` ＋ 副标题（沿用现文案，"只做线索，不触发扫描"口径不变）；右侧动作只属于
-「企业身份」页签（测绘向导主按钮 ＋ 项目筛选 / 刷新 / 批量导入 / 数据源采集 / 深度采集 / 采集上限 /
-新建线索），其余页签各有自己的工具行。
+**原 `/enterprise` 页签 → `/collection` 页签对照**（页签按需挂载，非当前页签的查询不发起）：
 
-**页签整合**（标题行下分段控件 §5.2，写 `?tab=`，默认 `企业身份`，非法定义回退默认；页签按需挂载，
-非当前页签的查询不发起）：
+| 原页签 | 原 `?tab=` | 现页签 | `?tab=` | 内容 |
+| --- | --- | --- | --- | --- |
+| `企业身份` | `identity` | `企业` | `enterprise` | 实体列表 / 股权树、采集任务、对齐数字资产预览 ＋ 采集进度行（§6.24）；候选域名表并入「采集目标」合并表（类型＝企业候选） |
+| `数字资产` | `digital` | `数字资产` | `digital` | 数字资产页整体平移（`components/DigitalAssetsPage.tsx`，页头由宿主页提供） |
+| `本地文档` | `docs` | `本地文档` | `docs` | 本地文档页整体平移（`components/LocalDocumentsPage.tsx`，同上） |
+| `备案查询` | `icp` | `备案查询` | `icp` | ICP 查询区独立页签（`icpApi` 入队 / 结果 / 取消，`IcpPanel.tsx`） |
 
-| 页签 | `?tab=` | 内容 | 来源 |
-| --- | --- | --- | --- |
-| `企业身份` | `identity` | 现页面主体：实体列表 / 股权树、采集任务与候选、对齐数字资产预览 | 已有，不动形态 |
-| `数字资产` | `digital` | `/digital-assets` 数字资产页整体平移（`DigitalAssetsPage.tsx`，页头由宿主页提供） | P3 归并 |
-| `本地文档` | `docs` | `/local-documents` 本地文档页整体平移（`LocalDocumentsPage.tsx`，同上） | P3 归并 |
-| `备案查询` | `icp` | 原「企业身份」内嵌的 ICP 查询区独立成页签（`icpApi` 入队 / 结果 / 取消，`components/IcpPanel.tsx`） | 已有内容重排 |
-
-- 旧地址重定向（`App.tsx` 既有 `<Route><Navigate>` 模式）：`/digital-assets` → `/enterprise?tab=digital`、
-  `/local-documents` → `/enterprise?tab=docs`；导航内不再出现这两个地址（§3）。
-
-**测绘向导**（`企业身份` 标题行主按钮 `测绘向导`，两步弹窗；ARL `EnterpriseOsintPanel.vue` 形态。
+**测绘向导**（`企业` 页签工具行主按钮 `测绘向导`，两步弹窗；ARL `EnterpriseOsintPanel.vue` 形态。
 与初稿的差异：后端契约把「企业搜索」留在既有深度采集通道（`searchProvider` / `discover`），向导
 只消费已产出的候选域名，故为两步）：
 
@@ -1055,7 +1072,7 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
 
 **纪律**：向导只消费已采集的候选线索（深度采集 / 备案扩展的产物），弹窗内不发起新的测绘查询、
 不探测目标域名；首扫是显式开关，任务只在新建资产组范围内执行（§9.1、AGENTS 硬规则 1）。
-候选域名的持续生产仍在「企业身份」页签既有通道（深度采集 / 备案扩展），产出进候选池后由向导或
+候选域名的持续生产仍在「企业」页签既有通道（深度采集 / 备案扩展），产出进候选池后由向导或
 「转种子」消费。
 
 ### 6.17 GitHub 泄露研判工作台 `/github-leaks`（✅ 2026-12-27 P3 落地；ARL 对齐见 arl-baseline §2「GitHub 泄露研判工作台」行 ＋ §6 P3）
@@ -1401,6 +1418,85 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
   记录落库的 `skills_used`，历史判定回看显示当时的技能，不随技能库后续改动漂移；没有这份记录的判定
   （功能上线前判的）同样显示未匹配。
 
+### 6.24 采集目标 `/collection`（✅ 2026-12-28 实现；信息收集「采集」工作区，单成员工作区；接口契约见 [contracts/collection-targets.md](contracts/collection-targets.md)）
+
+**目标**：种子、企业候选、发现候选、企业身份、数字资产、本地文档、备案查询此前散在 `/seeds`、
+`/enterprise` 两页与资产组详情的「发现候选」面板里；本页合成一个入口——「盯什么」在一页管完。页面只留
+操作与数据（§3 内容区 2026-12-28 修订），不放说明性文字。
+
+**页内页签**（分段控件 §5.2，写 `?tab=`，默认 `targets`，非法值回退默认；切页签保留 `?project_id=` 等
+其余参数；页签按需挂载，非当前页签的查询不发起）：
+
+| 页签 | `?tab=` | 内容 | 角色档 |
+| --- | --- | --- | --- |
+| `采集目标` | `targets`（默认） | 种子／企业候选／发现候选合并表（下述） | 全部角色（沿用 `/seeds` 的 ALL 档，不收紧） |
+| `企业` | `enterprise` | 原 `/enterprise`「企业身份」页签全量：实体列表 / 股权树、采集任务、全部弹窗与测绘向导（§6.16）；原候选域名表并入合并表（类型＝企业候选），此处不再重复一张 | OPS（沿用 `/enterprise` 的 ROLE_OPS） |
+| `数字资产` | `digital` | `DigitalAssetsPage.tsx` 整体平移（文件随迁 `pages/collection/components/`） | OPS |
+| `本地文档` | `docs` | `LocalDocumentsPage.tsx` 整体平移（同上） | OPS |
+| `备案查询` | `icp` | `IcpPanel.tsx` | OPS |
+
+- 页面壳 `pages/collection/CollectionPage.tsx`：标题行只有 `h1 采集目标` ＋ 分段控件（无副标题；当前角色只剩
+  一个可见页签——user/viewer——时分段控件不渲染，一个选项的分段条只是噪音）；页签清单与
+  角色档在 `pages/collection/tabs.ts`；URL 里的 `?tab=` 值非法、或当前角色看不到（user/viewer 直敲
+  `?tab=enterprise`）都回退默认页签，不改写 URL。
+- 页面路由 `ROLE_ALL`；对 user/viewer 隐藏后四个页签（页内按 `nav.ts` 的 `ROLE_OPS` 过滤），只剩合并表。
+  合并表按调用方可读的源出行：种子 `governance:read`、企业候选 `digital:read`、发现候选 `asset:read`
+  ——user/viewer 只见发现候选，与旧 `/seeds`（列表本就 403）和详情页「发现候选」面板（`asset:read` 可见）
+  各自的现状一致，不放开也不收紧。
+- 「最近访问的资产组」：zustand persist（`store/collection.ts`，独立 `collection-storage`，只存 id）；`?project_id=`
+  深链参数优先于本地记忆（§4：筛选写 URL）。资产组筛选的读写在 `pages/collection/projectFilter.ts`
+  （`useProjects` / `usePatchParams` / `useProjectFilter`）：改动写回 URL 时只 patch 这一个键，保留 `?tab=` 等其余参数。
+
+**合并表（targets）**：数据来自只读聚合接口 `GET /api/collection/targets`（UNION `seeds` ＋
+`enterprise_candidates` ＋ `asset_candidates`，不复制内容、不改既有接口形状；按调用方可读的源过滤）。
+参数 `project_id`（0 / 缺省＝全部资产组）、`type`（seed|enterprise|discovery）、`status`、`q`（值 ILIKE）、
+`page` / `page_size`（页面固定 20；接口默认 10、上限 100）；响应行带 `src`、`id`（字符串——三类主键类型不同，
+行键用 `src:id` 复合）、`project_id`、`kind`、`value`、`source`、`entity_name`、`confidence`、`status`、
+`created_at`、`decided_at`、`capability`（种子的能力配置，候选为 null）、`evidence`（企业候选的 站点 ＋ 备案号，
+其余空串），分页另带 `total / page / size`。
+
+- 工具行：资产组筛选（含「全部资产组」，写 `?project_id=`）｜类型分段（全部｜种子｜企业候选｜发现候选，
+  写 `?type=`，只列当前角色可读的源）｜状态筛选（写 `?status=`，仅选中单一类型时出现：种子 启用/停用、
+  企业候选 候选/已导入/已忽略、发现候选 待处理/已接受/已拒绝）｜搜索（写 `?q=`，防抖 300ms）｜刷新｜右侧
+  「共 N 条」（请求失败显示「—」，不显示 0）；类型＝发现候选时右侧另有「手动发现一轮」。
+- 列：值｜类型｜来源｜状态｜资产组｜创建时间｜操作。类型列＝来源表名 ＋ 种类（「种子 域名」「企业候选 域名」
+  「发现候选 网段」——三类都可能是域名，不带来源表名分不清行的身份；种子七类 域名 / 网段 / 企业 / 证书组织 /
+  仓库 / 应用 / 字典，企业候选恒为「域名」，发现候选按 `kind`）；来源＝发现候选的 证书透明日志 / 测绘引擎、
+  企业候选的归属企业名、种子显示「—」；状态胶囊三源同一套读法（启用 / 已导入 / 已接受＝成功色，候选 / 待处理＝
+  警示色，其余描边），发现候选旁附置信度 `NN%`；资产组名可点进详情；创建时间取 `created_at`（三张源表都没有
+  `updated_at`，列名不写「更新」）。
+- 操作按行类型渲染（与各源既有 API 一一对应，不新造动作；删除、忽略、拒绝过 `useConfirm`，结果走 toast）：
+  - 种子：采集（`POST /projects/:id/seeds/collect` 单条入队；只对有收集路径的 域名 / 企业 / 证书组织 三类
+    显示，停用中的种子按钮禁用并提示先启用——其余类型后端本就跳过，`service/seed_collection_service.go`
+    `liveCapableKinds`）｜停用 / 启用
+    （`PUT /api/seeds/:id`，✅ 本阶段新增，权限 `seed:write`；`DuePlans` 已按 `s.enabled` 过滤，停用即停止
+    按计划展开）｜删除（`DELETE /api/seeds/:id`）。
+  - 企业候选：转种子（`candidates/confirm`，按行自己的 `project_id`）｜忽略（`candidates/reject`）；已导入 / 已忽略的行无操作。
+  - 发现候选：接受｜拒绝（`candidates/decide`）；已处理的行无操作。
+- 批量动作：只在单一类型分段下出现勾选列（已处理的候选行不可勾选），勾选后表格上方出现动作条（勾选覆盖当前页，
+  筛选一变即清空）：种子＝收集选中｜批量停用｜批量启用｜批量删除；企业候选＝批量转种子｜批量忽略；发现候选＝
+  批量接受｜批量拒绝。「全部资产组」视图下勾选可能跨组——按 `project_id` 分桶后逐组调用，页面不用先选资产组；
+  只有「手动发现一轮」要求单一资产组（筛选为「全部资产组」时禁用）。种子写操作与资产组详情「采集目标」页签
+  共用 `hooks/useSeedWrite.ts`（`useSeedDelete` / `useSeedSetEnabled` / `useSeedCollect`，入参都是 id 数组），
+  避免两个写入口分叉。
+- 行点击开 `RecordDetailDrawer`：种子的能力配置（JSON）、企业候选的归属企业 ＋ 证据、发现候选的置信度 / 来源 /
+  决策时间；底部「进入资产组」。
+- 三态显式：加载（表格 loading）、错误给重试（`ErrorPanel`，替代表格）、空态给下一步（`EmptyState`：有筛选时
+  「没有匹配的采集目标」＋ 清空筛选，否则「这里还没有采集目标」＋ 打开资产组）。
+
+**企业页签不空白**（`components/EnterprisePanel.tsx`）：保留「全部资产组」跨项目视图；进入页签时默认选中「最近访问的
+资产组」（记忆的组已删除则不算；上次选的是「全部资产组」也不算——它不是资产组，落到第一个；无记忆则第一个
+资产组，一个资产组都没有才退回「全部」；`?project_id=` 深链优先，
+含显式的 `0`），资产组清单回来前不发请求（避免先按全部查一遍再按第一个组查一遍）；选择器改动写回 URL 并记忆。
+采集任务进行中在动作行下方显示进度行：`采集中 N`｜数据源（provider 代号翻成中文名）｜已完成任务数｜已落地
+实体 / 域名数（`enterprise-entities/jobs` 3s 条件轮询，实体列表同周期刷新，数据随采集落地增长；全部终态后轮询
+自动停，并在结束的那一刻补拉一次实体列表，拿到最后一批落地的数据）。「全部资产组」视图下采集任务表多一列
+归属资产组；任务卡头部「候选域名」跳到合并表的企业候选分段（带当前资产组，清掉分页与搜索）。实体列表 /
+股权树 / 采集任务加载失败各自给 `ErrorPanel` 重试（AGENTS §6.2 三态显式），总数在失败时显示「—」。
+
+**纪律**：合并表是管理视图，三类数据的写入口仍是各源既有接口（`seed:write` / `digital:write` /
+`asset:write` 权限码不变）；本页不发起对目标的新探测，采集动作只入既有串行队列（硬规则 1、4）。
+
 ## 7. 图表规范
 
 - **7.1 按日堆叠柱**：柱宽 12px、顶端圆角 2px、段间不留缝；y 轴刻度线 `#1F1F1F`，刻度文字 11px 等宽 `ink.5`；x 轴 `MM-DD`；图例为 10px 色块 ＋ 12px 文字，放绘图区右上。
@@ -1429,7 +1525,8 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
 | 集团 | `project_groups` 归集层，只归集不授权：所有查询仍带 `project_id`，跨项目聚合走显式 `group_id` 参数且受权限码约束（arl-baseline §4、§8） |
 | 纳管 | 已确认资产：把发现目标确认为资产组范围的动作与状态，资产搜索四档范围之一（arl-baseline §4） |
 | 画像 | 资产画像：以目标（域名 / IP）为中心的跨维度聚合视图，载体是详情抽屉（§6.11；arl-baseline §4） |
-| 测绘向导 | 企业测绘页的两步向导：候选勾选 → 建组表单（名称＋集团＋首扫开关与任务类型），候选域名进、资产组出（§6.16；arl-baseline §6 P3） |
+| 测绘向导 | 采集目标页「企业」页签的两步向导：候选勾选 → 建组表单（名称＋集团＋首扫开关与任务类型），候选域名进、资产组出（§6.16；arl-baseline §6 P3） |
+| 采集目标 | 资产组「要盯什么」的统一管理视图：种子（七类）、企业采集产出的候选域名、发现轮产出的候选，合并在一张表里；企业身份 / 数字资产 / 本地文档 / 备案查询是同页的其他页签（§6.24） |
 | 研判工作台 | 代码泄露页的工作台形态：待研判队列为主视图，四态流转（待研判 / 已确认 / 误报 / 忽略）＋ 研判备注 ＋ 噪音仓库屏蔽 ＋ 代码阅读器 ＋ CSV 导出（§6.17；arl-baseline §2） |
 | 模板工作台 | POC 与模板页的自建模板流程：YAML 编辑器（校验错误定位）→ 受限协议拦截（code / headless / file / workflows）→ 单目标在线调试（§6.18；arl-baseline §6 P3） |
 
@@ -1441,7 +1538,7 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
 | asset scope 资产组 | 资产组 | `projects` |
 | asset group 集团 | 集团 | `project_groups`（新） |
 | policy 策略 | 策略 | `task_templates` |
-| 计划任务 ＋ 持续监控 | 计划与调度 | cruise ＋ plans 门面 |
+| 计划任务 ＋ 持续监控 | 巡航（✅ 2026-12-28 修订，原「计划与调度」） | cruise ＋ plans 门面 |
 | 资产搜索 | 资产搜索 | `assets` |
 | 画像 | 资产画像 | 详情抽屉 |
 | 纳管 | 纳管 | 已确认资产 |
@@ -1462,16 +1559,27 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
 | 页面标题 | 「项目列表」（`ProjectsPage.tsx:172`） | 「资产组」 |
 | 页面标题 | 「资产探索」（`AssetsPage.tsx:983`） | 「资产搜索」 |
 | 页面标题 | 「企业身份」（`EnterprisePage.tsx:558`） | 「企业测绘」 |
-| 页面标题 | 「自动巡航」（原 `CruisePage.tsx:694`，页面已删） | 「计划与调度」（页面迁 `/planning`，规格 §6.7） |
+| 页面标题 | 「自动巡航」（原 `CruisePage.tsx:694`，页面已删） | 「巡航」（页面迁 `/planning`，规格 §6.7；✅ 2026-12-28 由「计划与调度」改称） |
 | 弹窗标题 | 「任务模板」（`TaskTemplatesDialog.tsx:147`） | 「策略」 |
 | 任务创建表单 | 「从模板创建」（`TaskCreateForm.tsx:347`）、占位「不使用模板」（`:359`） | 「从策略创建」/「不使用策略」 |
 
 标题不改的：`任务管理`（`TasksPage.tsx:287`，契约 §3 树即「任务管理」）、`运行日志`、`指纹库`、`字典`、
 `数据源`、`变更时间线`、`资产图谱`、`资产漏洞`、`漏洞情报`、`关注与订阅`、`用户`、`审计日志`、
-`节点`、`队列`、`工具箱`、`设置`。P1 移出导航的页面（`/seeds` 种子、`/digital-assets` 数字资产、
-`/local-documents` 本地文档、`/verifications` 站点可达性、`/relations` 关系图、`/assets/fingerprint-scores`
-指纹评分）文案不动，P2 归并时随宿主页一并改称；🔶 P2 落地的术语（集团 `project_groups`、资产画像抽屉）
-不在本清单。
+`节点`、`队列`、`工具箱`、`设置`。P1 移出导航的页面中，`/seeds` 种子、`/digital-assets` 数字资产、
+`/local-documents` 本地文档已并入采集目标页（✅ 2026-12-28，§6.24），`/verifications` 站点可达性、
+`/relations` 关系图、`/assets/fingerprint-scores` 指纹评分文案不动，归并时随宿主页一并改称；
+🔶 P2 落地的术语（集团 `project_groups`、资产画像抽屉）不在本清单。
+
+**2026-12-28 信息收集模块重设计的术语落实**（用户拍板；按契约 §4 只改界面文案与文档，不动路由路径与
+代码标识符；页面规格 §6.24、契约 [collection-targets.md](contracts/collection-targets.md)）：
+
+| 位置 | 现文案 | 改为 |
+| --- | --- | --- |
+| 页头工作区页签（`nav.ts` workspace label，信息收集） | 「资产」「任务」「测绘」「武器库」 | 「资产」「采集」「调度」「武器库」——「测绘」撤销并入「采集」；「任务」改称「调度」；武器库不动 |
+| 页内页签（`nav.ts` tab label，`/planning`） | 「计划与调度」 | 「巡航」 |
+| 新页内页签（`/collection`，单成员工作区） | — | 「采集目标」；页内五页签 采集目标｜企业｜数字资产｜本地文档｜备案查询（原「企业身份」改称「企业」） |
+| 页面标题 | 「计划与调度」（`PlanningPage.tsx`） | 「巡航」 |
+| 页面标题 | 「种子」（`SeedsPage.tsx`，页面已删）、「企业测绘」（`EnterprisePage.tsx`，页面已删） | 合为「采集目标」（`CollectionPage.tsx`） |
 
 **格式**：
 
