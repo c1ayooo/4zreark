@@ -35,8 +35,19 @@
 **产品形态基准**（✅ 2026-12-27 用户定案：P0–P5 全做）：产品形态对齐 **ARL-Next v1.6.1**，
 [docs/contracts/arl-baseline.md](docs/contracts/arl-baseline.md) 是唯一事实源（只借产品设计形态、不搬 GPL 代码；
 季度按上游 CHANGELOG 重基线，只对齐新能力）。界面术语映射：项目 → **资产组**、任务模板 → **策略**、
-巡航 / 监测计划 / 采集计划 → **计划与调度**，新增集团层 `project_groups`；
+巡航 / 监测计划 / 采集计划 → **巡航**（✅ 2026-12-28 修订，原「计划与调度」；页面 `/planning` 路径与
+页内页签不变），新增集团层 `project_groups`；
 术语只改界面文案与文档，不改表名、路由路径、代码标识符（契约 §4）。
+
+**采集目标页与信息收集导航**（✅ 2026-12-28 用户拍板，信息收集模块重设计 A 环节）：信息收集模块的
+工作区为 **资产 / 采集 / 调度 / 武器库**。「采集」工作区 `/collection`（UI-DESIGN §6.24，契约
+[docs/contracts/collection-targets.md](docs/contracts/collection-targets.md)）把种子（原 `/seeds`）、
+企业候选、发现候选（原资产组详情「发现候选」面板）合成一张采集目标表，并把原 `/enterprise` 的
+企业身份 / 数字资产 / 本地文档 / 备案查询接成同页页签（`?tab=` 取 targets / enterprise / digital / docs / icp，
+五个平铺页签）；旧地址 `/seeds` `/enterprise` `/digital-assets` `/local-documents` 全部重定向并保留
+原 query。两条总原则：① 页面只留操作与数据，删掉说明文字与次要标签——删完看不懂就改布局；
+② 每次修改兼顾用户体验、开发体验与 Agent（MCP）体验，且不破坏现有功能（既有 API 只新增不改形状，
+旧 MCP 工具不删，页面上现有的每个操作都仍可达）。
 
 ## 2. 硬规则
 
@@ -117,6 +128,7 @@
 | 扫描漏洞 ↔ 情报实体 | 扫描发现的漏洞留在 `vulnerabilities`，经 `intel_id` 与 `cve_id[]` 关联情报实体，两张表不合并 | `repo/vuln_repo.go` |
 | 总览 | 统一首页 `/`：跨域"需要处理"条 ＋ 漏洞（原型 P01）/ 资产（原仪表盘 ＋ 资产总览合并）/ 代码审计（原哨兵总览）三视角；`/dashboard`、`/asset-overview`、`/sentinel` 重定向到对应视角 | `repo/dashboard_repo.go`、`pages/home/HomePage.tsx` |
 | 通知与订阅 | `/watch`（通知中心 / 关注清单 / 订阅规则 / 推送渠道 / 命中记录，五段页签）；全局通知（通知渠道 / 通知对象 / 发送历史）在系统设置「全局通知」页签 | `service/notify/`、`service/watch_service.go`、`service/sub_service.go`、`pages/watch/` |
+| 采集目标与巡航入口 | `/collection`（信息收集「采集」工作区，✅ 2026-12-28）：「采集目标」页签是种子 / 企业候选 / 发现候选的合并表（只读聚合 `GET /api/collection/targets`，按调用方可读的源过滤——种子 `governance:read`、企业候选 `digital:read`、发现候选 `asset:read`，user/viewer 仍能看到原详情页可见的发现候选）；企业 / 数字资产 / 本地文档 / 备案查询四个页签承接原 `/enterprise`。写动作走各源既有接口（种子收集 / 删除 / 启停 `PUT /api/seeds/:id`、候选转种子 / 忽略 / 接受 / 拒绝），本页不发起对目标的新探测。巡航入口在「调度」工作区 `/planning`（导航名与页面标题 2026-12-28 由「计划与调度」改称「巡航」，路径不变） | `repo/collection_targets_repo.go`、`api/collection_handler.go`、`pages/collection/`、`hooks/useSeedWrite.ts` |
 | 采集来的 PoC 进情报 | 哨兵发布的已验证 nuclei 产物、`pocs` 库、GitHub 雷达结果，都挂到情报实体的载体索引上 | `service/sentinel_finding.go`、`service/poc_service.go` |
 
 ## 4. 架构
@@ -286,6 +298,16 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
   全局通知管理页签在 `components/notify/`（挂系统设置）。
+- 采集目标页（✅ 2026-12-28）：`pages/collection/`（`CollectionPage.tsx` 页面壳 ＋ `tabs.ts` 页签清单与角色档 ＋
+  `projectFilter.ts` 资产组筛选读写 ＋ `components/TargetsPanel.tsx` 合并表 ＋ `components/EnterprisePanel.tsx`
+  企业页签（含采集进度行）＋ 原 `pages/enterprise/components/` 的弹窗、股权树、备案查询与原
+  `pages/digital-assets/`、`pages/local-documents/` 两页整体平移；原 `pages/seeds/`、`pages/enterprise/` 页面
+  文件已删）；接口封装 `api/collection.ts`；最近访问资产组 `store/collection.ts`（zustand persist）；种子写操作
+  `hooks/useSeedWrite.ts`（`useSeedDelete` / `useSeedSetEnabled` / `useSeedCollect`，入参 id 数组，与资产组详情
+  「采集目标」页签共用一份实现——`SeedsPage.tsx` 记过的教训：同一件事两个写入口，校验、提示和权限判断必然
+  分叉）。后端只读聚合 `repo/collection_targets_repo.go`（`CollectionRepo.ListTargets`，行带种子的 `capability`
+  与企业候选的 `evidence`）＋ `api/collection_handler.go`、种子启停 `SeedRepo.SetSeedEnabled` ＋
+  `api/governance_handler.go`（`UpdateSeed`）。
 - GitHub 凭据：统一解析器 `service/github_token.go`（按用途 `repo_access` / `search` / `git_auth` 三档写死顺序；
   `RepoTokenDisplay` 供 `/api/github/repo-token` 展示）；仓库访问令牌与检索池管理接口 `api/github_token_handler.go`
   （`/api/github/*`）；检索池存储 `internal/githubtokens`；存量凭据迁移 `service/github_token_migrate.go`。

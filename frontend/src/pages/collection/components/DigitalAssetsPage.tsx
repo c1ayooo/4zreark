@@ -449,8 +449,8 @@ export default function DigitalAssetsPage() {
   ]
 
   return (
-    // 企业测绘「数字资产」页签体（旧地址 /digital-assets 重定向到 /enterprise?tab=digital）：
-    // 页头由宿主 EnterprisePage 提供，这里只保留工具行，不再叠 p-6
+    // 采集目标页「数字资产」页签体（UI-DESIGN §6.24；旧地址 /digital-assets 由 App.tsx 重定向到
+    // /collection?tab=digital）：页头与页签条由宿主 CollectionPage 提供，这里只保留工具行，不再叠 p-6
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-end gap-2">
           <Select

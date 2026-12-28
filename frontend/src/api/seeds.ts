@@ -39,6 +39,13 @@ export const seedsApi = {
     }[]
   }): Promise<ApiResponse<SeedBatchResult>> => api.post('/seeds/batch', body),
 
+  // 启停种子（PUT /seeds/:id，权限 seed:write，与删除同档）：停用后计划仍在，
+  // 但调度器不再为它展开批次；重新启用即恢复原定节奏。采集目标页「停用 / 启用」的落点。
+  setEnabled: (seedId: number, enabled: boolean): Promise<ApiResponse<null>> =>
+    api.put(`/seeds/${seedId}`, { enabled }),
+
+  remove: (seedId: number): Promise<ApiResponse<null>> => api.delete(`/seeds/${seedId}`),
+
   // 重建计划：先预览拿一次性 token（15 分钟有效），确认后执行。
   restartPreview: (
     seedId: number,

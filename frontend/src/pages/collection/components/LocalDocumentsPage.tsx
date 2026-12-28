@@ -81,8 +81,8 @@ export default function LocalDocumentsPage() {
   }
 
   return (
-    // 企业测绘「本地文档」页签体（旧地址 /local-documents 重定向到 /enterprise?tab=docs）：
-    // 页头由宿主 EnterprisePage 提供，这里只保留项目选择行，不再叠 p-6
+    // 采集目标页「本地文档」页签体（UI-DESIGN §6.24；旧地址 /local-documents 由 App.tsx 重定向到
+    // /collection?tab=docs）：页头与页签条由宿主 CollectionPage 提供，这里只保留项目选择行，不再叠 p-6
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Select

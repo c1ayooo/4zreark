@@ -12,8 +12,8 @@ import { formatDate } from '@/lib/utils'
 import { statusTagClass } from '@/components/ui/StatusTag'
 import { IcpResultModal } from './modals'
 
-// 备案查询页签（UI-DESIGN §6.16：原企业身份页内嵌的 ICP 查询区独立成页签）：
-// 入队 / 结果 / 取消走既有 /icp/queries 端点，行为不变，只是自成一栏。
+// 备案查询页签（UI-DESIGN §6.16 → §6.24：原企业身份页内嵌的 ICP 查询区独立成页签，随企业测绘
+// 整页并入采集目标页 /collection?tab=icp）：入队 / 结果 / 取消走既有 /icp/queries 端点，行为不变。
 // 官方站风控严格（单 worker 串行、全局限速），入队后轮询查询状态。
 const badgeCls = statusTagClass
 

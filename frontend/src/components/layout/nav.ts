@@ -7,8 +7,13 @@ import type { LucideIcon } from 'lucide-react'
 // 固定渲染在页头下方）。路由保持原址，只重排导航。
 // P1（2026-12-27）：新增 /policies /planning /mcp；/pocs 挪入武器库、/github-leaks 挪入
 // 威胁情报、/vulnerabilities 挪入资产工作区、/users /audit /nodes /queue /tools /settings
-// 归入系统「接入」「运维」两工作区；/seeds /verifications /digital-assets /local-documents
-// /relations /assets/fingerprint-scores 六条移出导航、路由保留直达（P2 归并时才切换重定向）。
+// 归入系统「接入」「运维」两工作区；/verifications /relations /assets/fingerprint-scores
+// 三条移出导航、路由保留直达（归并时才切换重定向）。
+// 2026-12-28（信息收集模块重设计，UI-DESIGN §6.24）：信息收集的工作区定为 资产 / 采集 / 调度 /
+// 武器库——新增「采集」工作区（/collection 采集目标，单成员：种子 / 企业候选 / 发现候选合并表 ＋
+// 原 /enterprise 的四个页签，旧地址 /seeds /enterprise /digital-assets /local-documents 全部
+// 重定向并保留 query，见 App.tsx）；原「任务」工作区改称「调度」，/planning 由「计划与调度」
+// 改称「巡航」（路径不变）；原「测绘」工作区撤销并入「采集」。
 // 角色过滤沿用基座三档（ALL / OPS / ADMIN）：页面过滤后空工作区、空模块整块隐藏；
 // 总览没有工作区，不受该规则影响。
 //
@@ -76,19 +81,22 @@ export const NAV_MODULES: NavModule[] = [
         ],
       },
       {
-        label: '任务',
+        // 采集工作区（UI-DESIGN §6.24）：单成员，WorkspaceTabs 不渲染；页内五页签
+        // （采集目标 / 企业 / 数字资产 / 本地文档 / 备案查询）由 CollectionPage 用 ?tab= 自管，
+        // 后四页签仅 OPS 档——路由本身沿用原 /seeds 的 ALL 档，不收紧种子页对所有人的可见性
+        label: '采集',
+        path: '/collection',
+        tabs: [{ path: '/collection', label: '采集目标', roles: ROLE_ALL }],
+      },
+      {
+        label: '调度',
         path: '/tasks',
         tabs: [
           { path: '/tasks', label: '任务管理', roles: ROLE_OPS },
           { path: '/policies', label: '策略', roles: ROLE_OPS },
-          { path: '/planning', label: '计划与调度', roles: ROLE_OPS },
+          { path: '/planning', label: '巡航', roles: ROLE_OPS },
           { path: '/tasklogs', label: '运行日志', roles: ROLE_OPS },
         ],
-      },
-      {
-        label: '测绘',
-        path: '/enterprise',
-        tabs: [{ path: '/enterprise', label: '企业测绘', roles: ROLE_OPS }],
       },
       {
         label: '武器库',
@@ -223,10 +231,11 @@ function longestPrefixWorkspace(
 
 /** 路径 → 模块（最长前缀优先；候选含模块落地页 / 工作区落地页 / 成员页签路径）。
     不做角色过滤，保证同一路径在任何角色下归同一模块；未匹配（登录页、不在导航集合的
-    路由如 /account，以及 P1 移出导航、路由保留直达的 /seeds /verifications /digital-assets
-    /local-documents /relations）返回 undefined。例外：/assets/fingerprint-scores 虽已
-    移出导航，但 navPathMatches 的前缀匹配把它归到 /assets 落地路径所属的
-    信息收集模块——页头会点亮「资产」工作区，行为可接受（它本就是资产域页面）。 */
+    路由如 /account，以及移出导航、路由保留直达的 /verifications /relations）返回 undefined。
+    例外：/assets/fingerprint-scores 虽已移出导航，但 navPathMatches 的前缀匹配把它归到 /assets
+    落地路径所属的信息收集模块——页头会点亮「资产」工作区，行为可接受（它本就是资产域页面）。
+    /seeds /enterprise /digital-assets /local-documents 自 2026-12-28 起是重定向（App.tsx），
+    渲染前即跳走，不会以原路径进入这里。 */
 export function moduleForPath(pathname: string): NavModule | undefined {
   let best: { length: number; module: NavModule } | undefined
   for (const module of NAV_MODULES) {
