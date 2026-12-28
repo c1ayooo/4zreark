@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/c1ayooo/4zreark/internal/kernel"
 )
 
 const benignNucleiTemplate = `
@@ -189,6 +191,10 @@ func TestL1EmptyContentIsSafeAdvisory(t *testing.T) {
 
 // ---------------------------------------------------------------- YAML 推演
 
+// deriveMaxPaths 与内核 intel 推演的 path 截断上限同值（内核 intel/httppair.go
+// 未导出该常量，宿主测试按已定行为 8 写死并在此注明）。
+const deriveMaxPaths = 8
+
 func TestDeriveHTTPPairFromPathMethodTemplate(t *testing.T) {
 	tmpl := `
 id: cve-2024-1234-rce
@@ -212,7 +218,7 @@ http:
         words:
           - "token"
 `
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(tmpl))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(tmpl))
 	if err != nil {
 		t.Fatalf("推演失败: %v", err)
 	}
@@ -273,7 +279,7 @@ http:
         regex:
           - "Server: nginx.*"
 `
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(tmpl))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(tmpl))
 	if err != nil {
 		t.Fatalf("推演失败: %v", err)
 	}
@@ -310,7 +316,7 @@ http:
           - "root:x:0:0"
           - "Administrators"
 `
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(tmpl))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(tmpl))
 	if err != nil {
 		t.Fatalf("推演失败: %v", err)
 	}
@@ -335,8 +341,8 @@ info:
 dns:
   - description: "x"
 `
-	if _, err := deriveHTTPPairsFromTemplate([]byte(dns)); !errors.Is(err, errNoHTTPBlock) {
-		t.Fatalf("无 http 段应报 errNoHTTPBlock: %v", err)
+	if _, err := kernel.DeriveHTTPPairs([]byte(dns)); !errors.Is(err, kernel.ErrNoHTTPBlock) {
+		t.Fatalf("无 http 段应报 ErrNoHTTPBlock: %v", err)
 	}
 	noID := `
 info:
@@ -344,7 +350,7 @@ info:
 http:
   - path: /
 `
-	if _, err := deriveHTTPPairsFromTemplate([]byte(noID)); err == nil {
+	if _, err := kernel.DeriveHTTPPairs([]byte(noID)); err == nil {
 		t.Fatal("缺 id 应报错")
 	}
 }
@@ -375,7 +381,7 @@ http:
           - 200
 # digest: 490a0049311434cb0dcd8d5b2b01e8e8
 `
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(tmpl))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(tmpl))
 	if err != nil {
 		t.Fatalf("推演失败: %v", err)
 	}
@@ -417,7 +423,7 @@ http:
         words:
           - "token"
 `
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(tmpl))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(tmpl))
 	if err != nil {
 		t.Fatalf("推演失败: %v", err)
 	}
@@ -463,7 +469,7 @@ info:
 http:
   - path: "{{BaseURL}}/s"
 `
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(tmpl))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(tmpl))
 	if err != nil {
 		t.Fatalf("推演失败: %v", err)
 	}
@@ -490,7 +496,7 @@ func TestDeriveHTTPPairMultiStepKeysAndPathCap(t *testing.T) {
 	b.WriteString("id: multi-step\ninfo:\n  name: Multi step\nhttp:\n  - path:\n")
 	b.WriteString(strings.Join(paths, "\n"))
 	b.WriteString("\n  - path: \"{{BaseURL}}/p0\"\n")
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(b.String()))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(b.String()))
 	if err != nil {
 		t.Fatalf("推演失败: %v", err)
 	}
@@ -510,7 +516,7 @@ func TestDeriveHTTPPairMultiStepKeysAndPathCap(t *testing.T) {
 
 func TestDeriveHTTPPairLegacyRequestsKeyAndWorkflow(t *testing.T) {
 	legacy := "id: legacy-key\ninfo:\n  name: Legacy\nrequests:\n  - path: /old\n"
-	pairs, err := deriveHTTPPairsFromTemplate([]byte(legacy))
+	pairs, err := kernel.DeriveHTTPPairs([]byte(legacy))
 	if err != nil || len(pairs) != 1 || pairs[0].DedupKey != "legacy-key|/old" {
 		t.Fatalf("旧键名 requests 应同样推演: %+v err=%v", pairs, err)
 	}
@@ -519,11 +525,11 @@ func TestDeriveHTTPPairLegacyRequestsKeyAndWorkflow(t *testing.T) {
 		"id: wf\ninfo:\n  name: wf\nworkflows:\n  - template: x.yaml\n",
 		"# 只有注释\n",
 	} {
-		if _, err := deriveHTTPPairsFromTemplate([]byte(in)); !errors.Is(err, errNoHTTPBlock) {
-			t.Fatalf("无 http 段应报 errNoHTTPBlock: %q → %v", in, err)
+		if _, err := kernel.DeriveHTTPPairs([]byte(in)); !errors.Is(err, kernel.ErrNoHTTPBlock) {
+			t.Fatalf("无 http 段应报 ErrNoHTTPBlock: %q → %v", in, err)
 		}
 	}
-	if _, err := deriveHTTPPairsFromTemplate([]byte("id: bad\nhttp:\n  - path: [a, b]\n  - 1\n")); err == nil || errors.Is(err, errNoHTTPBlock) {
+	if _, err := kernel.DeriveHTTPPairs([]byte("id: bad\nhttp:\n  - path: [a, b]\n  - 1\n")); err == nil || errors.Is(err, kernel.ErrNoHTTPBlock) {
 		t.Fatalf("类型不合法应报解析错误: %v", err)
 	}
 }
@@ -547,9 +553,9 @@ func TestParseGitHubRepoURL(t *testing.T) {
 		{"https://github.com/o/r/tree/main", "o/r", "", true},
 	}
 	for _, tc := range cases {
-		full, sub, ok := parseGitHubRepoURL(tc.in)
+		full, sub, ok := kernel.ParseRepoURL(tc.in)
 		if ok != tc.wantOK || full != tc.wantFull || sub != tc.wantSubPath {
-			t.Fatalf("parseGitHubRepoURL(%q) = (%q,%q,%v), want (%q,%q,%v)",
+			t.Fatalf("kernel.ParseRepoURL(%q) = (%q,%q,%v), want (%q,%q,%v)",
 				tc.in, full, sub, ok, tc.wantFull, tc.wantSubPath, tc.wantOK)
 		}
 	}
@@ -569,8 +575,8 @@ func TestCleanArchiveName(t *testing.T) {
 		{"./repo-abc123/a.yaml", "a.yaml"},
 	}
 	for _, tc := range cases {
-		if got := cleanArchiveName(tc.in); got != tc.want {
-			t.Fatalf("cleanArchiveName(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := kernel.CleanArchiveName(tc.in); got != tc.want {
+			t.Fatalf("kernel.CleanArchiveName(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

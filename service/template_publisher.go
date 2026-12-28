@@ -7,7 +7,9 @@ package service
 // 模板仓 c1ayooo/4zrecon-template 的 pocs/<CVE|VP>/ 下。流程：
 //  ① 本地持久克隆 data/template-repo（ZRE_TEMPLATE_PUBLISH_DIR 覆盖）；
 //     缺失则 clone，存在则 fetch --ff-only 同步，远端分叉先 ff 后 rebase，
-//     都不行就跳过并记录（远端绝不留半成品，失败即 reset --hard + clean）；
+//     都不行就跳过并记录（远端绝不留半成品，失败即 reset --hard + clean）
+//     ——PoC 载体的这套 git 机制自 4zrecon v0.2.0 起下沉为 intel.Publisher，
+//     publishToRepo 只组装参数；指纹发布的追加编辑流仍走本文件的 git 外壳；
 //  ② 整仓校验 template.Validate（error 与 Blocking 都阻断，硬规则 9
 //    「校验守门不可绕过」；换入侧 kernel.validateTemplateTree 是同一套口径，
 //     推送前再拦一次，坏模板进不了共享仓）；
@@ -303,10 +305,15 @@ type publishTarget struct {
 	templateID string
 }
 
-// publishToRepo 执行完整 git 流程：ensure clone → fetch/--ff-only 同步（分叉
-// 先 rebase，不行跳过）→ 写文件 → 整仓校验 → add/commit → push（一次非快进
-// 重试）→ 失败即恢复远端对应状态（reset --hard + clean），不留半成品。
-// 返回推送后的 commit SHA；content 与远端一致时返回空 commit（跳过）。
+// publishToRepo 执行完整 git 发布（PoC 载体：整文件写入形态）。git 机制自
+// 4zrecon v0.2.0 起下沉为 intel.Publisher（自本文件同名流程逐条对齐下沉：
+// ensure clone → fetch/--ff-only 同步（分叉先 rebase，不行跳过）→ 写文件 →
+// 内容一致跳过 → 整仓校验 → add/commit → push（一次非快进重试）→ 失败即
+// reset --hard + clean 恢复，不留半成品），本文件只组装发布参数——闸门链
+// （开关/审计/T2 证据/目录键/提交消息）在 PublishArtifactWithContext，token
+// 三级回退在 publish_config.go。指纹发布的「读克隆现状→追加规则」编辑流
+// Publisher 覆盖不了（内核 API 只收整文件内容），那半套 git 外壳仍在
+// fingerprint_publish.go 用的本文件 ensureClone/syncBranch/gitOut 一组。
 func (s *IntelPublishService) publishToRepo(ctx context.Context, t publishTarget) (string, error) {
 	pocPublishGitMu.Lock()
 	defer pocPublishGitMu.Unlock()
@@ -319,72 +326,26 @@ func (s *IntelPublishService) publishToRepo(ctx context.Context, t publishTarget
 	if remote == nil {
 		remote = defaultPublishRemoteURL
 	}
-	remoteURL := remote(t.cfg.Repo)
 	token := ""
 	if s.tokenFn != nil {
 		token = strings.TrimSpace(s.tokenFn(ctx))
 	}
-	if err := s.ensureClone(ctx, dir, remoteURL, t.cfg.Ref, token); err != nil {
-		return "", err
+	pub := &intel.Publisher{
+		CloneDir:  dir,
+		RemoteURL: remote(t.cfg.Repo),
+		Ref:       t.cfg.Ref,
+		Token:     token,
+		// 提交身份沿用宿主版（内核默认是 4zrecon）。
+		CommitName:  "4zreark",
+		CommitEmail: "4zreark@localhost",
+		Validate:    s.validateFn,
 	}
-	if err := s.syncBranch(ctx, dir, remoteURL, t.cfg.Ref, token); err != nil {
-		return "", err
-	}
-
-	origHead, _ := s.gitOut(ctx, dir, remoteURL, token, "rev-parse", "HEAD")
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, filepath.FromSlash(t.filePath))), 0o700); err != nil {
-		return "", fmt.Errorf("创建目标目录失败: %w", err)
-	}
-	fullPath := filepath.Join(dir, filepath.FromSlash(t.filePath))
-	existing, _ := os.ReadFile(fullPath)
-	if strings.TrimSpace(string(existing)) == strings.TrimSpace(t.content) {
-		return "", nil // 内容一致：远端已有，跳过
-	}
-	if err := os.WriteFile(fullPath, []byte(t.content), 0o600); err != nil {
-		return "", fmt.Errorf("写模板文件失败: %w", err)
-	}
-
-	// 校验守门（硬规则 9）：commit 之前跑整仓校验，阻断则回滚工作区。
-	if s.validateFn != nil {
-		if err := s.validateFn(dir); err != nil {
-			s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
-			return "", fmt.Errorf("模板仓整仓校验未通过，已回滚: %w", err)
-		}
-	}
-
-	if _, err := s.gitOut(ctx, dir, remoteURL, token, "add", filepath.ToSlash(filepath.Dir(t.filePath))); err != nil {
-		s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
-		return "", fmt.Errorf("git add 失败: %w", err)
-	}
-	// nothing to commit：极端情况（内容只有行尾差异被 git 归一）按跳过处理。
-	if out, err := s.gitOut(ctx, dir, remoteURL, token, "status", "--porcelain", filepath.ToSlash(filepath.Dir(t.filePath))); err == nil && strings.TrimSpace(out) == "" {
-		return "", nil
-	}
-	if _, err := s.gitOut(ctx, dir, remoteURL, token,
-		"-c", "user.name=4zreark", "-c", "user.email=4zreark@localhost",
-		"commit", "-m", t.message); err != nil {
-		s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
-		return "", fmt.Errorf("git commit 失败: %w", err)
-	}
-
-	// push；非快进失败时同步远端后重试一次（重试仍失败则放弃本轮）。
-	if _, err := s.gitOut(ctx, dir, remoteURL, token, "push", "origin", "HEAD:refs/heads/"+t.cfg.Ref); err != nil {
-		log.Printf("[IntelPublish] push 非快进失败，尝试同步后重试: %v", redactAuth(err.Error()))
-		if err2 := s.syncBranch(ctx, dir, remoteURL, t.cfg.Ref, token); err2 != nil {
-			s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
-			return "", fmt.Errorf("远端分叉且同步失败，已回滚: %w", err2)
-		}
-		if _, err := s.gitOut(ctx, dir, remoteURL, token, "push", "origin", "HEAD:refs/heads/"+t.cfg.Ref); err != nil {
-			s.restoreWorktree(ctx, dir, remoteURL, token, origHead, t.dirKey)
-			return "", fmt.Errorf("git push 失败（已回滚）: %w", err)
-		}
-	}
-
-	commit, err := s.gitOut(ctx, dir, remoteURL, token, "rev-parse", "HEAD")
-	if err != nil {
-		return "", fmt.Errorf("读取新 commit 失败: %w", err)
-	}
-	return strings.TrimSpace(commit), nil
+	return pub.Publish(ctx, intel.PublishTarget{
+		Path:      t.filePath,
+		Content:   t.content,
+		Message:   t.message,
+		CleanPath: filepath.ToSlash(filepath.Join("pocs", t.dirKey)),
+	})
 }
 
 // ensureClone 保证本地工作克隆存在且指向目标分支。

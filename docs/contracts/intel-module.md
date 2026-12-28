@@ -1527,3 +1527,11 @@ UI-DESIGN §2.5 主题）、`FileTree`、`FileChipBar`、`CommandBar`、`HttpPai
   - **§D.2 态势** `repo/intel_stats_repo.go`（`IntelStatsRepo`：`Overview` / `DailyNew` / `DailyAudits` / `MaturityDist` / `SeverityDist` / `LatestAudits`）；`Trends`、`Distribution(metric=poison)`、`OverviewKpis` 的 KEV / 投毒 / 归档 / 覆盖字段全部回填；`PoisonIntercept` 改单条聚合（原实现逐实体翻页、只看前 4 页）。
   - **快照路径口径** `storage_path` 是相对进程工作目录的路径（写入方一直如此），但 `ArtifactContent` 把它又拼了一次归档根目录，归档后的载体源码在线查看恒 404。新增 `service.ResolveSnapshotPath`（解析＋落在归档根内的校验），源码查看与案件导出共用。
   - **回归线** `test/intel_merge_pipeline_test.go`（夹具 CVE 自建自清）：归并 → 幂等 → 哨兵产物接入 T4 → 重复接入不追加快照与审计 → 研判落库读取 → 案件导出；`service/intel_merge_test.go`、`service/intel_queue_test.go`、`service/intel_case_test.go`、`repo/intel_merge_repo_test.go`。
+- 2026-12-28 采用 4zrecon v0.2.0（节点泳道）：内核把宿主侧可离线测试的逻辑下沉为导出 API，宿主删除与之重复的实现，行为不变（路由无变化；现有测试全部保留，入口换成内核等价实现）：
+  1. **§C.1-7 检索动作** `internal/kernel/hunt.go` 收缩为 `PgxPool→intel.Store` 接线壳（`intel.HuntPoCs`，`HuntResult` 为内核类型别名）；检索本体（归一 / 节流 / 限速与失败熔断收工）随实现移入内核 `intel/hunt_test.go` 覆盖，宿主 `internal/kernel/hunt_test.go` 删除。宿主业务口径（hunted_at 轮转、4 分钟限频、总闸、补索引）仍在 `service/intel_hunt.go` 不动。
+  2. **同步接线** `internal/kernel/sync.go` 的 `bootstrapNVDCursor` 与 `nvdEpochCursor` 删除，`RunSync` 改调 `intel.BootstrapNVDCursor`（全新库游标引导语义不变）。
+  3. **DDL 随库发行** `EnsureSchema` 改执行 `intel.SchemaSQL()`；`internal/kernel/intel_schema.sql` 副本与漂移比对测试 `TestKernelSchemaMatchesModule` 删除（携带副本的漂移风险不复存在）。
+  4. **regexps→DSL** `internal/kernel/fingerimport.go` 的 `fingerRuleToDSL`/`fingerFieldCond`/`dslLiteral` 删除，改调 `finger.RuleToDSL`；一处分流差异（含反斜杠的转义类值按正则处理）随内核 matcher 语义，宿主夹具测试不感知。
+  5. **推演 / 条目名 / URL 解析** `service/intel_poc_service.go` 删除 `deriveHTTPPairsFromTemplate` 段、`cleanArchiveName`、`parseGitHubRepoURL`，改经新壳 `internal/kernel/adopt.go` 调 `intel.DeriveHTTPPairs` / `source.CleanArchiveName` / `ghintel.ParseRepoURL`（service 不新增对 4zrecon 的直接 import）。
+  6. **§C.3 L1 补充规则** `service/intel_poc_service.go` 的规则表 / 零宽逐行定位 / 投毒打分删除，改调 `ghintel.ScanLines` 与 `ghintel.PoisonRiskScore`；`l1QualityScore`/`qualityGrade`（§4.6 口径）与 `kernelLeadMalicious`（宿主 triage 表）留在宿主。
+  7. **§C.6 git 发布机制** `service/template_publisher.go` 的 `publishToRepo` 改调 `intel.Publisher`（提交身份仍为 4zreark，错误文案与内核逐条对齐）；指纹发布的「读克隆现状→追加规则」编辑流内核 Publisher 不覆盖（只收整文件内容），`ensureClone`/`syncBranch`/`gitOut` 等 git 外壳留宿主供 `service/fingerprint_publish.go` 使用——后续内核提供编辑型发布 API 时收编。

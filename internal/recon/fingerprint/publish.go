@@ -1,8 +1,8 @@
 package fingerprint
 
 // DSL → regexps 翻译（指纹反哺发布用，2026-12-25）：把本库 fingerprint_rules
-// 的 reconkit 表达式翻译成模板仓 fingers/ 的 regexps 子句，与 fingerimport 的
-// fingerRuleToDSL 互为镜像（字段映射按 match.go 的既定语义反向）。
+// 的 reconkit 表达式翻译成模板仓 fingers/ 的 regexps 子句，与内核 finger.RuleToDSL
+// （regexps → DSL，4zrecon v0.2.0 起）互为镜像（字段映射按 match.go 的既定语义反向）。
 //
 // 语义对齐（4zrecon finger match.go）：rule 内 clause 之间 OR；clause 内字段
 // 之间 AND；同字段多值 OR。因此 DSL 的 || 分裂成多个 clause，&& 合并进同一
