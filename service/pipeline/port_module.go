@@ -264,9 +264,53 @@ func (m *PortScanModule) ModuleRun() error {
 	}
 }
 
+// gogoTimeoutSec 按扫描档位给 gogo 的 -d（socket/HTTP 超时，秒）。
+//
+// 端口扫描段是整条流水线的节拍器：hostSem 台主机并发 × 单主机耗时。单主机耗时下限就是 -d——
+// gogo 对每个开放端口先 conn.Read(超时) 等 banner，HTTP 服务不会主动发数据，这一读必等满
+// （开发库任务实测：-d 10 时单主机 p50=12s、p90=16s，4 台并发 ≈ 0.33 主机/s，指纹阶段
+// 到达率 0.6/s，被上游饿着）。常用端口档位降到 5 秒：纯 Go 兜底扫描的 connect 超时本来就是
+// 2 秒、gogo 上游默认也是 2 秒，5 秒仍留了一倍余量；-d 不是节流，速率护栏仍是 -t 线程数
+// 与 hostSem，降档不放大对目标的请求速率。全端口 / 自定义沿用扫描器默认 10 秒：扫描面大、
+// 用户预期可以慢，先不动。
+func gogoTimeoutSec(scanMode string) int {
+	switch scanMode {
+	case "full", "custom":
+		return 10
+	default: // quick / top1000 / top2000 / top5000（空档位在构造时已回落 quick）
+		return 5
+	}
+}
+
+// gogoScanSpec 返回当前档位给 gogo 的端口表达式与 -d 超时（秒）。
+// 端口表达式与 scanner/portscan 的 QuickScan / Top1000Scan / FullScan 是同一套预设。
+func (m *PortScanModule) gogoScanSpec() (ports string, timeoutSec int) {
+	timeoutSec = gogoTimeoutSec(m.scanMode)
+	switch m.scanMode {
+	case "full":
+		return portscan.PortsFull, timeoutSec
+	case "top1000":
+		return portscan.PortsTop1000, timeoutSec
+	case "top2000", "top5000":
+		// nmap 频率序真 Top-N 列表（config/dicts/ports/，go:embed 内置）
+		if ports := topNPorts(m.scanMode); ports != "" {
+			return ports, timeoutSec
+		}
+		log.Printf("[%s] 端口表 %s 缺失，回退 top1000", m.name, m.scanMode)
+		return portscan.PortsTop1000, timeoutSec
+	case "custom":
+		return m.portRange, timeoutSec
+	default: // quick
+		return portscan.PortsTop100, timeoutSec
+	}
+}
+
 // scanPorts 执行端口扫描
 func (m *PortScanModule) scanPorts(ds DomainSkip) {
-	log.Printf("[%s] Starting port scan for %s (mode: %s) [debug: CIDR=%v IP=%v Skip=%v]", m.name, ds.Domain, m.scanMode, ds.CIDR, ds.IP, ds.Skip)
+	ports, timeoutSec := m.gogoScanSpec()
+	// timeout 进日志：下次量吞吐时能直接对上「单主机耗时 ≈ -d + 开销」。
+	log.Printf("[%s] Starting port scan for %s (mode: %s ports: %s timeout: %ds) [debug: CIDR=%v IP=%v Skip=%v]",
+		m.name, ds.Domain, m.scanMode, ports, timeoutSec, ds.CIDR, ds.IP, ds.Skip)
 
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Minute)
 	defer cancel()
@@ -331,28 +375,8 @@ func (m *PortScanModule) scanPorts(ds DomainSkip) {
 	}
 	m.applyThreadCap()
 
-	var scanResult *core.ScanResult
-	var err error
-	// 根据扫描模式选择扫描方式
-	switch m.scanMode {
-	case "full":
-		scanResult, err = m.gogoScanner.FullScan(ctx, ds.Domain)
-	case "top1000":
-		scanResult, err = m.gogoScanner.Top1000Scan(ctx, ds.Domain)
-	case "top2000", "top5000":
-		// nmap 频率序真 Top-N 列表（config/dicts/ports/，go:embed 内置）
-		ports := topNPorts(m.scanMode)
-		if ports == "" {
-			log.Printf("[%s] 端口表 %s 缺失，回退 top1000", m.name, m.scanMode)
-			scanResult, err = m.gogoScanner.Top1000Scan(ctx, ds.Domain)
-		} else {
-			scanResult, err = m.gogoScanner.ScanPorts(ctx, ds.Domain, ports)
-		}
-	case "custom":
-		scanResult, err = m.gogoScanner.ScanPorts(ctx, ds.Domain, m.portRange)
-	default: // quick
-		scanResult, err = m.gogoScanner.QuickScan(ctx, ds.Domain)
-	}
+	// 端口表达式与 gogo 的 -d 超时按档位给（见 gogoScanSpec / gogoTimeoutSec），函数开头已取。
+	scanResult, err := m.gogoScanner.ScanPortsTimeout(ctx, ds.Domain, ports, timeoutSec)
 
 	if err != nil {
 		m.Logf("error", "%s 端口扫描失败：%v", ds.Domain, err)
