@@ -455,12 +455,8 @@ func shortPublishSHA(sha string) string {
 
 // ---------------------------------------------------------------- git 执行（消毒 + 凭据）
 
-var reAuthHeader = regexp.MustCompile(`(?i)AUTHORIZATION[^\s]*\s+basic\s+[A-Za-z0-9+/=]+`)
-
-// redactAuth 从任何要进日志/错误的字符串里抹掉 basic 认证头。
-func redactAuth(s string) string {
-	return reAuthHeader.ReplaceAllString(s, "AUTHORIZATION: basic [已脱敏]")
-}
+// 错误脱敏用内核 intel.RedactAuth（4zrecon v0.2.0 起；自本文件同名函数下沉，
+// 抹掉 basic 认证头，硬规则 6）——指纹发布的 git 外壳经它脱敏。
 
 // gitExtraArgs 返回带凭据与传输策略的全局参数：
 //   - 消毒 -c 复用 4zrecon intel 的 GitSafeConfigFlags（关掉 ext 协议/
@@ -486,7 +482,7 @@ func (s *IntelPublishService) gitExtraArgs(remoteURL, token string) []string {
 
 // gitOut 执行一条 git 命令并返回 stdout。参数独立传入不经 shell；环境套
 // 4zrecon intel.GitSafeEnv(false)（屏蔽系统/全局 git config、禁凭据提示）；
-// 错误信息过 redactAuth，绝不回显 token（硬规则 6）。
+// 错误信息过 intel.RedactAuth，绝不回显 token（硬规则 6）。
 func (s *IntelPublishService) gitOut(ctx context.Context, dir, remoteURL, token string, args ...string) (string, error) {
 	full := append([]string{}, s.gitExtraArgs(remoteURL, token)...)
 	full = append(full, args...)
@@ -504,7 +500,7 @@ func (s *IntelPublishService) gitOut(ctx context.Context, dir, remoteURL, token 
 		if len(args) > 0 {
 			sub = "git " + args[0]
 		}
-		return "", errors.New(redactAuth(fmt.Sprintf("%s 失败: %s", sub, strings.TrimSpace(stderr.String()))))
+		return "", errors.New(intel.RedactAuth(fmt.Sprintf("%s 失败: %s", sub, strings.TrimSpace(stderr.String()))))
 	}
 	return string(out), nil
 }

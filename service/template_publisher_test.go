@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/c1ayooo/4zreark/repo"
+	"github.com/c1ayooo/4zrecon/intel"
 )
 
 // runTestGit 在 t 内执行 git 命令（测试辅助，独立参数不经 shell）。
@@ -310,7 +311,7 @@ func TestPublishToRepoValidateGateRollsBack(t *testing.T) {
 // 凭据纪律：错误信息与日志不回显 token（硬规则 6）。
 func TestRedactAuthAndTokenNotInLogs(t *testing.T) {
 	leaky := "git push 失败: fatal: http.extraheader=AUTHORIZATION: basic dG9rZW4xMjM= refused"
-	clean := redactAuth(leaky)
+	clean := intel.RedactAuth(leaky)
 	if strings.Contains(clean, "dG9rZW4xMjM=") {
 		t.Fatalf("错误信息泄露 token: %q", clean)
 	}
