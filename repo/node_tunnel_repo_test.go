@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -164,8 +165,20 @@ func TestNodeTunnelRepoRoundTrip(t *testing.T) {
 	if err := tun.SetStatus(ctx, created.ID, 43, []byte(`{"running":true,"probe":{"ok":true}}`), &now); err != nil {
 		t.Fatalf("SetStatus 失败: %v", err)
 	}
-	if got, _ = tun.Get(ctx, created.ID); got.PID != 43 || got.LastProbeAt == nil || !strings.Contains(string(got.Status), `"ok":true`) {
-		t.Fatalf("运行状态没写回: %+v", got)
+	// status 列是 jsonb：PG 存储时会做规范化（冒号后加空格、对象键按长度重排），
+	// 写入的紧凑串不会原样回来——断言必须走语义解析，不能比对原始子串。
+	got, _ = tun.Get(ctx, created.ID)
+	var st struct {
+		Running bool `json:"running"`
+		Probe   struct {
+			OK bool `json:"ok"`
+		} `json:"probe"`
+	}
+	if err := json.Unmarshal(got.Status, &st); err != nil {
+		t.Fatalf("运行状态应是合法 JSON: %v（%s）", err, got.Status)
+	}
+	if got.PID != 43 || got.LastProbeAt == nil || !st.Running || !st.Probe.OK {
+		t.Fatalf("运行状态没写回: pid=%d last=%v status=%+v（原文 %s）", got.PID, got.LastProbeAt, st, got.Status)
 	}
 	newLink := cipherFor(t, "tcp://newkey:@203.0.113.9:18421?wrapper=bmV3")
 	if err := tun.SetLink(ctx, created.ID, newLink); err != nil {
