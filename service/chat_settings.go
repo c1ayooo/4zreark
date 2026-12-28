@@ -62,6 +62,11 @@ func chatDayStartUTC(now time.Time) time.Time {
 
 // chatAssistantSettingsOf 返回设置读取入口；数据层未就绪（CLI/无库单测）时为 nil，
 // 语义为全部按默认值。
+//
+// 读取必须看 found：settingsRepo.Get 对不存在的键返回 (false, nil)——只看 err 会把
+// 「键不存在」当成「值是 0」，每日额度默认 200000 就被读成 0（0＝当日禁用对话），
+// 开箱即用的对话被额度闸直接拒绝（2026-12-28 浏览器走查发现；布尔开关同路径，
+// 只是默认 false 恰等于零值没暴露）。用例：TestChatAssistantSettingsDefaultsWhenNothingSaved。
 func chatAssistantSettingsOf(ctx context.Context) *ChatAssistantSettings {
 	out := &ChatAssistantSettings{DailyTokenQuota: ChatDefaultDailyTokenQuota}
 	store := llmSettingsStoreOf()
@@ -69,17 +74,17 @@ func chatAssistantSettingsOf(ctx context.Context) *ChatAssistantSettings {
 		return out
 	}
 	var b bool
-	if _, err := store.Get(ctx, ChatKeyWriteToolsEnabled, &b); err == nil {
+	if found, err := store.Get(ctx, ChatKeyWriteToolsEnabled, &b); err == nil && found {
 		out.WriteToolsEnabled = b
 	}
-	if _, err := store.Get(ctx, ChatKeyScansRunEnabled, &b); err == nil {
+	if found, err := store.Get(ctx, ChatKeyScansRunEnabled, &b); err == nil && found {
 		out.ScansRunEnabled = b
 	}
-	if _, err := store.Get(ctx, ChatKeyLLMInvokeEnabled, &b); err == nil {
+	if found, err := store.Get(ctx, ChatKeyLLMInvokeEnabled, &b); err == nil && found {
 		out.LLMInvokeEnabled = b
 	}
 	var q int64
-	if _, err := store.Get(ctx, ChatKeyDailyTokenQuota, &q); err == nil && q >= 0 {
+	if found, err := store.Get(ctx, ChatKeyDailyTokenQuota, &q); err == nil && found && q >= 0 {
 		out.DailyTokenQuota = q
 	}
 	return out

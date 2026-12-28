@@ -288,8 +288,8 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
       </div>
       <p className="mb-4 text-[12.5px] leading-relaxed text-muted-foreground">
         对话是三大模块接入 AI 的唯一入口：AI 理解你的意图后自行选择信息收集 / 代码审计 /
-        威胁情报的工具，可跨模块组合。回答开头会先复述理解到的意图与范围；所有 AI 产出
-        都带标识，工具调用全程可见。
+        威胁情报的工具，可跨模块组合。回答开头会先复述理解到的意图与范围；
+        所有 AI 产出都带标识，工具调用全程可见。
       </p>
       <div className="space-y-1.5">
         {samples.map((s) => (
