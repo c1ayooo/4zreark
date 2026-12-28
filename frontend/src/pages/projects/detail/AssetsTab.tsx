@@ -98,7 +98,7 @@ function SiteTable({ projectId }: { projectId: number }) {
       align: 'right',
       render: (_, s) =>
         s.risk_score ? (
-          <StatusTag variant={priorityVariant(s.priority)} className="tabular-nums" >
+          <StatusTag variant={priorityVariant(s.priority)} className="tabular-nums">
             <span title={riskTitle(s)}>{(s.priority || 'P?').toUpperCase()} · {s.risk_score}</span>
           </StatusTag>
         ) : (

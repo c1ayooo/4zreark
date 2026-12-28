@@ -118,6 +118,7 @@
 | 总览 | 统一首页 `/`：跨域"需要处理"条 ＋ 漏洞（原型 P01）/ 资产（原仪表盘 ＋ 资产总览合并）/ 代码审计（原哨兵总览）三视角；`/dashboard`、`/asset-overview`、`/sentinel` 重定向到对应视角 | `repo/dashboard_repo.go`、`pages/home/HomePage.tsx` |
 | 通知与订阅 | `/watch`（通知中心 / 关注清单 / 订阅规则 / 推送渠道 / 命中记录，五段页签）；全局通知（通知渠道 / 通知对象 / 发送历史）在系统设置「全局通知」页签 | `service/notify/`、`service/watch_service.go`、`service/sub_service.go`、`pages/watch/` |
 | 采集来的 PoC 进情报 | 哨兵发布的已验证 nuclei 产物、`pocs` 库、GitHub 雷达结果，都挂到情报实体的载体索引上 | `service/sentinel_finding.go`、`service/poc_service.go` |
+| 资产组详情页（✅ 2026-12-28 重排） | `/projects/:id` 一条主线 头部 → 采集进度条 → 页内页签（资产 / 子域名 / 端点 / 端口 / 漏洞 / 采集目标 / 变更，`?tab=`）。头部五个数字、四个采集阶段（企业征信 → 备案 → 测绘引擎 → 子域，各自独立判定状态，箭头只是展示顺序）与巡航摘要来自聚合接口 `GET /api/projects/:id/collection-overview`：**任一数据源读失败整个响应失败，不回半截数据、不显示成 0**；任一阶段进行中前端每 5 秒轮询、全部终态即停。巡航（`cruise_tasks`，与资产组一对多）入口在头部按钮与巡航弹窗，新建 / 改周期 / 启停 / 运行日志都在弹窗里；监控计划（`monitoring_plans`）与巡航是两套表，计划的增删改只在「采集目标」页签 | 页面壳 `pages/projects/ProjectDetailPage.tsx`、页签组件 `pages/projects/detail/`、巡航公共组件 `components/cruise/`；聚合 `api/collection_overview_handler.go`、`service/collection_overview_service.go`、`repo/collection_overview_repo.go`；契约 `docs/contracts/project-detail.md`；视觉 UI-DESIGN §6.12 |
 
 ## 4. 架构
 
@@ -289,6 +290,15 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 - GitHub 凭据：统一解析器 `service/github_token.go`（按用途 `repo_access` / `search` / `git_auth` 三档写死顺序；
   `RepoTokenDisplay` 供 `/api/github/repo-token` 展示）；仓库访问令牌与检索池管理接口 `api/github_token_handler.go`
   （`/api/github/*`）；检索池存储 `internal/githubtokens`；存量凭据迁移 `service/github_token_migrate.go`。
+- 资产组详情页（✅ 2026-12-28 重排）：页面壳 `pages/projects/ProjectDetailPage.tsx` 只管 URL（`?tab=` / `?sub=`）、
+  查询与弹窗，页签组件与页面私有件在 `pages/projects/detail/`（`DetailHeader` / `CollectionProgressBar` /
+  `AssetsTab` / `DomainsTab` / `EndpointsTab` / `PortsTab` / `VulnsTab` / `TargetsTab` / `EventsTab` / `CruiseDialog` /
+  `AssessmentDialog` / `useCollectSeeds.ts`）；巡航编辑器与运行日志是公共组件 `components/cruise/CruiseEditDialog.tsx`
+  与 `CruiseLogsDialog.tsx`（`/planning` 与资产组详情共用一份，新建走 `mode="create"`）。聚合接口
+  `GET /api/projects/:id/collection-overview`、端口聚合 `GET /api/projects/:id/ports`：处理器
+  `api/collection_overview_handler.go`、编排 `service/collection_overview_service.go`（仓储经
+  `CollectionOverviewStore` 接口注入，单测用假实现不连库）、SQL 只在 `repo/collection_overview_repo.go`；
+  路由契约 `docs/contracts/project-detail.md`。
 
 ## 6. 约定（✅ 沿用基座）
 

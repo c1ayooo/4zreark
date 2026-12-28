@@ -59,6 +59,12 @@ const siteColumns: TableProps<AssessmentSite>['columns'] = [
   { title: '标题', dataIndex: 'title', ellipsis: true, render: (v: string) => v || '—' },
 ]
 
+/** 还没有评估快照时后端回 404（utils.NotFound，拦截器 reject 成 {code,message}）：这是空态不是故障，不走错误横幅 */
+function isNotFound(e: unknown): boolean {
+  const err = e as { code?: unknown; response?: { status?: unknown } } | null
+  return err?.code === 404 || err?.response?.status === 404
+}
+
 export default function AssessmentDialog({ open, onClose, projectId }: AssessmentDialogProps) {
   const { toast } = useToast()
   const confirm = useConfirm()
@@ -150,7 +156,7 @@ export default function AssessmentDialog({ open, onClose, projectId }: Assessmen
               <div key={i} className="h-4 w-2/3 animate-pulse rounded bg-s4 motion-reduce:animate-none" aria-hidden />
             ))}
           </div>
-        ) : assessment.isError ? (
+        ) : assessment.isError && !isNotFound(assessment.error) ? (
           <ErrorPanel error={assessment.error} onRetry={() => assessment.refetch()} title="评估读取失败" />
         ) : !latest ? (
           <EmptyState

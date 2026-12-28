@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Button, Input, Modal, Select, Table } from 'antd'
 import type { TableProps } from 'antd'
-import { Building2, Radar } from 'lucide-react'
+import { Building2, Radar, RefreshCw } from 'lucide-react'
 import {
   projectApi,
   seedKindLabel,
@@ -30,11 +30,13 @@ import { useConfirm } from '@/components/common/confirm-provider'
 import EmptyState from '@/components/common/EmptyState'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { useToast } from '@/components/ui/use-toast'
+import { cn } from '@/lib/utils'
 import { collectableSeeds, useCollectSeeds } from './useCollectSeeds'
 import {
   TARGETS_SUBS,
   TableFrame,
   flushTableCls,
+  ghostIconBtn,
   secondaryBtn,
   type TargetsSub,
 } from './shared'
@@ -87,7 +89,9 @@ function SeedsPanel({
   const runsQuery = useQuery({
     queryKey: ['project-runs', projectId],
     queryFn: () => projectApi.runs(projectId),
-    refetchInterval: 30000,
+    // 只有排队 / 执行中的批次才会变：有才 30s 轮询，全部终态即停；其余时候靠表头「刷新」手动重取
+    refetchInterval: (query) =>
+      (query.state.data?.data ?? []).some((r) => r.status === 'queued' || r.status === 'running') ? 30000 : false,
   })
   // 种子收集队列：有进行中作业时 10s 轮询
   const collectJobsQuery = useQuery({
@@ -485,12 +489,27 @@ function SeedsPanel({
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-ink-1">执行批次</h3>
-            <Link
-              to="/planning?tab=batches"
-              className="inline-flex items-center gap-1 text-xs text-ink-4 transition-colors hover:text-ink-1"
-            >
-              全部批次
-            </Link>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="刷新执行批次"
+                title="刷新执行批次"
+                disabled={runsQuery.isFetching}
+                onClick={() => runsQuery.refetch()}
+                className={ghostIconBtn}
+              >
+                <RefreshCw
+                  className={cn('h-3.5 w-3.5', runsQuery.isFetching && 'animate-spin motion-reduce:animate-none')}
+                  aria-hidden
+                />
+              </button>
+              <Link
+                to="/planning?tab=batches"
+                className="inline-flex items-center gap-1 text-xs text-ink-4 transition-colors hover:text-ink-1"
+              >
+                全部批次
+              </Link>
+            </div>
           </div>
           {runsError ? (
             <ErrorPanel error={runsQuery.error} onRetry={() => runsQuery.refetch()} title="执行批次加载失败" />

@@ -23,7 +23,7 @@ import {
 import type { Project } from '@/api/projects'
 import type { CollectionCruiseSummary } from '@/api/collectionOverview'
 import Tag from '@/components/intel/Tag'
-import { cn, formatNumber } from '@/lib/utils'
+import { cn, formatDate, formatNumber } from '@/lib/utils'
 import { safeExternalURL } from '@/lib/safeUrl'
 import { regionLabel, secondaryBtn, type DetailTab } from './shared'
 
@@ -211,6 +211,15 @@ export default function DetailHeader({
               <Tag tone={project.collection_paused ? 'core' : 'green'}>
                 {project.collection_paused ? '已暂停' : '采集中'}
               </Tag>
+              {/* 暂停原因是用户填的数据，暂停时紧跟状态显示；采集中不留位 */}
+              {project.collection_paused && project.collection_pause_reason && (
+                <span
+                  className="min-w-0 truncate text-xs text-ink-4"
+                  title={project.collection_pause_reason}
+                >
+                  {project.collection_pause_reason}
+                </span>
+              )}
               {groupName && (
                 <Link to={groupAssetsPath} aria-label={`查看集团「${groupName}」的资产`} className="shrink-0">
                   <Tag tone="blue">
@@ -224,6 +233,10 @@ export default function DetailHeader({
               <span>{project.code}</span>
               <span aria-hidden>·</span>
               <span>{regionLabel(project.region)}</span>
+              <span aria-hidden>·</span>
+              <span className="tabular-nums">周期 {project.cycle_interval_days} 天</span>
+              <span aria-hidden>·</span>
+              <span className="tabular-nums">更新 {formatDate(project.updated_at)}</span>
               {project.description && (
                 <>
                   <span aria-hidden>·</span>

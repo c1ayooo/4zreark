@@ -222,16 +222,11 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
   return (
     <Card
       title={
-        <div className="flex flex-col gap-1">
-          <span className="flex items-center gap-2">
-            <Github className="size-4" />
-            GitHub 监控
-            {newCount > 0 && <Badge count={newCount} size="small" />}
-          </span>
-          <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-            按keywords周期搜索 GitHub 公开仓库，识别本资产组资产的凭据泄露与敏感代码；关键词命中即入库人工研判。
-          </span>
-        </div>
+        <span className="flex items-center gap-2">
+          <Github className="size-4" />
+          GitHub 监控
+          {newCount > 0 && <Badge count={newCount} size="small" />}
+        </span>
       }
     >
       {overviewQuery.isLoading ? (
@@ -262,9 +257,6 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
                 <span className="text-destructive text-xs">{overview?.monitor_error}</span>
               )}
             </div>
-            <p className="text-muted-foreground text-xs">
-              关闭后本资产组的关键词暂停参与全局监控；检索共用平台检索 Token 池，无需在本面板配置令牌。
-            </p>
             <p className="text-muted-foreground text-xs">
               {overview?.token_pool?.configured
                 ? `检索 Token 池：${overview.token_pool.enabled} 个号可用`

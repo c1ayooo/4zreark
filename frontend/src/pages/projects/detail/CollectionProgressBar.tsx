@@ -3,6 +3,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react'
 import type { CollectionStage, CollectionTaskRow } from '@/api/collectionOverview'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { PulseDot } from '@/components/common/PulseDot'
+import { getModuleLabel } from '@/pages/tasks/taskMeta'
 import { cn, formatNumber } from '@/lib/utils'
 
 // 采集进度条（UI-DESIGN §6.12「采集进度条」）：通栏一条、高 52px，四个阶段固定顺序横排：
@@ -122,7 +123,7 @@ export default function CollectionProgressBar({
                 <PulseDot className="text-info" />
                 <span className="truncate">{t.name}</span>
                 {t.current_module && (
-                  <span className="shrink-0 text-ink-5">· {t.current_module}</span>
+                  <span className="shrink-0 text-ink-5">· {getModuleLabel(t.current_module)}</span>
                 )}
                 <span className="shrink-0 tabular-nums text-ink-4">{t.progress}%</span>
               </Link>

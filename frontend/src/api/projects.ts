@@ -1,6 +1,6 @@
 import api, { ApiResponse } from '@/lib/api'
 
-// 采集概览（项目详情「采集详情」卡片）
+// 采集概览：企业采集任务表与质量信号（资产组详情「采集目标 → 企业采集」子分段）
 export interface CollectJobRow {
   provider: string
   keyword: string
