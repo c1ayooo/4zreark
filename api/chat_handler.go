@@ -2,12 +2,17 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/c1ayooo/4zreark/config"
+	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/service"
 	"github.com/c1ayooo/4zreark/utils"
 
@@ -15,6 +20,8 @@ import (
 )
 
 // ChatHandler 是对话工作台的主接口：会话持久化 + SSE 流式回答 + 附件上传 + 技能库。
+// /api/chat/*（对话独立模块）与旧 /api/sentinel/conversations* 挂同一批方法、同一个
+// 服务实现，行为随服务演进；「冻结」仅指旧组的权限码与路径不变（router 注册处注释）。
 type ChatHandler struct {
 	svc *service.ChatSessionService
 }
@@ -27,14 +34,28 @@ func NewChatHandler() *ChatHandler {
 	return &ChatHandler{svc: service.NewChatSessionService(cfg)}
 }
 
-// ListConversations GET /api/sentinel/conversations
+// ListConversations GET /api/chat/conversations（旧路径 GET /api/sentinel/conversations 同方法）
+// ?q=&page=&page_size= → {items,total,page,page_size}；置顶优先（服务层升级语义）。
 func (h *ChatHandler) ListConversations(c *gin.Context) {
-	items, err := h.svc.ListConversations(c.Request.Context(), c.GetString("user_id"))
+	var q struct {
+		Q        string `form:"q"`
+		Page     int    `form:"page"`
+		PageSize int    `form:"page_size"`
+	}
+	_ = c.ShouldBindQuery(&q)
+	items, total, err := h.svc.ListConversations(c.Request.Context(), c.GetString("user_id"), q.Q, q.Page, q.PageSize)
 	if err != nil {
 		utils.InternalError(c, err.Error())
 		return
 	}
-	utils.Success(c, gin.H{"items": items})
+	page, size := q.Page, q.PageSize
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 {
+		size = 100
+	}
+	utils.SuccessWithPagination(c, gin.H{"items": items}, total, page, size)
 }
 
 // CreateConversation POST /api/sentinel/conversations {title?, skill_id?}
@@ -65,11 +86,12 @@ func (h *ChatHandler) GetConversation(c *gin.Context) {
 	})
 }
 
-// PatchConversation PATCH /api/sentinel/conversations/:id {title?, skill_id?}
+// PatchConversation PATCH /api/chat/conversations/:id（旧路径同方法）{title?, skill_id?, pinned?}
 func (h *ChatHandler) PatchConversation(c *gin.Context) {
 	var body struct {
 		Title   *string `json:"title"`
 		SkillID *string `json:"skill_id"`
+		Pinned  *bool   `json:"pinned"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		utils.BadRequest(c, err.Error())
@@ -91,6 +113,12 @@ func (h *ChatHandler) PatchConversation(c *gin.Context) {
 			return
 		}
 	}
+	if body.Pinned != nil {
+		if err := h.svc.SetPinned(ctx, id, userID, *body.Pinned); err != nil {
+			utils.NotFound(c, "会话不存在")
+			return
+		}
+	}
 	conv, _, err := h.svc.GetConversation(ctx, id, userID)
 	if err != nil {
 		utils.NotFound(c, "会话不存在")
@@ -108,11 +136,13 @@ func (h *ChatHandler) DeleteConversation(c *gin.Context) {
 	utils.SuccessWithMessage(c, "已删除", nil)
 }
 
-// StreamMessage POST /api/sentinel/conversations/:id/messages
+// StreamMessage POST /api/chat/conversations/:id/messages（旧路径同方法）
 //
 // SSE：每帧 `data: {"seq":n,"type":"...","payload":{...}}`。
-// 事件类型与前端渲染层一致：skill.loaded / attachment.loaded / message.delta /
-// message.done / run.finished / error。
+// 事件类型与前端渲染层一致：skill.loaded / attachment.loaded / tool.pending /
+// tool.call / tool.result / message.delta / message.done / run.finished / error。
+// 每 15s 发一行 `: heartbeat` 注释帧防代理断连（方案 §2.9）；事件帧与心跳共用一把
+// 写锁，避免两个 goroutine 交错写坏帧。
 func (h *ChatHandler) StreamMessage(c *gin.Context) {
 	var body struct {
 		Content   string   `json:"content"`
@@ -141,10 +171,18 @@ func (h *ChatHandler) StreamMessage(c *gin.Context) {
 	c.Status(http.StatusOK)
 	flusher.Flush()
 
+	// SSE 写锁：emit（请求 goroutine）与心跳（后台 goroutine）串行化。
+	var wmu sync.Mutex
+	closed := false
 	emit := func(ev service.ChatStreamEvent) error {
 		b, err := json.Marshal(ev)
 		if err != nil {
 			return err
+		}
+		wmu.Lock()
+		defer wmu.Unlock()
+		if closed {
+			return http.ErrHandlerTimeout // 语义：客户端已断开，停止外发
 		}
 		if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", b); err != nil {
 			return err
@@ -152,6 +190,37 @@ func (h *ChatHandler) StreamMessage(c *gin.Context) {
 		flusher.Flush()
 		return nil
 	}
+
+	// 心跳：每 15s 一行注释帧；handler 返回前经 hbStop 停掉并等它退出，
+	// 不会出现「handler 已返回还写 ResponseWriter」的竞态。
+	hbStop := make(chan struct{})
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		defer func() { _ = recover() }() // 写已断开的连接可能 panic，吞掉即可
+		t := time.NewTicker(15 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-hbStop:
+				return
+			case <-t.C:
+				wmu.Lock()
+				if !closed {
+					_, _ = fmt.Fprint(c.Writer, ": heartbeat\n\n")
+					flusher.Flush()
+				}
+				wmu.Unlock()
+			}
+		}
+	}()
+	defer func() {
+		close(hbStop)
+		<-hbDone
+		wmu.Lock()
+		closed = true
+		wmu.Unlock()
+	}()
 
 	if _, err := h.svc.StreamMessage(
 		c.Request.Context(),
@@ -161,17 +230,115 @@ func (h *ChatHandler) StreamMessage(c *gin.Context) {
 		body.UploadIDs,
 		body.SkillID,
 		emit,
+		service.ChatStreamOptions{Role: c.GetString("role"), Username: c.GetString("username")},
 	); err != nil {
+		// 客户端中途断开：内容已落库、连接已消失，不推错误帧。
+		if errors.Is(err, service.ErrChatClientGone) {
+			return
+		}
 		// 已经写了 SSE 头，不能再用 utils 的错误响应，改推一条 error 事件。
 		_ = emit(service.ChatStreamEvent{
 			Seq:  9999,
 			Type: "error",
 			Payload: map[string]any{
 				"message": err.Error(),
-				"hint":    "模型配置在「设置 → 模型接入」；会话与消息已保存，可直接重试",
+				"hint":    streamErrorHint(err),
 			},
 		})
 	}
+}
+
+// streamErrorHint 按错误类别给一句落点提示（前端错误气泡目前只展示 message，hint
+// 供调试与后续 UI 消费）。两类文案必须与真实落库语义一致：额度闸在落库之前入口
+// 即拒，用户消息并未保存（service.ErrChatQuotaExceeded）；其余错误用户消息均已
+// 落库，可整条重试。
+func streamErrorHint(err error) string {
+	if errors.Is(err, service.ErrChatQuotaExceeded) {
+		return "本轮消息未保存：超额请求在入口即被拒绝，不会写入会话；明天额度恢复或管理员在「设置 → 对话助手」调整后可重新发送"
+	}
+	return "模型配置在「设置 → 模型接入」；会话与消息已保存，可直接重试"
+}
+
+// GetAssistantSettings GET /api/chat/settings —— 对话助手设置（管理员，settings:write）：
+// 三个闸门键的当前生效值（默认全关）＋ 每日 token 额度。读不落审计，改动才落。
+func (h *ChatHandler) GetAssistantSettings(c *gin.Context) {
+	utils.Success(c, service.GetChatAssistantSettings(c.Request.Context()))
+}
+
+// SaveAssistantSettings PUT /api/chat/settings —— 整体保存对话助手设置（管理员）。
+// 校验与操作日志审计在 service.SaveChatAssistantSettings（Module=对话，可追溯）。
+func (h *ChatHandler) SaveAssistantSettings(c *gin.Context) {
+	var in service.ChatAssistantSettingsInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+	st, err := service.SaveChatAssistantSettings(c.Request.Context(), in, operatorOf(c))
+	if err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+	utils.SuccessWithMessage(c, "已保存对话助手设置，工具面立即生效", st)
+}
+
+// ConfirmToolCall POST /api/chat/conversations/:id/tools/:callId/confirm
+//
+// 确认执行一个待确认的写工具调用（对话模块方案 §2.11）。callId ＝ chat_tool_calls
+// 台账行 id；按行 id ＋ 会话 ＋ 用户三键定位，跨用户 404。
+//
+// 边界①（定案）：本端点不接受任何新参数——刻意不解析请求体，执行一律按台账行
+// args 原样进行，confirm 请求体即使塞 project_id 也进不到服务层（服务方法签名
+// 没有参数入口），防止确认请求注入参数改写目标。
+//
+// 错误映射：台账行不存在/非本人 → 404；复核被拒（开关/scope/边界）→ 403；
+// 状态不对（重复确认等）→ 400。工具执行本身失败返回 200 ＋ 行（status=error）。
+func (h *ChatHandler) ConfirmToolCall(c *gin.Context) {
+	callID, err := strconv.ParseInt(c.Param("callId"), 10, 64)
+	if err != nil || callID <= 0 {
+		utils.BadRequest(c, "工具调用 ID 非法")
+		return
+	}
+	row, err := h.svc.ConfirmToolCall(c.Request.Context(), c.Param("id"), c.GetString("user_id"),
+		callID, c.GetString("role"), c.GetString("username"))
+	if errors.Is(err, repo.ErrNotFound) {
+		utils.NotFound(c, "工具调用记录不存在")
+		return
+	}
+	if err != nil {
+		if errors.Is(err, service.ErrChatConfirmDenied) {
+			utils.Forbidden(c, err.Error())
+			return
+		}
+		utils.BadRequest(c, err.Error())
+		return
+	}
+	utils.SuccessWithMessage(c, "已确认执行", row)
+}
+
+// DenyToolCall POST /api/chat/conversations/:id/tools/:callId/deny
+//
+// 拒绝一个待确认的写工具调用（对话模块方案 §2.11「拒绝同理记 denied」）。与 confirm
+// 同构：callId ＝ chat_tool_calls 台账行 id，按行 id ＋ 会话 ＋ 用户三键定位（跨用户
+// 404），刻意不解析请求体。拒绝是收敛操作，不复核闸门与边界——把「不想执行」的
+// 操作拦下来永远安全；行记 denied、拒绝原因随工具回执消息落库。
+//
+// 错误映射：台账行不存在/非本人 → 404；状态不对（重复拒绝 / 已执行等）→ 400。
+func (h *ChatHandler) DenyToolCall(c *gin.Context) {
+	callID, err := strconv.ParseInt(c.Param("callId"), 10, 64)
+	if err != nil || callID <= 0 {
+		utils.BadRequest(c, "工具调用 ID 非法")
+		return
+	}
+	row, err := h.svc.DenyToolCall(c.Request.Context(), c.Param("id"), c.GetString("user_id"), callID)
+	if errors.Is(err, repo.ErrNotFound) {
+		utils.NotFound(c, "工具调用记录不存在")
+		return
+	}
+	if err != nil {
+		utils.BadRequest(c, err.Error())
+		return
+	}
+	utils.SuccessWithMessage(c, "已拒绝执行", row)
 }
 
 // Upload POST /api/sentinel/uploads (multipart: file)

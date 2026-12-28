@@ -54,6 +54,31 @@ func autoArtifactOn(get func(*config.SentinelAutoArtifactsConfig) *bool) bool {
 // deepLLMConfig 是产物生成共用的活模型配置（输出预算已放大）。
 type deepLLMConfig struct{ cfg config.LLMConfig }
 
+// effectiveDeepLLMOf 是活模型配置的取用缝：单测换成指向 httptest 假服务的实现，
+// 生产一律走 effectiveDeepLLMConfig。
+var effectiveDeepLLMOf = effectiveDeepLLMConfig
+
+// SetEffectiveDeepLLMForTest 覆盖深审与产物链（深审 / python-poc / exploit-guide /
+// 靶场环境方案）的活模型配置解析，供外部测试包（test/）注入 httptest 假 LLM；
+// 生产代码不要调。返回还原函数，defer 即可恢复。
+func SetEffectiveDeepLLMForTest(fn func(context.Context) config.LLMConfig) (restore func()) {
+	prev := effectiveDeepLLMOf
+	if fn == nil {
+		effectiveDeepLLMOf = effectiveDeepLLMConfig
+	} else {
+		effectiveDeepLLMOf = func(ctx context.Context) deepLLMConfig {
+			return deepLLMConfig{cfg: fn(ctx)}
+		}
+	}
+	return func() { effectiveDeepLLMOf = prev }
+}
+
+// RunDeepAnalysisForTest 是深审的外部测试入口（test/ 带库用例跑真模型调用链用）。
+// 生产链路经 sentinel_artifacts 作业 → runHighRiskArtifacts 进入，深审本体不导出。
+func RunDeepAnalysisForTest(ctx context.Context, j *SentinelJudge, findingID, commitID int64) (*repo.CommitArtifact, error) {
+	return runDeepAnalysis(ctx, j, findingID, commitID)
+}
+
 func effectiveDeepLLMConfig(ctx context.Context) deepLLMConfig {
 	var fallback config.LLMConfig
 	if cfg := config.GetConfig(); cfg != nil {
@@ -206,7 +231,7 @@ func runDeepAnalysis(ctx context.Context, j *SentinelJudge, findingID, commitID 
 		return nil, errors.New("mirror 中读不到任何变更文件，跳过深审")
 	}
 
-	live := effectiveDeepLLMConfig(ctx)
+	live := effectiveDeepLLMOf(ctx)
 	cm, err := llm.NewChatModel(ctx, live.cfg)
 	if err != nil {
 		if errors.Is(err, llm.ErrNoKey) {
@@ -236,6 +261,8 @@ func runDeepAnalysis(ctx context.Context, j *SentinelJudge, findingID, commitID 
 		tokensIn, tokensOut = msg.ResponseMeta.Usage.PromptTokens, msg.ResponseMeta.Usage.CompletionTokens
 	}
 	finishJudgeSkillUsage(usage, "finished", tokensIn, tokensOut, "", live.cfg.Model)
+	// 用量记账（统一入口 llm_usage_record.go）：深审是非对话调用，无用户归属。
+	recordLLMUsage(ctx, LLMUsagePurposeSentinelDeep, live.cfg, tokensIn, tokensOut, "", "")
 	return AddFindingArtifact(ctx, findingID, "report", deepAnalysisTitle, content)
 }
 

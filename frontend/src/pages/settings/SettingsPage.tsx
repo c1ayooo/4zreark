@@ -17,6 +17,7 @@ import { ProxyPoolPanel } from '@/components/settings/ProxyPoolPanel'
 import { DenyRedlinePanel, ScanArsenalPanel } from '@/components/settings/ScanSafetyPanel'
 import { GitHubTokenPanel } from '@/components/settings/GitHubTokenPanel'
 import { LLMSettingsPanel } from '@/components/settings/LLMSettingsPanel'
+import { ChatAssistantPanel } from '@/components/settings/ChatAssistantPanel'
 import DatasourceSessionsTab from '@/components/settings/DatasourceSessionsTab'
 import AdminChannelsTab from '@/components/notify/AdminChannelsTab'
 import AdminSourcesTab from '@/components/notify/AdminSourcesTab'
@@ -48,9 +49,9 @@ const DOMAINS: DomainDef[] = [
   {
     key: 'intel',
     label: '情报凭据',
-    desc: '第三方引擎 · GitHub Token · 数据源会话 · 模型接入',
+    desc: '第三方引擎 · GitHub Token · 数据源会话 · 模型接入 · 对话助手',
     icon: KeyRound,
-    sections: ['thirdparty', 'llm'],
+    sections: ['thirdparty', 'llm', 'chatAssistant'],
   },
   {
     key: 'egress',
@@ -125,6 +126,7 @@ const SEARCH_INDEX: SettingsSearchEntry[] = [
   { domain: 'intel', area: 'github', anchor: 'github', areaLabel: 'GitHub Token', title: 'GitHub Token 池', keywords: 'github token 泄露监控 令牌 轮询 配额' },
   { domain: 'intel', area: 'sessions', anchor: 'sessions', areaLabel: '数据源会话', title: '测绘引擎会话托管', keywords: '数据源 会话 fofa hunter quake zoomeye shodan cookie' },
   { domain: 'intel', area: 'llm', anchor: 'llm', areaLabel: '模型接入', title: '模型接入（LLM）', keywords: 'llm 大模型 openai deepseek 百炼 vllm 判定 api key' },
+  { domain: 'intel', area: 'chatAssistant', anchor: 'chatAssistant', areaLabel: '对话助手', title: '对话助手（写工具闸门与每日额度）', keywords: '对话 聊天 助手 chat assistant 写工具 总闸 确认卡 扫描发包 scans_run llm_invoke token 额度 quota' },
   // 代理与红线
   { domain: 'egress', area: 'pool', anchor: 'pool', areaLabel: '代理池', title: '代理池与三域出口策略', keywords: 'proxy 节点池 代理 三域 scan osint intel' },
   { domain: 'egress', area: 'pool', anchor: 'pool', areaLabel: '代理池', title: '代理节点（新建 / 探活 / 启停）', keywords: '节点 新建 探活 启用 停用 http socks5 轮转 凭据' },
@@ -926,6 +928,15 @@ export default function SettingsPage() {
                 children: (
                   <AnchorBox id="llm" flash={flash}>
                     <LLMSettingsPanel onDirty={(n) => dirty.setSectionDirty('llm', n)} />
+                  </AnchorBox>
+                ),
+              },
+              {
+                key: 'chatAssistant',
+                label: tabLabel('对话助手', 'chatAssistant'),
+                children: (
+                  <AnchorBox id="chatAssistant" flash={flash}>
+                    <ChatAssistantPanel onDirty={(n) => dirty.setSectionDirty('chatAssistant', n)} />
                   </AnchorBox>
                 ),
               },

@@ -37,8 +37,9 @@ func newAPIKeyCaller(key *repo.APIKey) Caller {
 const chatCallerNamePrefix = "chat:"
 
 // chatScopeIntelRead：情报只读权限点。scope 常量 ScopeIntelRead（值钉死为
-// "intel:read"）由情报工具组工作包落进 mcp_scopes.go；本包先用同值字面量，避免
-// 两包耦合进同一批提交——情报工具落地后 chat 主体自动获得只读情报面。
+// "intel:read"）已由情报工具组落进 mcp_scopes.go（ScopeCatalog 同条目）；回收本
+// 字面量需与 mcp_tools_intel_test.go 的桥接断言（同值校验）同笔删除，单独回收
+// 会撞坏该包编译。
 const chatScopeIntelRead = "intel:read"
 
 // newChatCaller 构造内置助手的调用主体：不落库的临时虚拟 key，只带角色映射出的

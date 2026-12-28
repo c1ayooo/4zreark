@@ -27,9 +27,9 @@
 | `4zrecon-template`（私有数据仓） | fingers / pocs / entries / aliases / dicts（dirscan 学得词表，2026-12-28 起本仓写入与消费，内核校验不感知该目录） | 经 `4zrecon/source` 同步，校验通过后换入 |
 
 已确认的决定（2026-12-23）：全量整合 4zreark 功能；新仓 ＋ 整体移植；"命中我方资产"＝关注词库 ＋ 真实资产。
-导航（2026-12-25 三模块定案，三层模型）：侧栏常驻 5 项（总览 / 信息收集 / 代码审计 / 威胁情报 / 系统，
-单层不折叠），页头 Tab ＝ 当前模块内的工作区（≥2 个才显示），页内页签 ＝ 工作区成员页面；
-导航层术语「漏洞情报」改「威胁情报」（§3.2 能力编号章节的「漏洞情报」字样不动），
+导航（2026-12-25 三模块定案，三层模型；2026-12-28 增「对话」，紧跟总览排第 2 项）：侧栏常驻 6 项（总览 / 对话 /
+信息收集 / 代码审计 / 威胁情报 / 系统，单层不折叠），页头 Tab ＝ 当前模块内的工作区（≥2 个才显示），
+页内页签 ＝ 工作区成员页面；导航层术语「漏洞情报」改「威胁情报」（§3.2 能力编号章节的「漏洞情报」字样不动），
 统一首页 `/` 三视角（UI-DESIGN §3、§6.1；唯一事实源 `frontend/src/components/layout/nav.ts`）。
 
 **产品形态基准**（✅ 2026-12-27 用户定案：P0–P5 全做）：产品形态对齐 **ARL-Next v1.6.1**，
@@ -76,6 +76,7 @@
     面向整个开源社区），评估是否已有成熟方案可直接复用或移植。优先级：现成库 > 移植改造 > 自研。
     引入依赖前核查维护状态与许可证（GPL/AGPL 传染，参照第 11 条；借鉴设计不抄 GPL 代码）。
     确需自研时，在包注释写明"为什么 GitHub 上的现成方案不适用"。
+    补充（2026-12-28）：对话工具循环用的 `adk` 是既有依赖 eino（§4.1）的子包，属复用不算新增依赖。
 
 ## 3. 功能地图
 
@@ -118,6 +119,7 @@
 | 总览 | 统一首页 `/`：跨域"需要处理"条 ＋ 漏洞（原型 P01）/ 资产（原仪表盘 ＋ 资产总览合并）/ 代码审计（原哨兵总览）三视角；`/dashboard`、`/asset-overview`、`/sentinel` 重定向到对应视角 | `repo/dashboard_repo.go`、`pages/home/HomePage.tsx` |
 | 通知与订阅 | `/watch`（通知中心 / 关注清单 / 订阅规则 / 推送渠道 / 命中记录，五段页签）；全局通知（通知渠道 / 通知对象 / 发送历史）在系统设置「全局通知」页签 | `service/notify/`、`service/watch_service.go`、`service/sub_service.go`、`pages/watch/` |
 | 采集来的 PoC 进情报 | 哨兵发布的已验证 nuclei 产物、`pocs` 库、GitHub 雷达结果，都挂到情报实体的载体索引上 | `service/sentinel_finding.go`、`service/poc_service.go` |
+| 对话与 AI 工具循环 | 侧栏第 2 项「对话」（紧跟总览；`/chat`，登录即可、按 `user_id` 隔离），是三大模块接入 AI 的唯一入口：eino adk 工具循环（单轮 8 次迭代上限，SSE 请求内运行、不新增队列）；工具面与外部 Agent（MCP）统一走 `Dispatch`（逐工具总闸 → scope 校验 → 执行 → 审计，助手读写都记审计）；助手主体是不落库的虚拟 key（角色→scope：viewer/user 只读），项目维度工具须显式传 `project_id`；入口工具目录静态 30 个按模块分组；技能三来源（手动指定 / 按内容信号 / 模型按意图 `load_skill`）；写工具与 AI 研判默认关（独立开关 ＋ 确认卡，确认时复核 scope／开关／边界）；模型能力探测 `supports_tools`，不支持时退纯文本；统一实体口径只看 `vp_id` 非空，PoC 一律按文本返回、不执行，不提供任何修改成熟度或验真状态的工具；按用途覆盖模型配置与统一用量记账（`llm_usage` 全调用点，对话按用户每日 token 额度）。接口契约与路由 `/api/chat/*` 登记在 `docs/contracts/intel-module.md` §C.13 | `service/chat_session_service.go`、`service/chat_adk.go`、`service/chat_persona.go`、`service/chat_settings.go`、`service/mcp_dispatch.go`、`service/mcp_tools_intel.go`、`service/llm_usage_record.go`、`service/llm_settings_service.go`、`repo/chat_tool_call_repo.go`、`api/chat_handler.go` |
 
 ## 4. 架构
 
@@ -182,6 +184,10 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   （`kernel.SyncScheduler.SetAfterRound`）、vulnmonitor 每轮落库（`WithAfterPoll`）、模板仓同步回调、启动首轮；
   作业内部需要续排时用 `river.JobSnooze(0)`（参数去重对运行中的作业也生效，再入队同参数作业会被吸收）。
   并发预算项 `Intel` / `Publish`，压减顺序 Gate → 情报队列 → 通用队列 → 探测；两个客户端都挂在优雅停机链上。
+- **对话不新增队列**（✅ 2026-12-28）：AI 工具循环在 SSE 请求内运行（`POST /api/chat/conversations/:id/messages`
+  与旧路径 `/api/sentinel/conversations/:id/messages` 同一服务实现），不新增 River 队列、不动并发预算；
+  写操作确认在会话内同步完成（confirm 端点），无后台作业。模型按用途覆盖（对话 / 情报研判 / 流水线判定）
+  与能力探测见 `service/llm_settings_service.go`。
 
 ### 4.5 数据模型
 
@@ -213,6 +219,9 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 | 订阅规则 | `sub_rules` | 按用户 |
 | 渠道（扩展） | `notify_configs` ＋ `user_id` | 空值表示系统级；个人渠道按用户隔离 |
 | 投递记录 | `notify_deliveries` | 规则 × 情报 × 渠道、状态、去重键 |
+| 对话（扩展） | `conversation` ＋ `pinned_at` | 会话置顶时间（timestamptz）；会话列表置顶优先 ＋ 分页搜索（`ListConversationPage`，索引 `conversation_user_pin_idx`） |
+| 工具调用台账 | `chat_tool_calls` | 对话模块每次工具调用的参数（jsonb，12KB 截断）、结果文本、状态（running/ok/error/pending_confirm/denied）、耗时、会话与用户；行 id 即对外 call_id（SSE `tool.*` 事件与 confirm 端点按行定位）；不带外键；进启动自检必需表（`repo/repo.go` requiredTables ＋ `apply_all.sh` REQUIRED_TABLES 两处同笔），缺表拒绝启动 |
+| 用量归属（扩展） | `llm_usage` ＋ `user_id`、`conversation_id` | 非对话调用两列写空串（统计口径 `= ''` 即非对话）；对话按用户与会话归账，purpose='chat' 是每日 token 额度（`chat.assistant.daily_token_quota`，默认 200000）的口径 |
 
 既有表里 24 位十六进制 `oid` 与 `bigserial` 两种主键并存，不动；**新增表一律 `bigserial`**。
 
@@ -428,9 +437,10 @@ docker compose up -d --build app
 5. **前端依赖**：v1 不新增运行时依赖——代码高亮由 CodeViewer 自绘（UI-DESIGN §2.5 主题），
    AI 报告 Markdown 走 `MarkdownLite` 模式（禁原始 HTML）；不够用再评估 shiki / react-markdown。
 6. **许可**：AGPL-3.0；NOTICE 注明 4zrecon（AGPL-3.0）与 c1ayooo/4zreark 的移植来源。
-7. **导航**：侧栏常驻 5 项（总览 / 信息收集 / 代码审计 / 威胁情报 / 系统，单层不折叠）＋ 页头 Tab
+7. **导航**：侧栏常驻 6 项（总览 / 对话 / 信息收集 / 代码审计 / 威胁情报 / 系统，单层不折叠）＋ 页头 Tab
    ＝ 当前模块内的工作区（≥2 个才显示）＋ 页内页签 ＝ 工作区成员页面（2026-12-25 三模块定案；
-   UI-DESIGN §3、§6.1；导航模型唯一事实源 `frontend/src/components/layout/nav.ts`）。
+   2026-12-28 增「对话」（紧跟总览排第 2 项），代码审计「AI 对话」工作区改「技能库」；UI-DESIGN §3、§6.1；
+   导航模型唯一事实源 `frontend/src/components/layout/nav.ts`）。
 8. **原型未覆盖页面**：推送渠道、通知中心、登录/设置按 UI-DESIGN §6.4.3 / §6.5 建议实现；
    全局搜索 v1 做跳转占位（回车跳 `/intel?q=`）。
 9. **产品形态基准**（2026-12-27）：钉 **ARL-Next v1.6.1**，季度按上游 CHANGELOG 重基线（只对齐新能力，
@@ -440,6 +450,14 @@ docker compose up -d --build app
 11. **重构范围按「三刀」**（2026-12-27）：`service/task_executor.go` 按阶段拆文件、调度收
     `service/schedule` 门面、`main.go` 按域装配；不做全量重排。
 12. **代码审计技能按需调用**（2026-12-27）：无默认技能；技能自带信号，由确定性选择器按代码内容匹配。
+13. **对话独立模块**（2026-12-28）：侧栏第 2 项「对话」（紧跟总览；`/chat`，会话号进 URL），登录即可、按 `user_id`
+    隔离，是三大模块接入 AI 的唯一入口；工具面统一——外部 Agent（MCP）与内置助手共用注册表与
+    `Dispatch`（逐工具总闸 → scope 校验 → 执行 → 审计；助手来源读写都记审计，外部 API Key 维持只记写），
+    每分钟限流只对外部 Key，助手按用户每日 token 额度（默认 20 万）管控；工具循环用 eino adk
+    `ChatModelAgent`（既有依赖的子包，非新增依赖），单轮 8 次模型代次上限；技能三来源
+    （手动指定 / 按内容信号 / 模型按意图 `load_skill`），`skill_usage.source` 仍记调用来源不变；
+    写工具与 AI 研判（`request_intel_analysis`）默认关，各自独立开关，执行走确认卡并复核 scope／开关／边界；
+    对话不新增 River 队列；统一用量记账（全模型调用点写 `llm_usage`），按用途覆盖模型配置。
 
 ## 11. 参考文档
 

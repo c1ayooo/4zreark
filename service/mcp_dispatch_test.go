@@ -364,8 +364,8 @@ func TestRoleChatScopesMapping(t *testing.T) {
 	}
 
 	// 虚拟 key 的 scope 必须全部在白名单目录里（与 tools/list 的 scope 校验同源）；
-	// intel:read 是唯一例外——ScopeIntelRead 常量与目录条目由情报工具组工作包落进
-	// mcp_scopes.go（方案 §2.2 钉死同值），落地前字面量先于目录存在。
+	// intel:read 是唯一例外——字面量与 ScopeIntelRead 同值（mcp_tools_intel_test.go
+	// 的桥接断言锁死），回收字面量需与该断言同笔删除。
 	catalog := make(map[string]bool, len(ScopeCatalog))
 	for _, s := range ScopeCatalog {
 		catalog[s.Name] = true

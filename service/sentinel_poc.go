@@ -85,7 +85,9 @@ func artifactExists(arts []*repo.CommitArtifact, title string) bool {
 }
 
 // llmArtifactCall 组一次产物 LLM 调用：放大输出预算、拼 prompt、生成消息。
-func llmArtifactCall(ctx context.Context, live deepLLMConfig, system, user string) (string, error) {
+// purpose 是本次调用的用量记账口径（llm_usage_record.go 的枚举），调用方按
+// 产物链路传 sentinel_poc / sentinel_pocverify。
+func llmArtifactCall(ctx context.Context, purpose string, live deepLLMConfig, system, user string) (string, error) {
 	cm, err := llm.NewChatModel(ctx, live.cfg)
 	if err != nil {
 		if errors.Is(err, llm.ErrNoKey) {
@@ -102,6 +104,11 @@ func llmArtifactCall(ctx context.Context, live deepLLMConfig, system, user strin
 	if err != nil {
 		return "", fmt.Errorf("模型调用失败: %w", llm.Classify(err))
 	}
+	tokensIn, tokensOut := 0, 0
+	if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
+		tokensIn, tokensOut = msg.ResponseMeta.Usage.PromptTokens, msg.ResponseMeta.Usage.CompletionTokens
+	}
+	recordLLMUsage(ctx, purpose, live.cfg, tokensIn, tokensOut, "", "")
 	return strings.TrimSpace(msg.Content), nil
 }
 
@@ -118,8 +125,8 @@ func GeneratePythonPOC(ctx context.Context, findingID int64, deepReport string) 
 		return nil, nil
 	}
 
-	live := effectiveDeepLLMConfig(ctx)
-	content, err := llmArtifactCall(ctx, live, pythonPocSystemPrompt, pythonPocUserPrompt(g, deepReport))
+	live := effectiveDeepLLMOf(ctx)
+	content, err := llmArtifactCall(ctx, LLMUsagePurposeSentinelPoc, live, pythonPocSystemPrompt, pythonPocUserPrompt(g, deepReport))
 	if err != nil {
 		return nil, err
 	}
@@ -142,8 +149,8 @@ func GenerateExploitGuide(ctx context.Context, findingID int64, deepReport strin
 		return nil, nil
 	}
 
-	live := effectiveDeepLLMConfig(ctx)
-	content, err := llmArtifactCall(ctx, live, exploitGuideSystemPrompt, exploitGuideUserPrompt(g, deepReport))
+	live := effectiveDeepLLMOf(ctx)
+	content, err := llmArtifactCall(ctx, LLMUsagePurposeSentinelPoc, live, exploitGuideSystemPrompt, exploitGuideUserPrompt(g, deepReport))
 	if err != nil {
 		return nil, err
 	}

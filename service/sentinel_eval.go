@@ -21,6 +21,18 @@ type SentinelEvaluator struct {
 	model string
 	stub  bool
 	cfg   config.SentinelConfig
+	// usageRecorder 是离线评测的用量记账缝（见 EvalUsageRecorder）；线上判定保持 nil。
+	usageRecorder EvalUsageRecorder
+}
+
+// EvalUsageRecorder 是离线评测的用量记账缝。评测器被线上判定与离线评测共享：
+// 线上判定已在 SentinelJudge.recordUsage 按 sentinel_judge 记账，评测器默认不记
+// （避免一次判定双记）；离线评测（cmd/sentinel-eval）注入后按 sentinel_eval 记账。
+type EvalUsageRecorder func(ctx context.Context, modelName string, promptTokens, completionTokens int)
+
+// SetUsageRecorder 注入用量记账函数（离线评测用）；nil 撤销。
+func (e *SentinelEvaluator) SetUsageRecorder(r EvalUsageRecorder) {
+	e.usageRecorder = r
 }
 
 // EvalOutcome 是一次评测/判定的完整中间结果。
@@ -91,6 +103,10 @@ func (e *SentinelEvaluator) Evaluate(ctx context.Context, commit *repo.GitCommit
 	})
 	if err != nil {
 		return nil, llm.Classify(err)
+	}
+	// 离线评测的用量记账：跳过的样本没进模型（上面已提前返回）；partial 也记——token 已消耗。
+	if e.usageRecorder != nil && run != nil {
+		e.usageRecorder(ctx, e.ModelName(), run.PromptTokens, run.CompletionTokens)
 	}
 
 	verdict := run.Verdict

@@ -89,6 +89,9 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 	registerNucleiRoutes(protected)
 	registerToolRuntimeRoutes(protected)
 	registerSentinelRoutes(protected)
+	// 对话独立模块（/chat 页面的后端）：登录即可、按 user_id 隔离；与旧
+	// /api/sentinel/conversations* 共用 handler 方法与服务实现。
+	registerChatRoutes(protected)
 	registerCruiseAndQueueRoutes(protected)
 	registerScheduleRoutes(protected)
 	registerQueueCapacityRoutes(protected)
@@ -1086,7 +1089,11 @@ func registerSentinelRoutes(protected *gin.RouterGroup) {
 		sentinelGroup.GET("/runs", middleware.RequirePermission("sentinel:read"), sentinelHandler.ListRuns)
 		sentinelGroup.GET("/runs/:id/events", middleware.RequirePermission("sentinel:read"), sentinelHandler.ListRunEvents)
 
-		// 对话工作台：会话持久化 + SSE 流式回答 + 附件解析 + 技能库
+		// 对话工作台：会话持久化 + SSE 流式回答 + 附件解析 + 技能库。
+		// 权限码与路径冻结不变（对话模块方案 §2.6）：本组沿用 sentinel:read/write，
+		// 界面已整体切到 /api/chat/*（同批 handler 方法、同一服务实现），旧路径只
+		// 留给既有脚本；行为随服务演进——会话消息路径同样进入 adk 工具循环并受
+		// 每日 token 额度约束，会话列表升级为置顶优先＋分页（响应向后兼容）。
 		sentinelChatHandler := api.NewSentinelChatHandler()
 		chatHandler := api.NewChatHandler()
 
@@ -1105,8 +1112,36 @@ func registerSentinelRoutes(protected *gin.RouterGroup) {
 		sentinelGroup.POST("/conversations/:id/messages", middleware.RequirePermission("sentinel:write"), chatHandler.StreamMessage)
 		sentinelGroup.POST("/uploads", middleware.RequirePermission("sentinel:write"), chatHandler.Upload)
 
-		// 兼容旧版单轮调用与脚本
+		// 兼容旧版单轮调用与脚本（对话模块定案：不进工具循环、无每日额度闸，
+		// 继续服务纯文本调用方；模型调用照统一口径写 llm_usage）。
 		sentinelGroup.POST("/chat", middleware.RequirePermission("sentinel:write"), sentinelChatHandler.Chat)
+	}
+}
+
+func registerChatRoutes(protected *gin.RouterGroup) {
+	// 对话独立模块（侧栏第 2 项「对话」的后端，UI-DESIGN §3）：对话是个人数据，
+	// 登录即可（不挂 RequirePermission），一切读写带 user_id 约束、跨用户 404。
+	// 与旧 /api/sentinel/conversations* 挂同一批 handler 方法、同一个服务实现，
+	// 行为随服务演进；助手可用工具按角色给（viewer/user 只读，方案 §2.1）。
+	// 写操作闸门（对话模块方案 §2.11）：设置读写挂 settings:write（改动经
+	// service/chat_settings.go 校验并写操作日志）；confirm / deny 端点按台账行 id
+	// 定位（行 id＋会话＋用户三键）。confirm 不接受任何新参数，重新复核
+	// scope/开关/边界后按台账 args 原样执行；deny 同构记 denied（「拒绝同理记
+	// denied」，不复核——拦下不想执行的操作永远安全），拒绝原因随回执消息落库。
+	chatHandler := api.NewChatHandler()
+	g := protected.Group("/chat")
+	{
+		g.GET("/conversations", chatHandler.ListConversations)
+		g.POST("/conversations", chatHandler.CreateConversation)
+		g.GET("/conversations/:id", chatHandler.GetConversation)
+		g.PATCH("/conversations/:id", chatHandler.PatchConversation)
+		g.DELETE("/conversations/:id", chatHandler.DeleteConversation)
+		g.POST("/conversations/:id/messages", chatHandler.StreamMessage)
+		g.POST("/conversations/:id/tools/:callId/confirm", chatHandler.ConfirmToolCall)
+		g.POST("/conversations/:id/tools/:callId/deny", chatHandler.DenyToolCall)
+		g.POST("/uploads", chatHandler.Upload)
+		g.GET("/settings", middleware.RequirePermission("settings:write"), chatHandler.GetAssistantSettings)
+		g.PUT("/settings", middleware.RequirePermission("settings:write"), chatHandler.SaveAssistantSettings)
 	}
 }
 
