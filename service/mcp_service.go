@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/config"
-	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
 )
 
@@ -199,6 +198,11 @@ func (s *MCPService) ConsumeCallQuota(ctx context.Context, key *repo.APIKey) err
 	if key == nil {
 		return nil
 	}
+	// 虚拟主体（chat 助手）的 key 不落库、ID=0：不占分钟桶——对话按用户走每日
+	// token 额度单独结算；若误把虚拟 key 送进来会污染 0 号共享分钟桶，在此断开。
+	if key.ID <= 0 {
+		return nil
+	}
 	limitPerMin := MCPDefaultRateLimit
 	if cfg := config.Loaded(); cfg != nil && cfg.MCP.RateLimitPerMin > 0 {
 		limitPerMin = cfg.MCP.RateLimitPerMin
@@ -350,78 +354,14 @@ func (s *MCPService) initialize(params json.RawMessage) map[string]any {
 	}
 }
 
+// callTool 是 JSON-RPC tools/call 的入参解包薄壳：工具查找、总闸、scope 校验、
+// Run 与审计全部收进 Dispatch（mcp_dispatch.go），与内置助手共用同一治理链。
 func (s *MCPService) callTool(ctx context.Context, key *repo.APIKey, params json.RawMessage) any {
 	var call mcpToolCall
 	if err := json.Unmarshal(params, &call); err != nil {
 		return toolError("解析工具参数失败: " + err.Error())
 	}
-	if call.Name == "" {
-		return toolError("缺少工具名")
-	}
-	if key == nil {
-		return toolError("缺少 API key 上下文")
-	}
-
-	for _, h := range s.toolRegistry() {
-		if h.Tool.Name != call.Name {
-			continue
-		}
-		if g := mcpGovernance(); g != nil {
-			if enabled, err := g.ToolEnabled(ctx, h.Tool.Name); err == nil && !enabled {
-				return toolError(ErrMCPToolDisabled.Error())
-			}
-		}
-		for _, scope := range h.Scopes {
-			if !hasScope(key, scope) {
-				return toolError("该 API key 缺少 " + scope + " 权限")
-			}
-		}
-		if len(h.AnyScopes) > 0 {
-			allowed := false
-			for _, scope := range h.AnyScopes {
-				if hasScope(key, scope) {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
-				return toolError("该 API key 缺少以下任一权限: " + strings.Join(h.AnyScopes, " / "))
-			}
-		}
-		res := h.Run(ctx, key, call.Arguments)
-		if h.Tool.Annotations["readOnlyHint"] != true {
-			s.auditToolCall(key, h.Tool.Name, res)
-		}
-		return res
-	}
-	return toolError("未知工具: " + call.Name)
-}
-
-// auditToolCall 把写/扫描类工具调用落到 operation_logs，读工具不记，避免噪音。
-// 用独立短超时，调用方断开也尽量留下审计。
-func (s *MCPService) auditToolCall(key *repo.APIKey, toolName string, res *mcpToolResult) {
-	r := repo.Default()
-	if r == nil || key == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	status := 1
-	if res == nil || res.IsError {
-		status = 0
-	}
-	entry := &models.OperationLog{
-		Username:  "apikey:" + key.Name,
-		Action:    "mcp:" + toolName,
-		Module:    "MCP",
-		Target:    key.KeyPrefix,
-		Detail:    "scopes=" + strings.Join(key.Scopes, ","),
-		IP:        "",
-		UserAgent: "mcp",
-		Status:    status,
-		CreatedAt: time.Now(),
-	}
-	_ = r.Audits().Add(ctx, entry)
+	return s.Dispatch(ctx, newAPIKeyCaller(key), call.Name, call.Arguments)
 }
 
 // resolveKeyProject 统一项目边界：绑定项目的 key 只能读自己项目，
