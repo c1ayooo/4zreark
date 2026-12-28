@@ -35,8 +35,12 @@
 **产品形态基准**（✅ 2026-12-27 用户定案：P0–P5 全做）：产品形态对齐 **ARL-Next v1.6.1**，
 [docs/contracts/arl-baseline.md](docs/contracts/arl-baseline.md) 是唯一事实源（只借产品设计形态、不搬 GPL 代码；
 季度按上游 CHANGELOG 重基线，只对齐新能力）。界面术语映射：项目 → **资产组**、任务模板 → **策略**、
-巡航 / 监测计划 / 采集计划 → **计划与调度**，新增集团层 `project_groups`；
+巡航 / 监测计划 / 采集计划 → **巡航**（✅ 2026-12-28 修订，原「计划与调度」；页面 `/planning` 路径与
+页内页签不变），新增集团层 `project_groups`；
 术语只改界面文案与文档，不改表名、路由路径、代码标识符（契约 §4）。
+采集目标页（✅ 2026-12-28）：信息收集模块的工作区为 **资产 / 采集 / 调度 / 武器库**；「采集」工作区
+`/collection`（UI-DESIGN §6.24）合并种子（原 `/seeds`）、企业候选、发现候选与原 `/enterprise`
+的企业身份 / 数字资产 / 本地文档 / 备案查询五页签，旧地址全部重定向。
 
 ## 2. 硬规则
 
@@ -285,7 +289,10 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
 - 前端：导航「模块→工作区→页签」三层模型唯一事实源 `components/layout/nav.ts`，页内页签条
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
-  全局通知管理页签在 `components/notify/`（挂系统设置）。
+  全局通知管理页签在 `components/notify/`（挂系统设置）；采集目标页在 `pages/collection/`
+  （✅ 2026-12-28：种子 / 企业候选 / 发现候选合并表 ＋ 企业测绘内容平移，原 `pages/seeds/`、
+  `pages/enterprise/` 删除；只读聚合接口 `GET /api/collection/targets`、种子启停 `PUT /api/seeds/:id`），
+  共享种子写操作 hook 在 `hooks/useSeedWrite.ts`，最近访问资产组在 `store/collection.ts`。
 
 ## 6. 约定（✅ 沿用基座）
 

@@ -74,3 +74,42 @@ func (h *CollectionHandler) GetPlan(c *gin.Context) {
 	}
 	utils.Success(c, gin.H{"plan": plan, "stages": stages})
 }
+
+// ListTargets GET /api/collection/targets
+// 采集目标合并表：种子 / 企业候选 / 发现候选三类只读聚合（UI-DESIGN §6.24），
+// 服务端筛选与分页，前端按 src 渲染类型与操作。
+func (h *CollectionHandler) ListTargets(c *gin.Context) {
+	if h.store == nil {
+		utils.InternalError(c, "数据层未初始化")
+		return
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
+	projectID, _ := strconv.ParseInt(c.Query("project_id"), 10, 64)
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 10
+	}
+	f := repo.CollectionTargetFilter{
+		ProjectID: projectID,
+		Src:       c.Query("type"),
+		Status:    c.Query("status"),
+		Keyword:   c.Query("q"),
+		Page:      page,
+		PageSize:  pageSize,
+	}
+	switch f.Src {
+	case "", "seed", "enterprise", "discovery":
+	default:
+		utils.BadRequest(c, "type 只支持 seed / enterprise / discovery")
+		return
+	}
+	items, total, err := h.store.ListTargets(c.Request.Context(), f)
+	if err != nil {
+		utils.InternalError(c, "查询采集目标失败: "+err.Error())
+		return
+	}
+	utils.SuccessWithPagination(c, items, total, page, pageSize)
+}

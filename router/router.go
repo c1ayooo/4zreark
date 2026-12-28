@@ -287,6 +287,7 @@ func registerGovernanceRoutes(protected *gin.RouterGroup) {
 		protected.POST("/seeds/preview", middleware.RequirePermission("seed:write"), govHandler.PreviewSeed)
 		protected.POST("/seeds/batch", middleware.RequirePermission("seed:write"), seedCatalogHandler.CreateBatch)
 		protected.POST("/seeds", middleware.RequirePermission("seed:write"), govHandler.CreateSeed)
+		protected.PUT("/seeds/:id", middleware.RequirePermission("seed:write"), govHandler.UpdateSeed)
 		protected.DELETE("/seeds/:id", middleware.RequirePermission("seed:write"), govHandler.DeleteSeed)
 		protected.POST("/seeds/:id/restart-preview", middleware.RequirePermission("seed:write"), seedRestartHandler.PreviewRestart)
 		protected.POST("/seeds/:id/restart", middleware.RequirePermission("seed:write"), seedRestartHandler.Restart)
@@ -461,12 +462,14 @@ func registerTaskRoutes(protected *gin.RouterGroup) {
 		taskGroup.GET("/:id/results/export", middleware.RequirePermission("task:read"), resultHandler.ExportResults)
 	}
 
-	// 信息收集计划与阶段账本（只读）
+	// 信息收集计划与阶段账本（只读）＋ 采集目标合并表（种子 / 企业候选 / 发现候选，
+	// 采集目标页 UI-DESIGN §6.24 的数据源；governance:read 与种子列表同档）
 	collectionHandler := api.NewCollectionHandler()
 	collectionGroup := protected.Group("/collection")
 	{
 		collectionGroup.GET("/plans", middleware.RequirePermission("task:read"), collectionHandler.ListPlans)
 		collectionGroup.GET("/plans/:id", middleware.RequirePermission("task:read"), collectionHandler.GetPlan)
+		collectionGroup.GET("/targets", middleware.RequirePermission("governance:read"), collectionHandler.ListTargets)
 	}
 
 	// Results routes (for tag management and batch operations)
