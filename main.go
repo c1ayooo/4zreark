@@ -56,6 +56,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "neutron-runner" {
 		os.Exit(pocengine.RunnerMain(os.Args[2:], os.Stdout))
 	}
+	// L2 防投毒审计容器内只运行这个最小转发器；模型密钥留在宿主代理。
+	if len(os.Args) > 1 && os.Args[1] == "poc-audit-runner" {
+		os.Exit(pocengine.AuditRunnerMain(os.Args[2:], os.Stdout))
+	}
 
 	// 分布式部署时用命令行覆盖节点身份；配置文件/service 环境变量同样生效。
 	roleFlag := flag.String("role", "", "节点角色: all|master|worker（覆盖配置）")

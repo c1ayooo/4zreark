@@ -40,6 +40,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "neutron-runner" {
 		os.Exit(pocengine.RunnerMain(os.Args[2:], os.Stdout))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "poc-audit-runner" {
+		os.Exit(pocengine.AuditRunnerMain(os.Args[2:], os.Stdout))
+	}
 
 	workdir := flag.String("workdir", "data/pocsmith", "PoC 文件沙箱目录（挂载进容器 /poc）")
 	timeout := flag.Int("timeout", 30, "单次 PoC 执行超时秒数")

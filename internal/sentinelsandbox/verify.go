@@ -50,15 +50,23 @@ func (s *VerifySandbox) WritePoc(name, content string) error {
 // 二进制。安全模型不变：runner 与 PoC 同处只读 /poc，目标只有同内网的靶场
 // 容器；不为此拉取任何第三方镜像。
 func (s *VerifySandbox) EnsureRunnerBinary(src string) (string, error) {
+	return s.EnsureRunnerBinaryNamed(src, "neutron-runner")
+}
+
+// EnsureRunnerBinaryNamed 复用同一份平台二进制承载 neutron-runner / poc-audit-runner。
+func (s *VerifySandbox) EnsureRunnerBinaryNamed(src, name string) (string, error) {
 	if src == "" {
 		return "", errors.New("未能定位平台二进制（os.Executable 为空）")
+	}
+	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "/\\") {
+		return "", errors.New("runner 文件名非法")
 	}
 	in, err := os.Open(src)
 	if err != nil {
 		return "", fmt.Errorf("读取平台二进制失败: %w", err)
 	}
 	defer in.Close()
-	dst := s.Workdir + "/neutron-runner"
+	dst := s.Workdir + "/" + name
 	out, err := os.Create(dst)
 	if err != nil {
 		return "", fmt.Errorf("写入沙箱 runner 失败: %w", err)
@@ -73,7 +81,7 @@ func (s *VerifySandbox) EnsureRunnerBinary(src string) (string, error) {
 	if err := os.Chmod(dst, 0o755); err != nil {
 		return "", err
 	}
-	return "/poc/neutron-runner", nil
+	return "/poc/" + name, nil
 }
 
 // Pull 拉取靶场镜像。镜像名合法性（白名单）由调用方校验。

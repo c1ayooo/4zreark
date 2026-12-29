@@ -906,10 +906,16 @@ type HitLocation struct{ File, Rule string; Line int; Snippet string }
 func L1Inspect(filename string, content string) L1Result
 
 // L2 是 AI 代码审计：输入 L1 摘要 + 截断后的源码，输出结构化裁决（严格 JSON）。
+// 生产每载体在 docker --internal 网络与 debian:bookworm-slim 容器内执行 poc-audit-runner
+// （512MB/1CPU、只读请求、一次性代理令牌）；模型密钥与真实出网只留宿主代理。
 type L2Input struct { Filename, Content, L1Summary string }
 type L2Result struct { RiskLevel string; PoisonRisk int; QualityScore int; Hits []HitLocation; Reason string }
 func L2Audit(ctx context.Context, m model.BaseChatModel, in L2Input) (L2Result, error)
 ```
+
+`service/poc_audit_container.go` 负责网络、镜像、runner 与响应解码；`service/poc_audit_llm_proxy.go`
+负责把固定模型端点、密钥与 ExtraHeaders 注入上游请求。直连 `generateL2Direct` 只作测试接缝，
+Docker 不可用时返回明确错误，不退回进程内执行。
 
 ```go
 package service

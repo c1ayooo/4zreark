@@ -26,8 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudwego/eino/schema"
-
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/internal/llm"
 	"github.com/c1ayooo/4zreark/repo"
@@ -56,9 +54,11 @@ type IntelAuditResult struct {
 }
 
 // PocAuditService 是防投毒审计的编排入口（L1 恒跑 + L2 按开关）。
-type PocAuditService struct{}
+type PocAuditService struct{ generate l2GenerateFunc }
 
-func NewPocAuditService() *PocAuditService { return &PocAuditService{} }
+func NewPocAuditService() *PocAuditService {
+	return &PocAuditService{generate: generateL2Container}
+}
 
 func (s *PocAuditService) store() (*repo.Repo, error) {
 	r := repo.Default()
@@ -213,8 +213,18 @@ func (s *PocAuditService) InterceptCount(ctx context.Context) (intercepted, tota
 	return intercepted, total, nil
 }
 
-// conclude 收尾：回写载体 audit_state（取当前裁决档位）并刷新实体投毒风险。
+// conclude 收尾：L2 先追加裁决证据，再回写载体 audit_state 并刷新实体投毒风险。
 func (s *PocAuditService) conclude(ctx context.Context, r *repo.Repo, intelID, pocID int64, res *IntelAuditResult) error {
+	if res.Level == "L2" {
+		if _, err := r.IntelAudits().InsertAudit(ctx, repo.IntelAuditInsert{
+			PocID: pocID, Level: "L2", RiskLevel: res.RiskLevel,
+			PoisonRisk: res.PoisonRisk, QualityScore: res.QualityScore,
+			QualityGrade: res.QualityGrade, Hits: res.Hits,
+			Model: res.Model, Reason: res.Reason,
+		}); err != nil {
+			return fmt.Errorf("L2 审计落库失败: %w", err)
+		}
+	}
 	if err := r.IntelPocs().SetAuditState(ctx, pocID, auditStateFromRisk(res.RiskLevel)); err != nil {
 		return fmt.Errorf("回写审计状态失败: %w", err)
 	}
@@ -308,12 +318,9 @@ func (s *PocAuditService) runL2(ctx context.Context, pocID int64, files []archiv
 	live := effectivePipelineLLMConfig(usageCtx, fallback)
 	cancelUsage()
 
-	cm, err := llm.NewJSONChatModel(ctx, live)
-	if err != nil {
-		if errors.Is(err, llm.ErrNoKey) {
-			return l2Result{}, "", errors.New("未配置模型密钥，L2 审计不可用（先在 设置 → 模型接入 配置）")
-		}
-		return l2Result{}, "", fmt.Errorf("构建模型失败: %w", err)
+	generate := s.generate
+	if generate == nil {
+		generate = generateL2Direct
 	}
 
 	// 抽审文件排序：L1 命中多的优先，让模型先看最可疑的内容。
@@ -336,18 +343,18 @@ func (s *PocAuditService) runL2(ctx context.Context, pocID int64, files []archiv
 			Content:   clipBytes(f.Content, l2MaxFileBytes),
 			L1Summary: strings.Join(l1.Reasons, "；"),
 		}
-		msg, err := cm.Generate(callCtx, []*schema.Message{
-			schema.SystemMessage(l2SystemPrompt),
-			schema.UserMessage(l2UserPrompt(in)),
-		})
+		content, usage, err := generate(callCtx, live, in)
 		if err != nil {
+			if errors.Is(err, llm.ErrNoKey) {
+				return merged, live.Model, errors.New("未配置模型密钥，L2 审计不可用（先在 设置 → 模型接入 配置）")
+			}
 			return merged, live.Model, fmt.Errorf("模型调用失败: %w", llm.Classify(err))
 		}
-		if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
-			prompt += msg.ResponseMeta.Usage.PromptTokens
-			completion += msg.ResponseMeta.Usage.CompletionTokens
+		if usage != nil {
+			prompt += usage.PromptTokens
+			completion += usage.CompletionTokens
 		}
-		res := decodeL2Verdict(msg.Content, in)
+		res := decodeL2Verdict(content, in)
 		mergedRisk(res, &merged)
 	}
 	s.recordUsage(ctx, live, prompt, completion)
