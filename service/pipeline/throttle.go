@@ -251,6 +251,13 @@ func (t *RuntimeThrottle) semaphore(key string, selectLimit func(ThrottleValues)
 	return sem
 }
 
+// HeadlessAllowed 仅在 100% 档允许新无头浏览器；降档期间 SPA 退化为普通爬取。
+func (t *RuntimeThrottle) HeadlessAllowed() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.loadScale >= 1
+}
+
 func (t *RuntimeThrottle) ModuleSemaphore(name string, divisor int) *DynamicSemaphore {
 	return t.semaphore("module:"+name, func(v ThrottleValues) int { return v.moduleConcurrency(divisor) })
 }
@@ -339,6 +346,10 @@ func (m *BaseModule) workSemaphore(fallback int) *DynamicSemaphore {
 		return m.workSem
 	}
 	return NewDynamicSemaphore(fallback)
+}
+
+func (m *BaseModule) headlessAllowed() bool {
+	return m.runtimeThrottle == nil || m.runtimeThrottle.HeadlessAllowed()
 }
 
 func (m *BaseModule) currentRate(fallback int) int {

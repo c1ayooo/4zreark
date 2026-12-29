@@ -38,7 +38,7 @@ func (h *OnboardHandler) Onboard(c *gin.Context) {
 	}
 	msg := "一键侦察已启动：多平台采集完成后将自动创建扫描任务"
 	if start.Mode == "domain" && start.TasksCreated > 0 {
-		msg = "域名已落种子并直接创建扫描任务（未能反查到主办单位，企业采集未启动）"
+		msg = "已按输入域名直接创建扫描任务；企业扩展仅在显式开启后执行"
 	}
 	utils.SuccessWithMessage(c, msg, start)
 }

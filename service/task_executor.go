@@ -1915,6 +1915,12 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 		}
 		if ok && s.taskScope.AllowsHost(rec.Host) {
 			rec.Server = r.WebServer
+			if rec.Evidence == nil {
+				rec.Evidence = map[string]any{}
+			}
+			// 标记「这是子域发现」供本机/远程统一资产链自动入种子；与 rawRecordFromScan 的
+			// HTTP 资产形态无关，新根域仍由 autoSeedCandidates 拦在人工候选侧。
+			rec.Evidence["subdomain"] = true
 			if r.Source != "" {
 				if rec.Evidence == nil {
 					rec.Evidence = map[string]any{}

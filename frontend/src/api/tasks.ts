@@ -233,6 +233,9 @@ export interface TaskThrottleStatus {
     scale_percent: number
     load_1: number
     load_factor: number
+    memory_pressure: number
+    memory_total_mb: number
+    memory_available_mb: number
     cores: number
     tasks: number
     reason: string

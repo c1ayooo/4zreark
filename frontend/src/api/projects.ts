@@ -163,6 +163,7 @@ export const projectApi = {
       providers?: string[]
       depth?: number
       max_nodes?: number
+      expand_company?: boolean
       cookie?: string
       username?: string
       password?: string
@@ -177,6 +178,10 @@ export const projectApi = {
   // 采集概览：采集到了什么 / 任务状态 / 质量信号（发现漏采、上限中止、待确认候选）
   collectOverview: (id: number) =>
     api.get<unknown, ApiResponse<CollectOverview>>(`/projects/${id}/collect-overview`),
+  getAutoSeed: (id: number): Promise<ApiResponse<{ enabled: boolean }>> =>
+    api.get(`/projects/${id}/auto-seed`),
+  setAutoSeed: (id: number, enabled: boolean): Promise<ApiResponse<{ enabled: boolean }>> =>
+    api.put(`/projects/${id}/auto-seed`, { enabled }),
   update: (id: number, body: ProjectInput) =>
     api.put<unknown, ApiResponse<Project>>(`/projects/${id}`, body),
   pause: (id: number, reason = '') =>

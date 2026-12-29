@@ -22,7 +22,7 @@ import (
 //	实测爱企查对外投资对部分会话返回 -23、天眼查能返回全量），实体/域名/种子的
 //	归一去重由库层唯一键保证（enterprise_entities UNIQUE(project_id,name)、
 //	enterprise_candidates UNIQUE(project_id,domain)、seeds UNIQUE(project_id,kind,value)）。
-//	域名模式：域名先落种子 + 反查主办单位（工信部直查）→ 反查到公司再走公司名模式，
+//	域名模式：默认只扫输入域名；expand_company=true 才反查主办单位并走公司名模式，
 //	全部扫描任务在采集到终态后统一创建一次。
 //
 // 编排续延用轮询（collector 的 jobDoneHook 是全局单槽，被评估通知占用）。
@@ -38,8 +38,10 @@ var onboardDefaultProviders = []string{"tyc", "aqc"}
 
 type ProjectOnboardInput struct {
 	ProjectID int64 `json:"project_id"`
-	// Keyword 公司名称或域名（自动识别；域名会先落种子并反查主办单位）
+	// Keyword 公司名称或域名（自动识别；域名默认只扫描输入域名）
 	Keyword string `json:"keyword"`
+	// ExpandCompany 域名模式显式反查主办单位并扩成企业采集；nil/false = 只扫输入域名。
+	ExpandCompany *bool `json:"expand_company,omitempty"`
 	// Providers 并行采集的数据源列表；空 = [tyc, aqc]
 	Providers []string `json:"providers"`
 	Depth     int      `json:"depth"`
@@ -162,8 +164,8 @@ func (s *EnterpriseService) onboardByCompany(ctx context.Context, r *repo.Repo, 
 	return out, nil
 }
 
-// onboardByDomain 域名模式：域名落种子 → 工信部反查主办单位 → 反查到公司走多平台
-// BFS；反查失败则降级为立即按现有种子建任务（输入不丢失）。
+// onboardByDomain 域名模式：默认只扫输入域名；显式 expand_company 时才反查主办单位，
+// 反查到公司走多平台 BFS，反查失败降级为按现有种子建任务（输入不丢失）。
 func (s *EnterpriseService) onboardByDomain(ctx context.Context, r *repo.Repo, in ProjectOnboardInput,
 	providers []string, domain string) (*OnboardStart, error) {
 
@@ -175,7 +177,18 @@ func (s *EnterpriseService) onboardByDomain(ctx context.Context, r *repo.Repo, i
 		log.Printf("[onboard] 种子 %s 已存在或写入失败: %v", domain, err)
 	}
 
-	// 反查主办单位：工信部接口不支持按域名查询，走「本库备案号 → 引擎反查」；
+	// 默认只扫输入域名：不把项目里其它种子带进任务，也不隐式扩大到企业。
+	if in.ExpandCompany == nil || !*in.ExpandCompany {
+		created, errs := createOnboardFollowupTaskTargets(ctx, in.ProjectID, domain, []string{domain})
+		out.TasksCreated = created
+		for _, e := range errs {
+			out.JobErrors = append(out.JobErrors, e.Error())
+		}
+		log.Printf("[onboard] 域名 %s 默认聚焦输入目标，已直接创建 %d 个扫描任务", domain, created)
+		return out, nil
+	}
+
+	// 显式反查主办单位：工信部接口不支持按域名查询，走「本库备案号 → 引擎反查」；
 	// 失败不阻塞主流程，降级为直接按种子建扫描任务。
 	company := ""
 	if c, err := reverseCompanyByDomain(ctx, r, in.ProjectID, domain); err != nil {
@@ -395,6 +408,14 @@ func createOnboardFollowupTasks(ctx context.Context, projectID int64, keyword st
 		return 0, nil
 	}
 
+	return createOnboardFollowupTaskTargets(ctx, projectID, keyword, targets)
+}
+
+// createOnboardFollowupTaskTargets 用已经确定的授权目标建任务；域名聚焦路径只传输入域名。
+func createOnboardFollowupTaskTargets(ctx context.Context, projectID int64, keyword string, targets []string) (int, []error) {
+	if len(targets) == 0 {
+		return 0, nil
+	}
 	// 温和口径（用户关注被目标风控）：目标间 200ms 延迟、每秒 20 个请求封顶；
 	// 分阶段模式下阶段间天然串行，进一步压低瞬时并发。
 	task := &models.Task{

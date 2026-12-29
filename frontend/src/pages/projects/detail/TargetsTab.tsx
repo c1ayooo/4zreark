@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Button, Input, Modal, Select, Table } from 'antd'
+import { Button, Input, Modal, Select, Switch, Table } from 'antd'
 import type { TableProps } from 'antd'
 import { Building2, RefreshCw } from 'lucide-react'
 import {
@@ -28,6 +28,7 @@ import { useConfirm } from '@/components/common/confirm-provider'
 import EmptyState from '@/components/common/EmptyState'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { useToast } from '@/components/ui/use-toast'
+import { useAuthStore } from '@/store/auth'
 import { cn } from '@/lib/utils'
 import { collectableSeeds, useCollectSeeds } from './useCollectSeeds'
 import {
@@ -594,6 +595,40 @@ function EnterprisePanel({ projectId }: { projectId: number }) {
   )
 }
 
+function AutoSeedToggle({ projectId }: { projectId: number }) {
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+  const role = useAuthStore((state) => state.user?.role)
+  const canWrite = role === 'admin' || role === 'operator'
+  const query = useQuery({
+    queryKey: ['project-auto-seed', projectId],
+    queryFn: () => projectApi.getAutoSeed(projectId),
+  })
+  const mutation = useMutation({
+    mutationFn: (enabled: boolean) => projectApi.setAutoSeed(projectId, enabled),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['project-auto-seed', projectId] }),
+    onError: (error: Error) => toast({ title: '保存失败', description: error.message, variant: 'destructive' }),
+  })
+  return (
+    <div className="flex items-center gap-2 text-xs text-ink-4">
+      <Switch
+        size="small"
+        checked={query.data?.data?.enabled ?? true}
+        loading={query.isLoading || mutation.isPending}
+        disabled={!canWrite || query.isError || mutation.isPending}
+        onChange={(enabled) => mutation.mutate(enabled)}
+        aria-label="子域自动入种子"
+      />
+      <span>子域自动入种子</span>
+      {query.isError && (
+        <Button type="link" size="small" className="h-auto p-0 text-xs" onClick={() => query.refetch()}>
+          读取失败，重试
+        </Button>
+      )}
+    </div>
+  )
+}
+
 export default function TargetsTab({
   projectId,
   cycleDays,
@@ -617,7 +652,10 @@ export default function TargetsTab({
         options={TARGETS_SUBS}
       />
       {sub === 'targets' ? (
-        <TargetsPanel projectId={projectId} />
+        <>
+          <AutoSeedToggle projectId={projectId} />
+          <TargetsPanel projectId={projectId} />
+        </>
       ) : sub === 'seeds' ? (
         <SeedsPanel projectId={projectId} cycleDays={cycleDays} onChanged={onChanged} />
       ) : sub === 'enterprise' ? (

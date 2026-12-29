@@ -68,9 +68,43 @@ func TestRealSensitiveYamlTagged(t *testing.T) {
 	if _, ok := e.compiled["Linkfinder"]; !ok {
 		t.Fatal("Linkfinder 规则应被加载")
 	}
+	if _, ok := e.compiled["email"]; !ok {
+		t.Fatal("email 规则应在 RE2 下成功加载（不允许负向前瞻）")
+	}
 	for name, r := range e.compiled {
 		if r.source != "sensitive" {
 			t.Fatalf("规则 %s 的 source 应为 sensitive，实际 %q", name, r.source)
+		}
+	}
+}
+
+func TestEmailRuleFiltersStaticAssetSuffixes(t *testing.T) {
+	raw, err := config.ReadDictFile("config/dicts/yaml/sensitive.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewDSLEngine()
+	if err := e.LoadRulesFromBytes(raw, "config/dicts/yaml/sensitive.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		body string
+		want bool
+	}{
+		{"contact admin@example.com", true},
+		{"src=x@y.js", false},
+		{"src=x@y.js; contact admin@example.com", true},
+		{"image=x@y.png", false},
+	}
+	for _, tc := range cases {
+		found := false
+		for _, m := range e.AnalyzeResponse(&HTTPResponse{StatusCode: 200, Body: tc.body}) {
+			if m.RuleName == "email" {
+				found = true
+			}
+		}
+		if found != tc.want {
+			t.Errorf("body %q 的 email 命中 = %v，期望 %v", tc.body, found, tc.want)
 		}
 	}
 }

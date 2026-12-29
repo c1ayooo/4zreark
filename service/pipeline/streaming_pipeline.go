@@ -765,6 +765,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 		// 爆破并发跟随任务级速率，默认 20，避免 500 并发把权威 DNS 和出口 IP 一起打爆。
 		scanCfg.BruteConcurrency = p.config.rate()
 		p.subdomainModule = NewSubdomainScanModuleWithConfig(p.ctx, lastModule, scanCfg)
+		p.subdomainModule.setThrottle(p.config.Throttle, p.config.hostSemaphore())
 		p.subdomainModule.SetScope(p.scope)
 		p.subdomainModule.SetInput(make(chan interface{}, 500))
 		p.subdomainModule.SetProgressTracker(p.progressTracker)

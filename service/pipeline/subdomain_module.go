@@ -232,7 +232,7 @@ func (m *SubdomainScanModule) ModuleRun() error {
 
 	// 处理输入
 	var processedCount int
-	domainSem := make(chan struct{}, domainScanConcurrency)
+	domainSem := m.workSemaphore(domainScanConcurrency)
 	for {
 		select {
 		case <-m.ctx.Done():
@@ -303,8 +303,11 @@ func (m *SubdomainScanModule) ModuleRun() error {
 
 			allWg.Add(1)
 			go func(d string) {
-				domainSem <- struct{}{}
-				defer func() { <-domainSem; allWg.Done() }()
+				defer allWg.Done()
+				if !domainSem.Acquire(m.ctx) {
+					return
+				}
+				defer domainSem.Release()
 				m.scanSubdomains(d)
 			}(domain)
 		}

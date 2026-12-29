@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Input, InputNumber, Modal, Select } from 'antd'
+import { Button, Checkbox, Input, InputNumber, Modal, Select } from 'antd'
 import { useNavigate } from 'react-router-dom'
 
 import { projectApi } from '@/api/projects'
@@ -22,6 +22,7 @@ export default function OnboardDialog({ open, onClose }: {
     providers: ['tyc', 'aqc'] as string[],
     depth: 2,
     max_nodes: 50,
+    expand_company: false,
   })
 
   const projects = useQuery({
@@ -39,12 +40,13 @@ export default function OnboardDialog({ open, onClose }: {
     mutationFn: () => {
       if (!form.project_id) throw new Error('先选择归属资产组')
       if (!form.keyword.trim()) throw new Error('填写公司名称或域名')
-      if (form.providers.length === 0) throw new Error('至少选择一个数据源')
+      if (expansionEnabled && form.providers.length === 0) throw new Error('至少选择一个数据源')
       return projectApi.onboard(form.project_id, {
         keyword: form.keyword.trim(),
         providers: form.providers,
         depth: form.depth,
         max_nodes: form.max_nodes,
+        expand_company: form.expand_company,
       })
     },
     onSuccess: (res) => {
@@ -52,9 +54,11 @@ export default function OnboardDialog({ open, onClose }: {
       toast({
         title: mode === 'domain' ? '域名模式已启动' : '多平台采集已启动',
         description:
-          res.data?.job_errors && res.data.job_errors.length > 0
-            ? `${res.data.jobs?.length ?? 0} 个数据源启动；部分源失败：${res.data.job_errors[0]}`
-            : `${(res.data?.jobs?.length ?? 0)} 个数据源并行采集中，完成后自动创建扫描任务`,
+          mode === 'domain' && (res.data?.tasks_created ?? 0) > 0
+            ? '已按输入域名创建扫描任务'
+            : res.data?.job_errors && res.data.job_errors.length > 0
+              ? `${res.data.jobs?.length ?? 0} 个数据源启动；部分源失败：${res.data.job_errors[0]}`
+              : `${(res.data?.jobs?.length ?? 0)} 个数据源并行采集中，完成后自动创建扫描任务`,
       })
       queryClient.invalidateQueries({ queryKey: ['enterprise-jobs'] })
       onClose()
@@ -63,6 +67,9 @@ export default function OnboardDialog({ open, onClose }: {
     onError: (e: any) =>
       toast({ title: '启动失败', description: e?.message, variant: 'destructive' }),
   })
+
+  const domainInput = form.keyword.trim().includes('.')
+  const expansionEnabled = !domainInput || form.expand_company
 
   return (
     <Modal
@@ -80,9 +87,7 @@ export default function OnboardDialog({ open, onClose }: {
       }
     >
       <p className="text-muted-foreground mb-4 text-sm">
-        输入公司名称或域名，多平台并行采集、自动归一去重：企业深度采集（子公司域名备案确认后自动转种子）
-        → 采集完成后自动创建一条信息收集任务，内部按环境自动选择单链/分阶段执行，阶段自动跟进、温和限速。
-        填域名时先落种子扫描，并反查主办单位继续采集其集团。
+        公司名会展开企业采集；域名默认只扫描该域名。完成后自动创建一条信息收集任务。
       </p>
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
@@ -106,6 +111,7 @@ export default function OnboardDialog({ open, onClose }: {
             <Select
               className="w-full"
               mode="multiple"
+              disabled={!expansionEnabled}
               value={form.providers}
               onChange={(v) => setForm({ ...form, providers: v })}
               options={(providers.data?.data?.items ?? []).map((p) => ({
@@ -125,11 +131,20 @@ export default function OnboardDialog({ open, onClose }: {
             onChange={(e) => setForm({ ...form, keyword: e.target.value })}
           />
         </div>
+        {domainInput && (
+          <Checkbox
+            checked={form.expand_company}
+            onChange={(e) => setForm({ ...form, expand_company: e.target.checked })}
+          >
+            反查企业并扩展（默认仅输入域名）
+          </Checkbox>
+        )}
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1">
             <label className="text-sm font-medium">展开层级</label>
             <InputNumber
               className="w-full"
+              disabled={!expansionEnabled}
               min={1}
               max={3}
               value={form.depth}
@@ -140,6 +155,7 @@ export default function OnboardDialog({ open, onClose }: {
             <label className="text-sm font-medium">单源最大节点数</label>
             <InputNumber
               className="w-full"
+              disabled={!expansionEnabled}
               min={1}
               max={200}
               value={form.max_nodes}

@@ -261,17 +261,24 @@ func (s *ActiveScanner) runBruteForce(ctx context.Context, domain string) {
 
 	// T11：直接走纯 Go 爆破。泛解析基线过滤由 brute 内部完成，
 	// 不再调用 ksubdomain 库/子进程，也不再做第二遍 wildcard 过滤。
+	qpsBase := s.config.BruteConcurrency
+	if qpsBase <= 0 {
+		qpsBase = 20
+	}
 	hits, stats, err := brute.Brute(ctx, domain, brute.Options{
-		Words:     subdomains,
-		Resolvers: dnsServers,
-		QPS:       300,
+		Words:       subdomains,
+		Resolvers:   dnsServers,
+		Concurrency: qpsBase,
+		// 外层可同时枚举多个根域：单域 QPS 由任务速率推导，聚合速率由
+		// domainSem 收口，不再每域硬编码 300 后叠出 N×300。
+		QPS: qpsBase * 10,
 	})
 	if err != nil {
 		log.Printf("[ActiveScanner] brute error: %v", err)
 		return
 	}
-	log.Printf("[ActiveScanner] brute: probed=%d hits=%d wildcard=%v filtered=%d",
-		stats.Probed, stats.Hits, stats.Wildcard, stats.WildcardFiltered)
+	log.Printf("[ActiveScanner] brute: probed=%d hits=%d wildcard=%v skipped=%v filtered=%d",
+		stats.Probed, stats.Hits, stats.Wildcard, stats.WildcardSkipped, stats.WildcardFiltered)
 
 	var added int64
 	for _, h := range hits {

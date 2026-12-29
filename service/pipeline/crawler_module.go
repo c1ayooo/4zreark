@@ -82,8 +82,8 @@ func (m *CrawlerModule) SetRatePerHost(ratePerSec, hostRate, concurrency int) {
 		m.katanaScanner.HostRateLimit = h
 	}
 	// 每域页数：未配置时给保守默认（100 页/域），防单站深钻；
-	// 模块层 MaxPages（任务 watch_crawl 的 30 页口径）仍然生效。
-	if m.katanaScanner.MaxDomainPages <= 0 {
+	// 扫描器出厂值 500 也压回 100；任务显式 MaxPages 在装配阶段另行覆盖。
+	if m.katanaScanner.MaxDomainPages <= 0 || m.katanaScanner.MaxDomainPages > 100 {
 		m.katanaScanner.MaxDomainPages = 100
 	}
 }
@@ -290,6 +290,9 @@ var hashedJSRe = regexp.MustCompile(`(?i)<script[^>]+src="[^"]*[.-][0-9a-zA-Z_-]
 var (
 	headlessBrowserOnce sync.Once
 	headlessBrowserOK   bool
+	// 无头浏览器是爬虫内存大头（单目标 Chrome+渲染进程可达数百 MB），
+	// 全进程串行；普通 katana 仍按任务并发执行。
+	headlessToolSem = NewDynamicSemaphore(1)
 )
 
 // headlessBrowserAvailable 环境里是否找得到可用 Chrome/Chromium。
@@ -347,7 +350,7 @@ func (m *CrawlerModule) crawlTarget(asset AssetHttp) {
 		// per-target 开关与运行期节奏——共享 scanner 上直接改字段会与并发爬取互相污染。
 		cp := *m.katanaScanner
 		scanner := &cp
-		if looksLikeSPA(m.ctx, target) && headlessBrowserAvailable() {
+		if m.headlessAllowed() && looksLikeSPA(m.ctx, target) && headlessBrowserAvailable() {
 			scanner.Headless = true
 			log.Printf("[%s] SPA detected, headless crawl: %s", m.name, target)
 		}
@@ -360,6 +363,16 @@ func (m *CrawlerModule) crawlWithKatana(scanner *webscan.KatanaScanner, asset As
 	target := asset.URL
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Minute)
 	defer cancel()
+
+	if scanner.Headless {
+		if !headlessToolSem.Acquire(ctx) {
+			return
+		}
+		defer headlessToolSem.Release()
+		if scanner.MaxDomainPages <= 0 || scanner.MaxDomainPages > 30 {
+			scanner.MaxDomainPages = 30
+		}
+	}
 
 	release, threads, ok := m.acquireTool(scanner.Concurrency)
 	if !ok {

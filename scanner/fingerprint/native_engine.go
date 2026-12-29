@@ -532,6 +532,11 @@ func matchRule(resp *HTTPResponse, obs reconfp.Observation, rule *compiledRule) 
 	if len(matchedDSLs) == 0 {
 		return nil
 	}
+	// email 原始规则用负向前瞻排除静态资源后缀，但 Go RE2 不支持 (?!…)。
+	// YAML 改为可编译的候选正则后，在这里剔除 x@y.js/css/图片，保留正常邮箱。
+	if strings.EqualFold(rule.name, "email") && !validEmailObservation(obs.Body) {
+		return nil
+	}
 
 	confidence := 70
 	if rule.builtin {
@@ -624,7 +629,16 @@ func observationFromHTTP(resp *HTTPResponse) reconfp.Observation {
 	}
 }
 
-var htmlTitleRE = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+var (
+	emailCandidateRE = regexp.MustCompile(`(([a-zA-Z0-9][_|\.])*[a-zA-Z0-9]+@([a-zA-Z0-9][-|_|\.])*[a-zA-Z0-9]+\.[a-zA-Z]{2,})`)
+	emailStaticRE    = regexp.MustCompile(`(([a-zA-Z0-9][_|\.])*[a-zA-Z0-9]+@([a-zA-Z0-9][-|_|\.])*[a-zA-Z0-9]+\.(?:js|css|jpg|jpeg|png|ico))`)
+	htmlTitleRE      = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+)
+
+func validEmailObservation(body string) bool {
+	withoutStatic := emailStaticRE.ReplaceAllString(body, "")
+	return emailCandidateRE.MatchString(withoutStatic)
+}
 
 func extractHTMLTitle(body string) string {
 	if m := htmlTitleRE.FindStringSubmatch(body); len(m) == 2 {

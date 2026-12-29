@@ -452,7 +452,15 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   默认开启（`ZRE_AUTOTHROTTLE=0` 关闭）：load1/GOMAXPROCS ≥0.85 连续 3 次降档、≥1.5 连续
   2 次紧急降档、≤0.55 连续 6 次恢复，倍率 100/75/50/35/25，变化后 15 秒观察期；executor
   Start/Stop 纳入启停链，任务注册/注销与 RuntimeThrottle 人工基值分离，自动倍率不被轮询覆盖。
-  UI 在任务设置弹窗显示人工基值、全局预算与自动倍率（UI-DESIGN §6.9）。
+  内存压力并入同一负载因子：MemAvailable 压力 ≥85% 降档、≥95% 紧急降档；无头浏览器仅 100%
+  档启动且全进程串行（普通域 100 页、无头域 30 页），降档时 SPA 退普通爬取。
+  UI 在任务设置弹窗显示人工基值、全局预算、自动倍率与内存压力（UI-DESIGN §6.9）。
+- 子域自动入种子（2026-12-29）：`service/auto_seed.go` 在 `AssetService.ImportRecords` 的扫描链成功后
+  幂等创建 `capability.source=discovered` 的 domain 种子，只收项目现有 domain 种子的同根子域，
+  新根域仍走人工候选；泛解析否决、本机/远程资产链共用。开关 `GET/PUT /api/projects/:id/auto-seed`
+  （`project:read/write`）存 app_settings `project.auto_seed.<id>`，缺键默认开，详情采集目标页可配置。
+  一键侦察域名默认只扫输入域名，`expand_company=true` 才反查并扩企业；brute 根域泛解析 0 候选跳过，
+  QPS 按任务速率推导，子域与端口共用主机并发闸；crt.sh 由 `ActiveScanner.runSubfinder` 默认接入。
 ## 6. 约定（✅ 沿用基座）
 
 ### 6.1 后端

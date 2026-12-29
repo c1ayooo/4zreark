@@ -65,6 +65,28 @@ func TestAutoThrottleSampleAppliesScaleToTasks(t *testing.T) {
 	}
 }
 
+func TestAutoThrottleMemoryPressureTriggersScale(t *testing.T) {
+	a := newAutoThrottle()
+	a.readLoad = func() (float64, error) { return 0, nil }
+	a.readMemory = func() (memoryStats, error) {
+		return memoryStats{TotalKB: 100, AvailableKB: 10}, nil // 90% 压力
+	}
+	now := time.Unix(4000, 0)
+	a.now = func() time.Time { return now }
+	for i := 0; i < 2; i++ {
+		if err := a.sample(); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(5 * time.Second)
+	}
+	if err := a.sample(); err != nil {
+		t.Fatal(err)
+	}
+	if status := a.Status(); status.ScalePercent != 75 || status.MemoryPressure < 0.89 {
+		t.Fatalf("内存压力应触发 75%% 降档：%+v", status)
+	}
+}
+
 func TestAutoThrottleRegisterAppliesCurrentScale(t *testing.T) {
 	a := newAutoThrottle()
 	a.control.index = 2 // 50%

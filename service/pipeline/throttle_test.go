@@ -113,6 +113,20 @@ func TestRuntimeThrottleLoadScalePreservesBase(t *testing.T) {
 	}
 }
 
+func TestRuntimeThrottleHeadlessGate(t *testing.T) {
+	rt := NewRuntimeThrottle(ThrottleValues{RatePerSec: 20}, nil)
+	if !rt.HeadlessAllowed() {
+		t.Fatal("100% 档应允许无头浏览器")
+	}
+	rt.SetLoadScale(0.75)
+	if rt.HeadlessAllowed() {
+		t.Fatal("降档后不应再启动无头浏览器")
+	}
+	if headlessToolSem.Limit() != 1 {
+		t.Fatalf("无头浏览器全进程上限 = %d，期望 1", headlessToolSem.Limit())
+	}
+}
+
 func TestAcquireToolClampsAndReleases(t *testing.T) {
 	gate := &fakeToolGate{maxThr: 4}
 	rt := NewRuntimeThrottle(ThrottleValues{ToolProcessLimit: 1, ToolThreads: 20}, gate)

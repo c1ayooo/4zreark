@@ -312,7 +312,17 @@ func (s *AssetService) ImportRecords(ctx context.Context, projectID int64, sourc
 	if len(records) == 0 {
 		return &repo.ImportResult{}, nil
 	}
-	return a.ImportRecords(ctx, projectID, source, records)
+	result, err := a.ImportRecords(ctx, projectID, source, records)
+	if err != nil {
+		return nil, err
+	}
+	if source == "scan" {
+		if _, seedErr := PromoteSubdomainSeeds(ctx, projectID, records); seedErr != nil {
+			// 自动入种子是附属动作，不回滚已导入的资产；错误显式留日志。
+			log.Printf("[AutoSeed] 子域自动入种子部分失败（project=%d）: %v", projectID, seedErr)
+		}
+	}
+	return result, nil
 }
 
 // UpdateSiteGovernance 星标/标签/备注治理操作。备注限长 2000 字符，

@@ -240,7 +240,8 @@ Linkfinder:
 
 email:
   dsl:
-  - regex(body, '(([a-zA-Z0-9][_|\.])*[a-zA-Z0-9]+@([a-zA-Z0-9][-|_|\.])*[a-zA-Z0-9]+\.(?!js|css|jpg|jpeg|png|ico)[a-zA-Z]{2,})')
+  # RE2 不支持负向前瞻 (?!…)；静态资源后缀在 native_engine 的 email 命中出口过滤。
+  - regex(body, '(([a-zA-Z0-9][_|\.])*[a-zA-Z0-9]+@([a-zA-Z0-9][-|_|\.])*[a-zA-Z0-9]+\.[a-zA-Z]{2,})')
 
 身份证:
   dsl:

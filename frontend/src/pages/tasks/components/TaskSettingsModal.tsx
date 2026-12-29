@@ -115,7 +115,7 @@ export default function TaskSettingsModal({
               )}
               {auto?.enabled && auto.supported && (
                 <span title={`${auto.reason}${auto.last_change ? ` · ${auto.last_change}` : ''}`}>
-                  自动 {auto.scale_percent}% · 负载 {auto.load_factor.toFixed(2)}
+                  自动 {auto.scale_percent}% · 负载 {auto.load_factor.toFixed(2)} · 内存 {Math.round(auto.memory_pressure * 100)}%
                 </span>
               )}
               {auto && (!auto.enabled || !auto.supported) && (

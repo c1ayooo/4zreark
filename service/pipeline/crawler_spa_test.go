@@ -95,3 +95,11 @@ func TestCrawlTargetHeadlessRouting(t *testing.T) {
 	}
 	_ = webscan.NewKatanaScanner
 }
+
+func TestCrawlerDefaultPageBudget(t *testing.T) {
+	m := NewCrawlerModule(context.Background(), nil, 1, true)
+	m.SetRate(20, 3)
+	if got := m.katanaScanner.MaxDomainPages; got != 100 {
+		t.Fatalf("普通爬取默认页数 = %d，期望 100（覆盖扫描器出厂 500）", got)
+	}
+}

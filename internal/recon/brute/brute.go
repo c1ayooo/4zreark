@@ -2,9 +2,8 @@
 //
 // 设计参照社区成熟实现(2026-10-16 T5 新增,非 4zreco 移植):
 //   - massdns 的并发解析模型——解析池多服务器轮转 + 全局并发上限;
-//   - puredns / shuffledns 的泛解析基线过滤——先随机探针探测,命中则把
-//     解析到基线 IP 集的爆破命中视为泛解析噪音剔除(已知代价:与泛解析
-//     同 IP 的真实子域会被一并滤掉,这与两个参照实现的行为一致);
+//   - puredns / shuffledns 的泛解析探测——根域随机探针 ≥2 命中即一票否决，
+//     整本字典 0 候选收工；中间父域另做基线复测，不误杀其它根域的真实子域;
 //   - SecLists 风格的内置常用字典,偏中文 SRC 业务语境(见 builtinWords)。
 //
 // 限速用简单令牌桶(每秒 N 个解析请求),对权威 NS 友好;并发由 dnsres.Pool
@@ -54,6 +53,7 @@ type Stats struct {
 	Probed           int    `json:"probed"`            // 发起解析的候选数
 	Resolved         int    `json:"resolved"`          // 解析成功数(过滤前)
 	Wildcard         bool   `json:"wildcard"`          // 检出泛解析
+	WildcardSkipped  bool   `json:"wildcard_skipped"`  // 根域泛解析，整本字典跳过（0 候选请求）
 	WildcardFiltered int    `json:"wildcard_filtered"` // 因泛解析基线被剔除的命中数
 	ParentProbed     int    `json:"parent_probed"`     // 父域复测发起的随机探针数
 	ParentFiltered   int    `json:"parent_filtered"`   // 因父域级泛解析被剔除的命中数
@@ -174,12 +174,14 @@ func Brute(ctx context.Context, domain string, opts Options) ([]Hit, *Stats, err
 	}
 	stats := &Stats{Domain: domain}
 
-	// 1) 泛解析探测(基线 IP 集)。
-	var baseline map[string]bool
+	// 1) 根域泛解析预否决。
 	if !opts.DisableWildcardFilter {
 		if wr, err := pool.DetectWildcard(ctx, domain, 3); err == nil && wr.IsWildcard {
 			stats.Wildcard = true
-			baseline = wr.IPs
+			stats.WildcardSkipped = true
+			// 根域泛解析的一票否决：继续跑字典只会把整本词表判活，
+			// 还会向权威 DNS 发出数百次无意义请求。命中 0、候选解析 0，直接收工。
+			return nil, stats, nil
 		}
 	}
 
@@ -229,23 +231,10 @@ func Brute(ctx context.Context, domain string, opts Options) ([]Hit, *Stats, err
 	}
 	wg.Wait()
 
-	// 4) 泛解析基线过滤:命中 IP 全部落在基线集内 → 视为泛解析噪音。
+	// 4) 收集命中；根域泛解析已在第 1 步提前收工，中间父域噪音在第 5 步复测。
 	var hits []Hit
 	for _, r := range results {
 		stats.Resolved++
-		if baseline != nil {
-			allBaseline := true
-			for _, ip := range r.ans.IPs {
-				if !baseline[ip] {
-					allBaseline = false
-					break
-				}
-			}
-			if allBaseline {
-				stats.WildcardFiltered++
-				continue
-			}
-		}
 		hits = append(hits, Hit{Name: r.name, IPs: r.ans.IPs, CNAME: r.ans.CNAME})
 	}
 	stats.Hits = len(hits)

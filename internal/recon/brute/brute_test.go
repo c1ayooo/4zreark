@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,6 +148,28 @@ func (z *fakeZone) rule(qname, _ string) (int, string, string) {
 
 func newFakeZone(rcode int) *fakeZone {
 	return &fakeZone{exact: map[string]string{}, rcode: rcode}
+}
+
+func TestBruteRootWildcardSkipsDictionary(t *testing.T) {
+	zone := newFakeZone(0)
+	zone.wildIP = "1.2.3.4"
+	var queries atomic.Int32
+	srv := startFakeDNS(t, func(qname, qtype string) (int, string, string) {
+		queries.Add(1)
+		return zone.rule(qname, qtype)
+	})
+	hits, stats, err := Brute(context.Background(), "example.com", Options{
+		Pool: dnsresForTest(srv), QPS: 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 || stats.Probed != 0 || !stats.Wildcard || !stats.WildcardSkipped {
+		t.Fatalf("根域泛解析应 0 命中 0 候选并跳过：hits=%d stats=%+v", len(hits), stats)
+	}
+	if got := queries.Load(); got > 24 {
+		t.Fatalf("跳过根域泛解析后仍发出大量 DNS 请求：%d", got)
+	}
 }
 
 // TestBruteParentWildcardFilter 端到端：base 域无泛解析、深层 dev.example.com
