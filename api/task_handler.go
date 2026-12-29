@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/c1ayooo/4zreark/models"
+	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/service"
 	"github.com/c1ayooo/4zreark/utils"
 
@@ -122,6 +123,46 @@ func (h *TaskHandler) GetTask(c *gin.Context) {
 	maskTaskEngineKeys(task)
 
 	utils.Success(c, task)
+}
+
+// GetTaskThrottle GET /api/tasks/:id/throttle — 覆盖项、实际生效值与全局工具预算。
+func (h *TaskHandler) GetTaskThrottle(c *gin.Context) {
+	status, err := h.taskService.GetTaskThrottle(c.Param("id"))
+	if err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			utils.NotFound(c, err.Error())
+			return
+		}
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	utils.Success(c, status)
+}
+
+// PutTaskThrottle PUT /api/tasks/:id/throttle — 全量替换覆盖项；{} 恢复任务默认。
+func (h *TaskHandler) PutTaskThrottle(c *gin.Context) {
+	var override models.TaskThrottle
+	if err := c.ShouldBindJSON(&override); err != nil {
+		utils.BadRequest(c, "参数错误")
+		return
+	}
+	if err := h.taskService.SetTaskThrottle(c.Param("id"), &override); err != nil {
+		switch {
+		case errors.Is(err, service.ErrInvalidTaskThrottle):
+			utils.BadRequest(c, err.Error())
+		case errors.Is(err, repo.ErrNotFound):
+			utils.NotFound(c, err.Error())
+		default:
+			utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		}
+		return
+	}
+	status, err := h.taskService.GetTaskThrottle(c.Param("id"))
+	if err != nil {
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	utils.SuccessWithMessage(c, "运行节奏已更新", status)
 }
 
 // CreateTask creates a new task

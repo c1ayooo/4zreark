@@ -53,7 +53,7 @@ func (m *FileLeakModule) ModuleRun() error {
 	var resultWg sync.WaitGroup
 	var nextModuleRun sync.WaitGroup
 
-	sem := make(chan struct{}, m.concurrency)
+	sem := m.workSemaphore(m.concurrency)
 
 	if m.nextModule != nil {
 		nextModuleRun.Add(1)
@@ -124,8 +124,10 @@ func (m *FileLeakModule) ModuleRun() error {
 			allWg.Add(1)
 			go func(origin string) {
 				defer allWg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				if !sem.Acquire(m.ctx) {
+					return
+				}
+				defer sem.Release()
 				m.scanOrigin(origin)
 			}(asset.URL)
 		}

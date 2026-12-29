@@ -1595,6 +1595,9 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 	if task.Config.Threads > 0 {
 		config.FixedModuleConcurrency = task.Config.Threads
 	}
+	// 运行期节奏：默认值也经过资源预算，防止多任务各自合规、合计打满机器。
+	config.Throttle = pipeline.NewRuntimeThrottle(pipelineTaskThrottle(task, config), DefaultResourceBudget())
+	watchTaskThrottle(ctx, e, task.ID.Hex(), config)
 
 	config.UASeed = task.Config.UASeed
 

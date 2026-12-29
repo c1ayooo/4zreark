@@ -143,7 +143,7 @@ func (m *VulnScanModule) ModuleRun() error {
 	var nextModuleRun sync.WaitGroup
 
 	// 并发控制
-	sem := make(chan struct{}, m.concurrency)
+	sem := m.workSemaphore(m.concurrency)
 
 	// 启动下一个模块
 	if m.nextModule != nil {
@@ -220,8 +220,10 @@ func (m *VulnScanModule) ModuleRun() error {
 			allWg.Add(1)
 			go func(t string, techs []string, originalData interface{}) {
 				defer allWg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				if !sem.Acquire(m.ctx) {
+					return
+				}
+				defer sem.Release()
 
 				// 先转发原始数据
 				select {

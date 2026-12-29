@@ -54,7 +54,7 @@ func (m *SensitiveModule) ModuleRun() error {
 	var nextModuleRun sync.WaitGroup
 
 	// 并发控制
-	sem := make(chan struct{}, m.concurrency)
+	sem := m.workSemaphore(m.concurrency)
 
 	// 启动下一个模块
 	if m.nextModule != nil {
@@ -149,8 +149,10 @@ func (m *SensitiveModule) ModuleRun() error {
 			allWg.Add(1)
 			go func(url string) {
 				defer allWg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				if !sem.Acquire(m.ctx) {
+					return
+				}
+				defer sem.Release()
 				m.scanSensitive(url)
 			}(targetURL)
 		}

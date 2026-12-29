@@ -63,7 +63,7 @@ func (m *HttpProbeModule) ModuleRun() error {
 		}()
 	}
 
-	sem := make(chan struct{}, m.concurrency)
+	sem := m.workSemaphore(m.concurrency)
 	var wg sync.WaitGroup
 	var fwdWg sync.WaitGroup
 	fwdWg.Add(1)
@@ -108,9 +108,12 @@ func (m *HttpProbeModule) ModuleRun() error {
 				continue
 			}
 			wg.Add(1)
-			sem <- struct{}{}
+			if !sem.Acquire(m.ctx) {
+				wg.Done()
+				continue
+			}
 			go func(t string) {
-				defer func() { <-sem; wg.Done() }()
+				defer func() { sem.Release(); wg.Done() }()
 				m.probe(t)
 			}(target)
 		}
@@ -125,9 +128,17 @@ func (m *HttpProbeModule) probe(target string) {
 	var asset *AssetHttp
 
 	if m.cliScanner != nil && m.cliScanner.IsAvailable() {
-		// 同站一致：httpx 进程按目标 host 派生 UA；单目标执行避免批量跨站复用。
-		m.cliScanner.UserAgent = useragent.ForSite(m.seed, host).UserAgent
-		results, err := m.cliScanner.Probe(ctx, []string{target})
+		// 同站一致：httpx 进程按目标 host 派生 UA；每目标副本避免并发改共享配置。
+		cli := *m.cliScanner
+		release, threads, ok := m.acquireTool(cli.Threads)
+		if !ok {
+			return
+		}
+		defer release()
+		cli.Threads = threads
+		cli.RateLimit = m.currentRate(cli.RateLimit)
+		cli.UserAgent = useragent.ForSite(m.seed, host).UserAgent
+		results, err := cli.Probe(ctx, []string{target})
 		if err != nil {
 			// 不在这里放弃：工具目录里的 httpx 可能是同名异物（比如 Python 的
 			// httpx CLI，用法报错退出），曾经直接 return 让 S2 恒为 0 产出。

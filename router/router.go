@@ -454,6 +454,8 @@ func registerTaskRoutes(protected *gin.RouterGroup) {
 		taskGroup.DELETE("/templates/:id", middleware.RequirePermission("task:write"), taskHandler.DeleteTaskTemplate)
 		taskGroup.POST("/from-template", middleware.RequirePermission("task:write"), taskHandler.CreateTaskFromTemplate)
 		taskGroup.GET("/:id", middleware.RequirePermission("task:read"), taskHandler.GetTask)
+		taskGroup.GET("/:id/throttle", middleware.RequirePermission("task:read"), taskHandler.GetTaskThrottle)
+		taskGroup.PUT("/:id/throttle", middleware.RequirePermission("task:write"), taskHandler.PutTaskThrottle)
 		taskGroup.POST("", middleware.RequirePermission("task:write"), taskHandler.CreateTask)
 		taskGroup.PUT("/:id", middleware.RequirePermission("task:write"), taskHandler.UpdateTask)
 		taskGroup.DELETE("/:id", middleware.RequirePermission("task:write"), taskHandler.DeleteTask)

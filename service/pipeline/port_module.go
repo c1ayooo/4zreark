@@ -134,8 +134,8 @@ func (m *PortScanModule) ModuleRun() error {
 	var allWg sync.WaitGroup
 	var resultWg sync.WaitGroup
 	var nextModuleRun sync.WaitGroup
-	// 同时在扫的主机数：聚合速率 = 并发数 × 单机令牌桶，必须收住。
-	hostSem := make(chan struct{}, 4)
+	// 同时在扫的主机数：聚合速率 = 并发数 × 单机令牌桶，必须收住；运行中可调。
+	hostSem := m.workSemaphore(4)
 
 	// GoGo 不可用时不再整体透传：改用纯 Go TCP connect 扫描（见 scanPorts）。
 	if !m.gogoScanner.IsAvailable() {
@@ -247,15 +247,18 @@ func (m *PortScanModule) ModuleRun() error {
 
 			allWg.Add(1)
 			go func(ds DomainSkip) {
+				defer allWg.Done()
 				// 信号量限制同时扫描的主机数：无界 goroutine 下每主机各自持
 				// 令牌桶，聚合速率 = N × 单机速率，会乘法放大打挂同网段目标。
-				hostSem <- struct{}{}
-				defer func() { <-hostSem; allWg.Done() }()
-				if m.targetDelay > 0 {
+				if !hostSem.Acquire(m.ctx) {
+					return
+				}
+				defer hostSem.Release()
+				if delay := m.currentDelay(m.targetDelay); delay > 0 {
 					select {
 					case <-m.ctx.Done():
 						return
-					case <-time.After(m.targetDelay):
+					case <-time.After(delay):
 					}
 				}
 				m.scanPorts(ds)
@@ -369,10 +372,20 @@ func (m *PortScanModule) scanPorts(ds DomainSkip) {
 
 	// CIDR 网段目标放宽 gogo 并发：网段内大部分 IP 不在线，每个探测都要
 	// 等满 socket 超时，低并发会把 /24 拖到几十分钟（实测 -t5 卡 39 分钟）。
-	// applyThreadCap 的大端口集封顶仍生效，防止单任务打满出口。
-	if ds.CIDR {
-		m.gogoScanner.SetThreads(50)
+	// 显式 tool_threads 是上限，因此 CIDR 也不超过 50；大端口集另有 applyThreadCap。
+	fallbackThreads := m.concurrency
+	if ds.CIDR && fallbackThreads < 50 {
+		fallbackThreads = 50
 	}
+	release, toolThreads, ok := m.acquireTool(fallbackThreads)
+	if !ok {
+		return
+	}
+	defer release()
+	if ds.CIDR && toolThreads > 50 {
+		toolThreads = 50
+	}
+	m.gogoScanner.SetThreads(toolThreads)
 	m.applyThreadCap()
 
 	// 端口表达式与 gogo 的 -d 超时按档位给（见 gogoScanSpec / gogoTimeoutSec），函数开头已取。
@@ -564,11 +577,11 @@ func (m *PortScanModule) scanPortsFallback(ctx context.Context, ds DomainSkip) {
 		return
 	}
 
-	concurrency := m.concurrency
+	concurrency := m.currentToolThreads(m.concurrency)
 	if concurrency <= 0 {
 		concurrency = 8
 	}
-	ratePerSec := m.ratePerSec
+	ratePerSec := m.currentRate(m.ratePerSec)
 	if ratePerSec <= 0 {
 		ratePerSec = 20
 	}

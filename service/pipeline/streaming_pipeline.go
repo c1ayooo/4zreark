@@ -117,6 +117,9 @@ type PipelineConfig struct {
 	// rate 令牌桶仍照常限 QPS，并发槽拉大不会放大对目标的实际请求速率。
 	FixedModuleConcurrency int `json:"fixed_module_concurrency,omitempty"`
 
+	// Throttle 运行期共享旋钮；不进 JSON、不随派单物化，由执行器在本地/节点各自维护。
+	Throttle *RuntimeThrottle `json:"-"`
+
 	// UASeed 是 UA 会话的站点级种子。由 master 按项目派生后随任务下发，
 	// worker 不持库也能复现同一站点在跨阶段/跨任务使用同一 UA。
 	UASeed string `json:"ua_seed,omitempty"`
@@ -137,6 +140,9 @@ type PipelineConfig struct {
 // rate 返回生效的每秒请求上限。默认 10：目标面大的项目（集团子公司批量
 // 展开）下 20/s 的默认值偏激进，容易被 WAF 计入限流；要快在任务里显式调。
 func (c *PipelineConfig) rate() int {
+	if c != nil && c.Throttle != nil {
+		return c.Throttle.Rate()
+	}
 	if c != nil && c.RatePerSec > 0 {
 		return c.RatePerSec
 	}
@@ -148,6 +154,9 @@ func (c *PipelineConfig) Rate() int { return c.rate() }
 
 // targetDelay 返回生效的单目标间隔。
 func (c *PipelineConfig) targetDelay() time.Duration {
+	if c != nil && c.Throttle != nil {
+		return c.Throttle.TargetDelay()
+	}
 	ms := 200
 	if c != nil && c.TargetDelayMs > 0 {
 		ms = c.TargetDelayMs
@@ -159,6 +168,9 @@ func (c *PipelineConfig) targetDelay() time.Duration {
 // 任务配置了「并发」（FixedModuleConcurrency）时直接覆盖推导值——用户在
 // 页面显式设置的线程数优先，不随除数缩放。
 func (c *PipelineConfig) moduleConcurrency(divisor int) int {
+	if c != nil && c.Throttle != nil {
+		return c.Throttle.ModuleConcurrency(divisor)
+	}
 	if c != nil && c.FixedModuleConcurrency > 0 {
 		return c.FixedModuleConcurrency
 	}
@@ -170,6 +182,27 @@ func (c *PipelineConfig) moduleConcurrency(divisor int) int {
 		n = 1
 	}
 	return n
+}
+
+func (c *PipelineConfig) moduleSemaphore(name string, divisor int) *DynamicSemaphore {
+	if c == nil || c.Throttle == nil {
+		return nil
+	}
+	return c.Throttle.ModuleSemaphore(name, divisor)
+}
+
+func (c *PipelineConfig) hostSemaphore() *DynamicSemaphore {
+	if c == nil || c.Throttle == nil {
+		return nil
+	}
+	return c.Throttle.HostSemaphore()
+}
+
+func (c *PipelineConfig) fingerprintSemaphore() *DynamicSemaphore {
+	if c == nil || c.Throttle == nil {
+		return nil
+	}
+	return c.Throttle.FingerprintSemaphore()
 }
 
 // DefaultPipelineConfig 默认流水线配置
@@ -505,6 +538,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 敏感信息检测模块
 	if p.config.SensitiveScan {
 		p.sensitiveModule = NewSensitiveModule(p.ctx, lastModule, p.config.moduleConcurrency(8))
+		p.sensitiveModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("Sensitive", 8))
 		p.sensitiveModule.SetScope(p.scope)
 		p.sensitiveModule.SetInput(make(chan interface{}, 500))
 		p.sensitiveModule.SetProgressTracker(p.progressTracker)
@@ -514,6 +548,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 文件泄露检测模块：与敏感信息同层，消费 HTTP 资产做专项探测。
 	if p.config.FileLeak {
 		p.fileLeakModule = NewFileLeakModule(p.ctx, lastModule, p.config.moduleConcurrency(4))
+		p.fileLeakModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("FileLeak", 4))
 		p.fileLeakModule.SetScope(p.scope)
 		p.fileLeakModule.SetInput(make(chan interface{}, 500))
 		p.fileLeakModule.SetProgressTracker(p.progressTracker)
@@ -523,6 +558,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 目录扫描模块
 	if p.config.DirScan {
 		p.dirScanModule = NewDirScanModule(p.ctx, lastModule, p.config.moduleConcurrency(4), p.config.DirWordlist)
+		p.dirScanModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("DirScan", 4))
 		p.dirScanModule.SetLearnedPaths(p.config.LearnedPaths)
 		p.dirScanModule.SetRate(p.config.rate(), p.config.moduleConcurrency(4))
 		p.dirScanModule.SetScope(p.scope)
@@ -552,6 +588,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 检测后端是进程内规则引擎（githubleak 检测器），不依赖外部工具。
 	if p.config.JsAudit {
 		p.jsAuditModule = NewJSAuditModule(p.ctx, lastModule, p.config.moduleConcurrency(4))
+		p.jsAuditModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("JSAudit", 4))
 		if p.config.ApiProbe {
 			// 下游 WIH 在等候选：JS 正文词法提取的接口候选随事件送达
 			p.jsAuditModule.SetEmitEndpointCandidates(true)
@@ -565,6 +602,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 爬虫模块
 	if p.config.WebCrawler {
 		p.crawlerModule = NewCrawlerModule(p.ctx, lastModule, p.config.moduleConcurrency(8), true) // 默认使用Katana
+		p.crawlerModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("Crawler", 8))
 		// 流式模式：拿到一个可爬 URL 就开爬，结果边产出边落库
 		// 每主机速率默认取全局一半（SetRatePerHost 内钳制），保护单业务站
 		p.crawlerModule.SetRatePerHost(p.config.rate(), 0, p.config.moduleConcurrency(8))
@@ -598,6 +636,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	if p.config.VulnScan {
 		// 并发走 moduleConcurrency 统一口径（任务「并发」配置可覆盖），此前硬编码 4。
 		p.vulnScanModule = NewVulnScanModule(p.ctx, lastModule, p.config.moduleConcurrency(4))
+		p.vulnScanModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("VulnScan", 4))
 		p.vulnScanModule.SetDenyTemplateIDs(p.config.VulnDenyTemplateIDs)
 		p.vulnScanModule.SetInput(make(chan interface{}, 500))
 		p.vulnScanModule.SetProgressTracker(p.progressTracker)
@@ -631,6 +670,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 指纹识别模块
 	if p.config.Fingerprint {
 		p.fingerprintModule = NewFingerprintModule(p.ctx, lastModule, p.config.moduleConcurrency(4))
+		p.fingerprintModule.setThrottle(p.config.Throttle, p.config.fingerprintSemaphore())
 		p.fingerprintModule.SetTargetDelay(p.config.targetDelay())
 		p.fingerprintModule.SetScope(p.scope)
 		p.fingerprintModule.SetInput(make(chan interface{}, 500))
@@ -662,6 +702,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 端口扫描模块
 	if p.config.PortScan {
 		p.portScanModule = NewPortScanModule(p.ctx, lastModule, p.config.PortRange, p.config.PortScanMode)
+		p.portScanModule.setThrottle(p.config.Throttle, p.config.hostSemaphore())
 		p.portScanModule.SetGogoPOC(p.config.GogoPOC)
 		p.portScanModule.SetPortBackend(p.config.PortBackend)
 		p.portScanModule.SetMaxPortsPerHost(p.config.MaxPortsPerHost)
@@ -684,6 +725,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 放在子域模块之前构建，使其成为仅有探活需求时的入口。
 	if p.config.HTTPProbeScan {
 		p.httpProbeModule = NewHttpProbeModule(p.ctx, lastModule, p.config.moduleConcurrency(4), p.config.UASeed)
+		p.httpProbeModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("HTTPProbe", 4))
 		p.httpProbeModule.SetInput(make(chan interface{}, 500))
 		p.httpProbeModule.SetProgressTracker(p.progressTracker)
 		lastModule = p.httpProbeModule
@@ -692,6 +734,7 @@ func (p *StreamingPipeline) buildModuleChain() error {
 	// 子域名安全检测模块
 	if p.config.SubdomainScan {
 		p.securityModule = NewDomainVerifyModule(p.ctx, lastModule, p.config.moduleConcurrency(2))
+		p.securityModule.setThrottle(p.config.Throttle, p.config.moduleSemaphore("DomainVerify", 2))
 		p.securityModule.SetCheckTakeover(p.config.SubdomainCheckTakeover)
 		p.securityModule.SetTargetDelay(p.config.targetDelay())
 		p.securityModule.SetInput(make(chan interface{}, 500))

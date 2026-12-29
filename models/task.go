@@ -102,6 +102,20 @@ type Task struct {
 }
 
 // TaskConfig represents task configuration options
+// TaskThrottle 是运行中可调整的节奏覆盖项；nil 表示沿用任务创建时的配置。
+// 管理面事实源在 app_settings，任务 config 里只保存同一份非敏感执行快照，
+// 让远程 worker 也能通过既有任务读取通道收到变更。
+type TaskThrottle struct {
+	RatePerSec             *int `json:"rate_per_sec,omitempty" bson:"rate_per_sec,omitempty"`
+	ModuleConcurrency      *int `json:"module_concurrency,omitempty" bson:"module_concurrency,omitempty"`
+	TargetDelayMs          *int `json:"target_delay_ms,omitempty" bson:"target_delay_ms,omitempty"`
+	HostConcurrency        *int `json:"host_concurrency,omitempty" bson:"host_concurrency,omitempty"`
+	ToolProcessLimit       *int `json:"tool_process_limit,omitempty" bson:"tool_process_limit,omitempty"`
+	ToolThreads            *int `json:"tool_threads,omitempty" bson:"tool_threads,omitempty"`
+	FingerprintConcurrency *int `json:"fingerprint_concurrency,omitempty" bson:"fingerprint_concurrency,omitempty"`
+	FingerprintDelayMs     *int `json:"fingerprint_delay_ms,omitempty" bson:"fingerprint_delay_ms,omitempty"`
+}
+
 type TaskConfig struct {
 	// Scan Types (pipeline)
 	ScanTypes []string `json:"scan_types,omitempty" bson:"scan_types,omitempty"` // port_scan, subdomain, fingerprint, vuln_scan, crawler, dir_scan
@@ -187,6 +201,8 @@ type TaskConfig struct {
 	// Rate Control 节奏控制（除漏洞扫描外全模块生效；0 表示用默认值）
 	RatePerSec    int `json:"rate_per_sec,omitempty" bson:"rate_per_sec,omitempty"`       // 每秒请求上限
 	TargetDelayMs int `json:"target_delay_ms,omitempty" bson:"target_delay_ms,omitempty"` // 单目标间隔（毫秒）
+	// Throttle 是运行期覆盖快照；只改节奏，不改变授权范围与启用模块。
+	Throttle *TaskThrottle `json:"throttle,omitempty" bson:"throttle,omitempty"`
 
 	// SkipCDN 任务级「跳过 CDN」开关（UI-DESIGN §6.6 策略页「端口与服务」面板）。
 	// nil = 未显式配置，沿用调用方分支的预设（历史行为：各任务类型与 custom

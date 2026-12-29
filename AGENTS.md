@@ -111,7 +111,7 @@
 | 调度与执行 | 任务模板、自动巡航（界面入口＝「调度」工作区 `/planning`「巡航」页签，2026-12-28 由「计划与调度」改称；资产组详情页头部另有巡航弹窗，编辑器共用 `components/cruise/`）、River 队列、节点（**本机自动节点**：master/all 同为控制面、行为等价，`node.local_scan` 控制，§4.2；远程节点分**执行型**与**代理型**——Linux 部署走 `pier/deploy`（瘦安装默认）、隧道走 `pier/tunnel` 的 rem 引擎，见 §5 与 `docs/contracts/nodes-module.md`）、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`api/node_*`（部署 / 隧道 / 出口 / 二进制托管）、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` || 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件（IP 比较前剥单主机 CIDR 后缀 `/32`、`/128`，不再把「x/32 → x」误判为属性变化刷屏）、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
 | 代码审计哨兵 | 仓库提交监控 → AI 判定 → 发现与产物 → 靶场验证 | `service/sentinel_*`、`cmd/pocsmith` |
 | 漏洞与验证 | 扫描漏洞管理、复核台账、验证状态、指纹触发的自动验证 | `service/vuln_*`、`internal/vulnverify`、`internal/verifyrunner` |
-| 平台 | 用户与 RBAC、API Key、MCP（117 工具、11 个工具组，含采集目标与巡航组 `mcp_tools_collection.go`，2026-12-28）、审计、报告导出、系统设置、通知 | `middleware/`、`service/mcp_*`、`report/`、`service/notify/` |
+| 平台 | 用户与 RBAC、API Key、MCP（119 工具、11 个工具组，含采集目标与巡航组 `mcp_tools_collection.go`，2026-12-28）、审计、报告导出、系统设置、通知 | `middleware/`、`service/mcp_*`、`report/`、`service/notify/` |
 
 #### 3.1.1 指纹流水线：落库链路、口径与节拍（✅ 2026-12-28 定案；本段独立成段，便于合并）
 
@@ -432,7 +432,7 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   [docs/contracts/collection-mcp.md](docs/contracts/collection-mcp.md)）：工具定义
   `service/mcp_tools_collection.go`（`list_collection_targets` / `collect_seeds` /
   `set_seed_enabled` / `list_cruises` / `upsert_cruise`，挂 `toolRegistry`——治理域之后的第 4 组，
-  注册表共 11 组 117 工具，此分支前为 10 组 112）；
+  注册表共 11 组 119 工具，此分支前为 10 组 112）；
   服务接缝 `service/governance_collection_service.go`（治理域采集目标合并表与种子启停）、
   `service/cruise_query_service.go`（`CruiseService.ListCruisesByProject`）；底层
   `repo/collection_targets_repo.go`（三表 UNION 合并视图）与 `SeedRepo.SetSeedEnabled`
@@ -442,6 +442,13 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   assets/projects 双权限回落），且按调用方可读源逐段过滤；
   `vuln_scan`/`bruteforce`/`full` 巡航另需 `scans:run`（新建按请求值、更新/启用按更新后终值判定）。
   `list_seeds` 标废弃指向 `list_collection_targets`，旧工具不删。
+- 任务运行节奏（2026-12-29，动态限速第一批）：`GET/PUT /api/tasks/:id/throttle`（读 `task:read`、
+  写 `task:write`）与 MCP `get_task_throttle` / `set_task_throttle` 共用 `service/task_throttle.go`；
+  管理面覆盖落 app_settings `task.throttle.<id>`，同一份非敏感快照写 `tasks.config.throttle`，
+  executor 每 2 秒读取，本机与远程 worker 都在后续目标 / 新工具上生效，不强杀在途进程。
+  `service/pipeline/throttle.go` 是热更新信号量与节奏唯一事实源；`service/resource_budget.go`
+  限制单进程全部 gogo / katana / spray / httpx 的进程与线程总量（`ZRE_SCAN_TOOL_PROCESSES` /
+  `ZRE_SCAN_TOOL_THREADS` 可覆盖），单任务另有工具进程闸。UI 在任务设置弹窗（UI-DESIGN §6.9）。
 ## 6. 约定（✅ 沿用基座）
 
 ### 6.1 后端

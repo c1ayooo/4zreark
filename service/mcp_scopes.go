@@ -55,7 +55,7 @@ var ScopeCatalog = []ScopeInfo{
 	{ScopeGovernanceRead, "读治理", "治理", "查看种子、采集目标合并表、计划、巡航、批次与执行单元", false},
 	{ScopeGovernanceWrite, "改治理", "治理", "维护种子/计划/巡航、触发种子采集与批次、重建关系与回放结果（vuln_scan/bruteforce 巡航另需 scans:run）", true},
 	{ScopeTasksRead, "读任务", "任务", "查看任务、日志、结果、统计与策略（任务模板）", false},
-	{ScopeTasksWrite, "改任务", "任务", "创建/编辑/删除/启停/重试/续扫任务", true},
+	{ScopeTasksWrite, "改任务", "任务", "创建/编辑/删除/启停/重试/续扫任务、调整运行节奏", true},
 	{ScopeScansRun, "执行扫描", "扫描", "直接执行端口、子域名、指纹、漏洞（PoC）、目录、爬虫、弱口令、接管扫描", true},
 	{ScopeVulnsRead, "读漏洞", "漏洞", "查看漏洞列表、详情与统计（仅全资产组 key）", false},
 	{ScopeVulnsWrite, "改漏洞", "漏洞", "创建/编辑/删除漏洞、改状态与复核（仅全资产组 key）", true},

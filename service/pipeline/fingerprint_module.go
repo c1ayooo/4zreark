@@ -68,8 +68,8 @@ func (m *FingerprintModule) ModuleRun() error {
 	m.ReportModuleStart(0)
 	defer m.ReportModuleComplete()
 
-	// 并发控制
-	sem := make(chan struct{}, m.concurrency)
+	// 并发控制：运行中可调；无运行旋钮时退回任务初始并发。
+	sem := m.workSemaphore(m.concurrency)
 
 	// 启动下一个模块
 	if m.nextModule != nil {
@@ -157,13 +157,15 @@ func (m *FingerprintModule) ModuleRun() error {
 			allWg.Add(1)
 			go func(pa PortAlive) {
 				defer allWg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				if m.targetDelay > 0 {
+				if !sem.Acquire(m.ctx) {
+					return
+				}
+				defer sem.Release()
+				if delay := m.currentFingerprintDelay(m.targetDelay); delay > 0 {
 					select {
 					case <-m.ctx.Done():
 						return
-					case <-time.After(m.targetDelay):
+					case <-time.After(delay):
 					}
 				}
 				m.scanFingerprint(pa)

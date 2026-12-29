@@ -176,8 +176,8 @@ func (m *CrawlerModule) runStreamMode() error {
 	var resultWg sync.WaitGroup
 	var nextModuleRun sync.WaitGroup
 
-	// 并发控制
-	sem := make(chan struct{}, m.concurrency)
+	// 并发控制：运行中可调；无运行旋钮时退回任务初始并发。
+	sem := m.workSemaphore(m.concurrency)
 
 	// 启动下一个模块
 	if m.nextModule != nil {
@@ -266,8 +266,10 @@ func (m *CrawlerModule) runStreamMode() error {
 			allWg.Add(1)
 			go func(a AssetHttp) {
 				defer allWg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				if !sem.Acquire(m.ctx) {
+					return
+				}
+				defer sem.Release()
 				m.crawlTarget(a)
 			}(asset)
 		}
@@ -341,13 +343,12 @@ func (m *CrawlerModule) crawlTarget(asset AssetHttp) {
 	// 使用 Katana 爬取
 	if m.useKatana {
 		// SPA 分流：只有确认是 SPA（且环境里有浏览器）才付出 headless 的
-		// 渲染开销（慢 5-10 倍、每目标约 200MB 内存）。用浅拷贝携带
-		// per-target 开关——共享 scanner 上直接改字段会与并发爬取互相污染。
-		scanner := m.katanaScanner
+		// 渲染开销（慢 5-10 倍、每目标约 200MB 内存）。始终用浅拷贝携带
+		// per-target 开关与运行期节奏——共享 scanner 上直接改字段会与并发爬取互相污染。
+		cp := *m.katanaScanner
+		scanner := &cp
 		if looksLikeSPA(m.ctx, target) && headlessBrowserAvailable() {
-			cp := *m.katanaScanner
-			cp.Headless = true
-			scanner = &cp
+			scanner.Headless = true
 			log.Printf("[%s] SPA detected, headless crawl: %s", m.name, target)
 		}
 		m.crawlWithKatana(scanner, asset)
@@ -359,6 +360,24 @@ func (m *CrawlerModule) crawlWithKatana(scanner *webscan.KatanaScanner, asset As
 	target := asset.URL
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Minute)
 	defer cancel()
+
+	release, threads, ok := m.acquireTool(scanner.Concurrency)
+	if !ok {
+		return
+	}
+	defer release()
+	if threads < katanaMinConcurrency {
+		threads = katanaMinConcurrency
+	}
+	if threads > katanaMaxConcurrency {
+		threads = katanaMaxConcurrency
+	}
+	scanner.Concurrency = threads
+	scanner.RateLimit = m.currentRate(scanner.RateLimit)
+	scanner.HostRateLimit = scanner.RateLimit / 2
+	if scanner.HostRateLimit < 5 {
+		scanner.HostRateLimit = 5
+	}
 
 	result, err := scanner.Crawl(ctx, target)
 	if err != nil {
@@ -748,7 +767,19 @@ processBatch:
 	ctx, cancel := context.WithTimeout(m.ctx, 60*time.Minute)
 	defer cancel()
 
-	result, err := m.sprayScanner.ScanBatchWithWordlist(ctx, urlsToScan, m.resolveWordlists())
+	scanner := *m.sprayScanner
+	release, threads, ok := m.acquireTool(scanner.Concurrency)
+	if !ok {
+		if m.nextModule != nil {
+			m.nextModule.CloseInput()
+		}
+		nextModuleRun.Wait()
+		return nil
+	}
+	defer release()
+	scanner.Concurrency = threads
+	scanner.RateLimit = m.currentRate(scanner.RateLimit)
+	result, err := scanner.ScanBatchWithWordlist(ctx, urlsToScan, m.resolveWordlists())
 	if err != nil {
 		log.Printf("[%s] Spray batch scan error: %v", m.name, err)
 	}
@@ -805,8 +836,8 @@ func (m *DirScanModule) runStreamMode() error {
 	var resultWg sync.WaitGroup
 	var nextModuleRun sync.WaitGroup
 
-	// 并发控制
-	sem := make(chan struct{}, m.concurrency)
+	// 并发控制：运行中可调；无运行旋钮时退回任务初始并发。
+	sem := m.workSemaphore(m.concurrency)
 
 	// 启动下一个模块
 	if m.nextModule != nil {
@@ -881,8 +912,10 @@ func (m *DirScanModule) runStreamMode() error {
 			allWg.Add(1)
 			go func(a AssetHttp) {
 				defer allWg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				if !sem.Acquire(m.ctx) {
+					return
+				}
+				defer sem.Release()
 				m.scanWithSpray(a)
 			}(asset)
 		}
@@ -907,7 +940,15 @@ func (m *DirScanModule) scanWithSpray(asset AssetHttp) {
 	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Minute)
 	defer cancel()
 
-	result, err := m.sprayScanner.ScanWithWordlist(ctx, target, m.resolveWordlists())
+	scanner := *m.sprayScanner
+	release, threads, ok := m.acquireTool(scanner.Concurrency)
+	if !ok {
+		return
+	}
+	defer release()
+	scanner.Concurrency = threads
+	scanner.RateLimit = m.currentRate(scanner.RateLimit)
+	result, err := scanner.ScanWithWordlist(ctx, target, m.resolveWordlists())
 	if err != nil {
 		log.Printf("[%s] Spray error for %s: %v", m.name, target, err)
 		return

@@ -204,6 +204,31 @@ export interface TaskTemplateInput {
   is_public?: boolean
 }
 
+export interface TaskThrottleValues {
+  rate_per_sec: number
+  module_concurrency: number
+  target_delay_ms: number
+  host_concurrency: number
+  tool_process_limit: number
+  tool_threads: number
+  fingerprint_concurrency: number
+  fingerprint_delay_ms: number
+}
+
+export type TaskThrottleOverride = Partial<TaskThrottleValues>
+
+export interface TaskThrottleStatus {
+  task_id: string
+  effective: TaskThrottleValues
+  overrides: TaskThrottleOverride | null
+  budget: {
+    max_processes: number
+    max_threads: number
+    processes: number
+    threads: number
+  }
+}
+
 export const taskApi = {
   // Tasks
   getTasks: async (params?: PaginationParams & {
@@ -243,6 +268,12 @@ export const taskApi = {
       data: transformTask(response.data),
     }
   },
+
+  getTaskThrottle: (id: string): Promise<ApiResponse<TaskThrottleStatus>> =>
+    api.get(`/tasks/${id}/throttle`),
+
+  setTaskThrottle: (id: string, override: TaskThrottleOverride): Promise<ApiResponse<TaskThrottleStatus>> =>
+    api.put(`/tasks/${id}/throttle`, override),
 
   // 指标卡数据源（UI-DESIGN §6.9）：按状态聚合的任务计数
   getStats: (): Promise<ApiResponse<TaskStats>> => api.get('/tasks/stats'),

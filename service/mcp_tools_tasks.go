@@ -21,6 +21,23 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 		"enum":        []string{"", "subdomain", "takeover", "app", "miniapp", "url", "crawler", "sensitive", "dirscan", "vuln", "monitor", "port", "service", "exposure", "clue"},
 		"description": "结果类型；留空为全部",
 	}
+	throttleProp := func(min, max int, description string) map[string]any {
+		return map[string]any{"type": "integer", "minimum": min, "maximum": max, "description": description}
+	}
+	throttleSchema := map[string]any{
+		"type":        "object",
+		"description": "全量替换运行节奏覆盖项；传 {} 恢复任务默认。省略的字段不覆盖任务创建配置。",
+		"properties": map[string]any{
+			"rate_per_sec":            throttleProp(1, 1000, "每秒请求上限"),
+			"module_concurrency":      throttleProp(1, 256, "通用模块并发"),
+			"target_delay_ms":         throttleProp(0, 60000, "单目标间隔毫秒"),
+			"host_concurrency":        throttleProp(1, 32, "端口扫描主机并发"),
+			"tool_process_limit":      throttleProp(1, 16, "单任务外部工具进程上限"),
+			"tool_threads":            throttleProp(1, 256, "单个外部工具线程上限"),
+			"fingerprint_concurrency": throttleProp(1, 256, "指纹识别并发"),
+			"fingerprint_delay_ms":    throttleProp(0, 60000, "指纹目标间隔毫秒；0=跟随通用目标间隔"),
+		},
+	}
 
 	return []mcpToolHandler{
 		{
@@ -53,6 +70,32 @@ func (s *MCPService) taskTools() []mcpToolHandler {
 			Scopes: []string{ScopeTasksRead},
 			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
 				return s.getTask(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:        "get_task_throttle",
+				Title:       "读取任务运行节奏",
+				Description: "读取任务的节奏覆盖项、实际生效值与全平台外部工具预算。只读。",
+				InputSchema: inputSchema(map[string]any{"task_id": taskIDProp}, "task_id"),
+				Annotations: readOnlyAnnotations(),
+			},
+			Scopes: []string{ScopeTasksRead},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.getTaskThrottle(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:        "set_task_throttle",
+				Title:       "调整任务运行节奏",
+				Description: "调整运行中任务的后续目标与外部工具节奏；不中断在途进程，不改变扫描目标、模块或授权范围。throttle 传 {} 恢复任务默认。写操作。",
+				InputSchema: inputSchema(map[string]any{"task_id": taskIDProp, "throttle": throttleSchema}, "task_id", "throttle"),
+				Annotations: writeAnnotations(false),
+			},
+			Scopes: []string{ScopeTasksWrite},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.setTaskThrottle(ctx, key, args)
 			},
 		},
 		{
@@ -484,6 +527,44 @@ func (s *MCPService) createTask(ctx context.Context, key *repo.APIKey, raw json.
 		out["note"] = taskCreatedNote(task)
 	}
 	return toolOK(out)
+}
+
+func (s *MCPService) getTaskThrottle(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	var args struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	if _, err := s.taskFor(ctx, key, args.TaskID); err != nil {
+		return toolError(err.Error())
+	}
+	status, err := s.tasks.GetTaskThrottle(args.TaskID)
+	if err != nil {
+		return toolError("读取任务节奏失败: " + err.Error())
+	}
+	return toolOK(status)
+}
+
+func (s *MCPService) setTaskThrottle(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	var args struct {
+		TaskID   string              `json:"task_id"`
+		Throttle models.TaskThrottle `json:"throttle"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	if _, err := s.taskFor(ctx, key, args.TaskID); err != nil {
+		return toolError(err.Error())
+	}
+	if err := s.tasks.SetTaskThrottle(args.TaskID, &args.Throttle); err != nil {
+		return toolError("调整任务节奏失败: " + err.Error())
+	}
+	status, err := s.tasks.GetTaskThrottle(args.TaskID)
+	if err != nil {
+		return toolError("节奏已保存，但回读失败: " + err.Error())
+	}
+	return toolOK(status)
 }
 
 func (s *MCPService) updateTask(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {

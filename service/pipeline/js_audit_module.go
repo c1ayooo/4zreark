@@ -124,7 +124,7 @@ func (m *JSAuditModule) ModuleRun() error {
 		}()
 	}
 
-	sem := make(chan struct{}, m.concurrency)
+	sem := m.workSemaphore(m.concurrency)
 	var wg sync.WaitGroup
 	queued := 0
 
@@ -174,8 +174,10 @@ func (m *JSAuditModule) ModuleRun() error {
 			wg.Add(1)
 			go func(u string) {
 				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
+				if !sem.Acquire(m.ctx) {
+					return
+				}
+				defer sem.Release()
 				name, body, err := m.fetch(workDir, u)
 				if err != nil {
 					m.mu.Lock()

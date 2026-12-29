@@ -66,6 +66,9 @@ type BaseModule struct {
 	progressTracker *ProgressTracker
 	// logSink 模块运行明细出口（流水线装配时接入，落 task_logs 供任务日志页展示）
 	logSink func(level, message string)
+	// runtimeThrottle/workSem 由流水线统一注入；nil 时保持旧的固定并发行为。
+	runtimeThrottle *RuntimeThrottle
+	workSem         *DynamicSemaphore
 }
 
 // Logf 写一条模块运行明细（过程日志）。nil-safe；空消息忽略。
