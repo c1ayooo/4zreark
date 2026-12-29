@@ -11,6 +11,7 @@ import { SystemUpdateButton } from '@/components/system/SystemUpdateDialog'
 import { notificationLink } from '@/lib/notifyLink'
 import { headerWorkspacesFor } from './nav'
 import CommandPalette from './CommandPalette'
+import ThemeMenu from './ThemeMenu'
 
 // 页头工作区页签（docs/UI-DESIGN.md §3，2026-12-25 三层定案）：侧栏选模块，这里显示
 // 该模块下的工作区（≥2 个才显示），点击跳工作区落地页；样式同 §5.2 分段控件，
@@ -230,6 +231,9 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void }) {
             <Button type="text" aria-label="通知" icon={<Bell className="h-5 w-5" />} />
           </Badge>
         </Popover>
+
+        {/* 主题快捷切换（明/暗两键，UI-DESIGN §3：顶栏动作区，通知与账户菜单之间） */}
+        <ThemeMenu />
 
         {/* User Menu */}
         <Dropdown menu={{ items: userMenu }} trigger={['click']} placement="bottomRight">

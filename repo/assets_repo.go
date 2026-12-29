@@ -815,17 +815,22 @@ func (a *AssetRepo) ImportRecords(ctx context.Context, projectID int64, source s
 		if newIP == "" {
 			newIP = oldIP
 		}
+		// 单主机 CIDR 归一（2026-12-29）：扫描侧给的 IP 常带 /32，库里存的是裸 IP——
+		// 直接比字符串会把「x/32 → x」误判成属性变化，/events 时间线被这种噪音刷满。
+		// 只有 /32（IPv4）和 /128（IPv6）剥后缀；/24 这类真网段保留原样。
+		newIPNorm := stripSingleHostCIDR(newIP)
+		oldIPNorm := stripSingleHostCIDR(oldIP)
 		if siteInserted {
 			if err := insertEventTx(ctx, tx, projectID, siteID, &recordID, "first_seen", "首次发现资产",
 				map[string]any{}, map[string]any{
-					"host": host, "ip": newIP, "title": newTitle, "http_status": newStatus,
+					"host": host, "ip": newIPNorm, "title": newTitle, "http_status": newStatus,
 				}); err != nil {
 				return nil, fmt.Errorf("写入首次发现事件失败: %w", err)
 			}
-		} else if oldFound && (newTitle != oldTitle || newStatus != oldStatus || newIP != oldIP) {
+		} else if oldFound && (newTitle != oldTitle || newStatus != oldStatus || newIPNorm != oldIPNorm) {
 			if err := insertEventTx(ctx, tx, projectID, siteID, &recordID, "attribute_change", "资产属性发生变化",
 				map[string]any{"title": oldTitle, "http_status": oldStatus, "ip": oldIP},
-				map[string]any{"title": newTitle, "http_status": newStatus, "ip": newIP}); err != nil {
+				map[string]any{"title": newTitle, "http_status": newStatus, "ip": newIPNorm}); err != nil {
 				return nil, fmt.Errorf("写入属性变化事件失败: %w", err)
 			}
 		}
@@ -1298,4 +1303,19 @@ func (a *AssetRepo) ListSitesForRules(ctx context.Context, ruleIDs []string, lim
 		out = append(out, st)
 	}
 	return out, rows.Err()
+}
+
+// stripSingleHostCIDR 剥掉单主机 IP 的 /32、/128 后缀，用于属性比较与事件载荷。
+// 只处理合法 IP 前缀，/24 之类的真网段不动。
+func stripSingleHostCIDR(ip string) string {
+	ip = strings.TrimSpace(ip)
+	for _, suffix := range []string{"/32", "/128"} {
+		if strings.HasSuffix(ip, suffix) {
+			base := strings.TrimSuffix(ip, suffix)
+			if net.ParseIP(base) != nil {
+				return base
+			}
+		}
+	}
+	return ip
 }

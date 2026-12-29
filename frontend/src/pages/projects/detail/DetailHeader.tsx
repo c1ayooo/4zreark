@@ -60,6 +60,8 @@ interface DetailHeaderProps {
   onRetryCounts: () => void
   cruiseLabel: string
   cruiseLoading: boolean
+  /** collection-overview 的进行中标记（任一阶段 running），决定「采集中」徽标 */
+  running: boolean
   onCollect: () => void
   collecting: boolean
   onCruise: () => void
@@ -129,6 +131,7 @@ export default function DetailHeader({
   onRetryCounts,
   cruiseLabel,
   cruiseLoading,
+  running,
   onCollect,
   collecting,
   onCruise,
@@ -208,8 +211,8 @@ export default function DetailHeader({
               <h1 className="truncate text-lg font-semibold leading-7 text-ink-1" title={project.name}>
                 {project.name}
               </h1>
-              <Tag tone={project.collection_paused ? 'core' : 'green'}>
-                {project.collection_paused ? '已暂停' : '采集中'}
+              <Tag tone={project.collection_paused ? 'core' : running ? 'green' : 'neutral'}>
+                {project.collection_paused ? '已暂停' : running ? '采集中' : '未在采集'}
               </Tag>
               {/* 暂停原因是用户填的数据，暂停时紧跟状态显示；采集中不留位 */}
               {project.collection_paused && project.collection_pause_reason && (

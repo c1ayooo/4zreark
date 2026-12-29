@@ -13,13 +13,16 @@ interface AppState {
   setTheme: (theme: 'light' | 'dark' | 'system') => void
 }
 
-// 把主题写到 <html> 上。洞脉暗色是唯一主题（docs/UI-DESIGN.md §1.6）：
-// .dark class 恒为真，setTheme/旧持久化的 light/system 不再产生视觉差异
-//（保留 API 兼容设置页与旧 localStorage，后续由页面任务清理入口），
-// 因此不接收主题参数，无条件恒加 .dark。
+// 把主题写到 <html> 上（2026-12-29 起支持明/暗切换）：
+// .dark class 恒为真——存量 dark: 变体始终按 :root 令牌生效，不写深色变体时不做暗化；
+// html[data-theme] 决定明暗令牌（亮色的完整等价令牌见 index.css 的 data-theme=light 块）。
+// 默认 dark：不点切换就还是原来的样子；首帧由本文件立即执行 + 持久化完成再应用一次，避免闪烁。
 export function applyTheme() {
   if (typeof document === 'undefined') return
-  document.documentElement.classList.add('dark')
+  const theme = useAppStore.getState().theme === 'light' ? 'light' : 'dark'
+  const root = document.documentElement
+  root.classList.add('dark')
+  root.dataset.theme = theme
 }
 
 export const useAppStore = create<AppState>()(

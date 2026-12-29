@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type Key } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Button, Input, Select, Table } from 'antd'
+import { Button, Input, Modal, Select, Table } from 'antd'
 import type { TableProps } from 'antd'
 import { Crosshair, RefreshCw, Search } from 'lucide-react'
 
 import { collectionApi, type CollectionTarget, type CollectionTargetSrc } from '@/api/collection'
 import { discoveryApi } from '@/api/discovery'
+import { seedsApi, type SeedRestartPreview } from '@/api/seeds'
 import { enterpriseApi } from '@/api/enterprise'
 import { SegmentedControl } from '@/components/intel'
 import { useConfirm } from '@/components/common/confirm-provider'
@@ -148,7 +149,7 @@ function groupByProject(rows: CollectionTarget[]): Map<number, CollectionTarget[
   return byProject
 }
 
-export default function TargetsPanel() {
+export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?: number }) {
   const { toast } = useToast()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
@@ -157,7 +158,9 @@ export default function TargetsPanel() {
   const patch = usePatchParams()
   const [searchParams] = useSearchParams()
   const { projects, nameOf } = useProjects()
-  const { projectId, setProjectId } = useProjectFilter(ALL_PROJECTS)
+  const { projectId: filterProjectId, setProjectId } = useProjectFilter(ALL_PROJECTS)
+  // 详情页内嵌时传固定资产组：过滤条件由页面 URL（/projects/:id）给定，不再读全局筛选。
+  const projectId = fixedProjectId != null ? String(fixedProjectId) : filterProjectId
 
   // —— 筛选状态以 URL 为唯一事实源 ——
   const readable = ROLE_OPS.includes(role) ? OPS_SOURCES : VIEWER_SOURCES
@@ -442,6 +445,15 @@ export default function TargetsPanel() {
               <Button
                 type="link"
                 size="small"
+                className="px-1"
+                disabled={restartLoading}
+                onClick={() => openRestartDialog(t)}
+              >
+                重建
+              </Button>
+              <Button
+                type="link"
+                size="small"
                 className="text-destructive px-1"
                 disabled={seedDelete.isPending}
                 onClick={() => deleteSeeds([t])}
@@ -550,19 +562,85 @@ export default function TargetsPanel() {
     />
   )
 
+  // 种子重建计划的状态与动作（自旧 SeedsPanel 平移：预览 → 确认，一次性 token 15 分钟）
+  const [restartSeed, setRestartSeed] = useState<CollectionTarget | null>(null)
+  const [restartPreview, setRestartPreview] = useState<SeedRestartPreview | null>(null)
+  const [restartInterval, setRestartInterval] = useState('24')
+  const [restartLoading, setRestartLoading] = useState(false)
+  const closeRestart = () => {
+    setRestartSeed(null)
+    setRestartPreview(null)
+  }
+  const openRestartDialog = async (t: CollectionTarget) => {
+    setRestartSeed(t)
+    setRestartPreview(null)
+    setRestartInterval('24')
+    setRestartLoading(true)
+    try {
+      const res = await seedsApi.restartPreview(Number(t.id), {})
+      setRestartPreview(res.data ?? null)
+      if (res.data?.interval_hours) setRestartInterval(String(res.data.interval_hours))
+    } catch (e) {
+      toast({ title: '预览重建失败', description: (e as Error).message, variant: 'destructive' })
+      closeRestart()
+    } finally {
+      setRestartLoading(false)
+    }
+  }
+  const refreshRestartPreview = async () => {
+    if (!restartSeed) return
+    setRestartLoading(true)
+    try {
+      const res = await seedsApi.restartPreview(Number(restartSeed.id), {
+        interval_hours: Math.max(1, Number(restartInterval) || 24),
+      })
+      setRestartPreview(res.data ?? null)
+    } catch (e) {
+      toast({ title: '预览重建失败', description: (e as Error).message, variant: 'destructive' })
+    } finally {
+      setRestartLoading(false)
+    }
+  }
+  const confirmRestart = async () => {
+    if (!restartSeed || !restartPreview) return
+    const ok = await confirm({
+      title: `重建「${restartSeed.value}」的监控计划？`,
+      description: `将删除 ${restartPreview.plans.length} 个计划、${restartPreview.runs} 个批次、${restartPreview.run_targets} 个执行单元，然后按每 ${restartPreview.interval_hours} 小时重建。`,
+      confirmText: '重建',
+      destructive: true,
+    })
+    if (!ok) return
+    setRestartLoading(true)
+    try {
+      await seedsApi.restart(Number(restartSeed.id), restartPreview.token)
+      toast({ title: '监控计划已重建' })
+      closeRestart()
+      queryClient.invalidateQueries({ queryKey: ['collection-targets'] })
+      queryClient.invalidateQueries({ queryKey: ['project-seeds', Number(projectId)] })
+      queryClient.invalidateQueries({ queryKey: ['project-plans', Number(projectId)] })
+      queryClient.invalidateQueries({ queryKey: ['project-runs', Number(projectId)] })
+    } catch (e) {
+      toast({ title: '重建失败', description: (e as Error).message, variant: 'destructive' })
+    } finally {
+      setRestartLoading(false)
+    }
+  }
+
   return (
     <div className="space-y-3">
       {/* 工具行：资产组筛选 ｜ 类型 ｜ 状态（单类型时）｜ 搜索 ｜ 总数 */}
       <div className="flex flex-wrap items-center gap-2">
-        <Select
-          className="w-[200px]"
-          value={projectId}
-          onChange={setProjectId}
-          options={[
-            { value: ALL_PROJECTS, label: '全部资产组' },
-            ...projects.map((p) => ({ value: String(p.id), label: p.name })),
-          ]}
-        />
+        {fixedProjectId == null && (
+          <Select
+            className="w-[200px]"
+            value={projectId}
+            onChange={setProjectId}
+            options={[
+              { value: ALL_PROJECTS, label: '全部资产组' },
+              ...projects.map((p) => ({ value: String(p.id), label: p.name })),
+            ]}
+          />
+        )}
         <SegmentedControl<TypeFilter>
           ariaLabel="采集目标类型"
           value={type}
@@ -699,6 +777,38 @@ export default function TargetsPanel() {
           ) : null
         }
       />
+
+      {/* 种子重建计划：预览影响面 → 确认执行（一次性 token，15 分钟有效）。从旧 SeedsPanel 平移，合并表是唯一写入口 */}
+      <Modal
+        open={restartSeed !== null}
+        onCancel={closeRestart}
+        title={restartSeed ? `重建监控计划 · ${restartSeed.value}` : '重建监控计划'}
+        width={560}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button onClick={closeRestart}>取消</Button>
+            <Button onClick={refreshRestartPreview} loading={restartLoading}>重新预览</Button>
+            <Button type="primary" danger disabled={!restartPreview} loading={restartLoading} onClick={confirmRestart}>确认重建</Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-muted-foreground">间隔（小时）</span>
+            <Input className="w-28" type="number" min={1} max={720} value={restartInterval} onChange={(e) => setRestartInterval(e.target.value)} />
+            <span className="text-muted-foreground text-xs">调整后点「重新预览」刷新影响面</span>
+          </div>
+          {restartPreview && (
+            <div className="rounded-md border bg-muted/20 p-3 text-sm">
+              <p className="text-muted-foreground mb-1 text-xs">预览（一次性 token 已生成，15 分钟内有效）：</p>
+              <p>
+                将删除 <b>{restartPreview.plans.length}</b> 个计划、<b>{restartPreview.runs}</b> 个批次、
+                <b> {restartPreview.run_targets}</b> 个执行单元，然后按每 <b>{restartPreview.interval_hours}</b> 小时重建。
+              </p>
+            </div>
+          )}
+        </div>
+      </Modal>
     </div>
   )
 }

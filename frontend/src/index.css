@@ -33,6 +33,33 @@
     --radius: 0.75rem; /* 卡片圆角 12px；控件 8 / 芯片 6 走 rounded-ctl / rounded-chip */
   }
 
+  /* 亮色等价主题（4zreco 规范：冷白纸面 #f2f5f9 + 白卡片）。
+     只换语义令牌的值，类名不动——Tailwind 语义类（bg-background / bg-card /
+     text-muted-foreground / border-line）在亮色下自动换肤；dark: 变体因为 .dark 恒加
+     且恒等于 :root，两种主题下都不需要分支。 */
+  html[data-theme="light"] :root,
+  html[data-theme="light"] .dark {
+    --background: 210 33% 96%; /* #f2f5f9 */
+    --foreground: 222 47% 11%; /* 近黑 */
+    --card: 0 0% 100%; /* #FFFFFF */
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 221 97% 53.5%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 33% 96%; /* #f1f5f9 */
+    --secondary-foreground: 215 28% 17%; /* #334155 */
+    --muted: 210 33% 96%;
+    --muted-foreground: 215 20% 45%; /* #64748b */
+    --accent: 210 33% 96%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 346 100% 56.3%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 214 20% 90%; /* #e2e8f0 */
+    --input: 214 20% 90%;
+    --ring: 215 20% 65%; /* #94a3b8：亮色下的焦点环 */
+  }
+
   /* .dark 恒等于 :root：applyTheme 恒加 .dark class，保证存量 dark: 变体始终生效。 */
   .dark {
     --background: 0 0% 3.9%;

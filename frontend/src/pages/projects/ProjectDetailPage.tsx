@@ -251,6 +251,7 @@ export default function ProjectDetailPage() {
         cruiseLoading={overviewQuery.isLoading}
         onCollect={() => void onCollect()}
         collecting={collectMutation.isPending}
+        running={overview?.running ?? false}
         onCruise={() => setCruiseOpen(true)}
         onGoto={goto}
         iconInputRef={iconInputRef}

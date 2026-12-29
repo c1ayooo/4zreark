@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Button, Input, Modal, Select, Table } from 'antd'
 import type { TableProps } from 'antd'
-import { Building2, Radar, RefreshCw } from 'lucide-react'
+import { Building2, RefreshCw } from 'lucide-react'
 import {
   projectApi,
   seedKindLabel,
@@ -11,20 +11,18 @@ import {
   type Plan,
   type PlanTriggerMode,
   type Run,
-  type Seed,
   type SeedKind,
 } from '@/api/projects'
-import { seedsApi, type SeedBatchResult, type SeedRestartPreview } from '@/api/seeds'
+import { seedsApi, type SeedBatchResult } from '@/api/seeds'
 import {
   buildPlanColumns,
   buildRunColumns,
-  buildSeedColumns,
   jobColumns,
 } from '../components/columns'
 import AddSeedDialog from '../components/AddSeedDialog'
 import { seedCollectionApi, type SeedCollectionJob } from '@/api/seedCollection'
+import TargetsPanel from '@/pages/collection/components/TargetsPanel'
 import { GitHubMonitorPanel } from '@/components/projects/GitHubMonitorPanel'
-import { DiscoveryCandidatesPanel } from '@/components/projects/DiscoveryCandidatesPanel'
 import { SegmentedControl, Tag } from '@/components/intel'
 import { useConfirm } from '@/components/common/confirm-provider'
 import EmptyState from '@/components/common/EmptyState'
@@ -37,7 +35,6 @@ import {
   TableFrame,
   flushTableCls,
   ghostIconBtn,
-  secondaryBtn,
   type TargetsSub,
 } from './shared'
 
@@ -59,14 +56,8 @@ function SeedsPanel({
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const confirm = useConfirm()
-  const { mutation: collectMutation, collectSelected, collectAll } = useCollectSeeds(projectId)
-  const [selectedSeedIds, setSelectedSeedIds] = useState<number[]>([])
+  const { mutation: collectMutation, collectAll } = useCollectSeeds(projectId)
   const [seedOpen, setSeedOpen] = useState(false)
-  // 种子重建计划：预览拿一次性 token（15 分钟）→ 确认执行（POST /seeds/:id/restart）
-  const [restartSeed, setRestartSeed] = useState<Seed | null>(null)
-  const [restartPreview, setRestartPreview] = useState<SeedRestartPreview | null>(null)
-  const [restartInterval, setRestartInterval] = useState('24')
-  const [restartLoading, setRestartLoading] = useState(false)
   // 批量添加种子（POST /seeds/batch，逐条返回状态，不因一条失败中断整批）
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchKind, setBatchKind] = useState<SeedKind>('domain')
@@ -77,10 +68,6 @@ function SeedsPanel({
   const seedsQuery = useQuery({
     queryKey: ['project-seeds', projectId],
     queryFn: () => projectApi.seeds(projectId),
-  })
-  const domainCountsQuery = useQuery({
-    queryKey: ['project-seed-domain-counts', projectId],
-    queryFn: () => projectApi.domainCounts(projectId),
   })
   const plansQuery = useQuery({
     queryKey: ['project-plans', projectId],
@@ -101,8 +88,6 @@ function SeedsPanel({
   })
 
   const seeds = seedsQuery.data?.data ?? []
-  const domainCounts = domainCountsQuery.data?.data?.items ?? []
-  const domainCountMap = new Map(domainCounts.map((d) => [d.seed_id, d.site_count]))
   const plans = plansQuery.data?.data ?? []
   const runs = runsQuery.data?.data ?? []
   const collectJobs = collectJobsQuery.data?.data?.items ?? []
@@ -191,71 +176,6 @@ function SeedsPanel({
     onError: fail('添加种子失败'),
   })
 
-  const deleteSeedMutation = useMutation({
-    mutationFn: (seedId: number) => projectApi.deleteSeed(seedId),
-    onSuccess: () => {
-      toast({ title: '种子已删除，关联计划一并移除' })
-      setSelectedSeedIds([])
-      invalidateMonitoring()
-    },
-    onError: fail('删除种子失败'),
-  })
-
-  const openRestartDialog = async (seed: Seed) => {
-    setRestartSeed(seed)
-    setRestartPreview(null)
-    setRestartInterval('24')
-    setRestartLoading(true)
-    try {
-      const res = await seedsApi.restartPreview(seed.id, {})
-      setRestartPreview(res.data ?? null)
-      if (res.data?.interval_hours) setRestartInterval(String(res.data.interval_hours))
-    } catch (e) {
-      toast({ title: '预览重建失败', description: (e as Error).message, variant: 'destructive' })
-      setRestartSeed(null)
-    } finally {
-      setRestartLoading(false)
-    }
-  }
-
-  const refreshRestartPreview = async () => {
-    if (!restartSeed) return
-    setRestartLoading(true)
-    try {
-      const res = await seedsApi.restartPreview(restartSeed.id, {
-        interval_hours: Math.max(1, Number(restartInterval) || 24),
-      })
-      setRestartPreview(res.data ?? null)
-    } catch (e) {
-      toast({ title: '预览重建失败', description: (e as Error).message, variant: 'destructive' })
-    } finally {
-      setRestartLoading(false)
-    }
-  }
-
-  const confirmRestart = async () => {
-    if (!restartSeed || !restartPreview) return
-    const ok = await confirm({
-      title: `重建「${restartSeed.value}」的监控计划？`,
-      description: `将删除 ${restartPreview.plans.length} 个计划、${restartPreview.runs} 个批次、${restartPreview.run_targets} 个执行单元，然后按每 ${restartPreview.interval_hours} 小时重建。`,
-      confirmText: '重建',
-      destructive: true,
-    })
-    if (!ok) return
-    setRestartLoading(true)
-    try {
-      await seedsApi.restart(restartSeed.id, restartPreview.token)
-      toast({ title: '监控计划已重建' })
-      setRestartSeed(null)
-      setRestartPreview(null)
-      invalidateMonitoring()
-    } catch (e) {
-      toast({ title: '重建失败', description: (e as Error).message, variant: 'destructive' })
-    } finally {
-      setRestartLoading(false)
-    }
-  }
-
   const submitBatch = async () => {
     const values = batchText
       .split(/\r?\n/)
@@ -323,17 +243,9 @@ function SeedsPanel({
     onError: fail('执行批次失败'),
   })
 
-  const seedColumns = buildSeedColumns({
-    domainCountMap,
-    planBySeedId: new Map(plans.map((p) => [p.seed_id, p])),
-    confirm,
-    deleteSeedMutation,
-    onRestart: (seed) => void openRestartDialog(seed),
-  })
   const planColumns = buildPlanColumns({ confirm, updatePlanMutation, triggerPlanMutation, deletePlanMutation })
   const runColumns = buildRunColumns({ executeRunMutation })
 
-  const seedsError = seedsQuery.isError || domainCountsQuery.isError
   const plansError = plansQuery.isError
   const runsError = runsQuery.isError
 
@@ -355,15 +267,6 @@ function SeedsPanel({
         </Button>
         <span className="mx-1 h-4 w-px shrink-0 bg-line" aria-hidden />
         <Button
-          type="primary"
-          size="small"
-          disabled={selectedSeedIds.length === 0}
-          loading={collectMutation.isPending && collectMutation.variables?.all !== true}
-          onClick={() => collectSelected(selectedSeedIds)}
-        >
-          收集{selectedSeedIds.length > 0 ? `（${selectedSeedIds.length}）` : ''}
-        </Button>
-        <Button
           size="small"
           loading={collectMutation.isPending && collectMutation.variables?.all === true}
           onClick={() => void collectAll()}
@@ -371,57 +274,9 @@ function SeedsPanel({
           全部收集
         </Button>
         <span className="ml-auto text-xs text-ink-5 tabular-nums">
-          {seedsError ? '—' : `${seeds.length} 个种子 · 可收集 ${collectableSeeds(seeds).length}`}
+          {`${seeds.length} 个种子 · 可收集 ${collectableSeeds(seeds).length}`}
         </span>
       </div>
-
-      <section className="space-y-2">
-        {seedsError && (
-          <ErrorPanel
-            error={seedsQuery.error ?? domainCountsQuery.error}
-            onRetry={() => {
-              seedsQuery.refetch()
-              domainCountsQuery.refetch()
-            }}
-            title="种子加载失败"
-          />
-        )}
-        {!seedsError && seedsQuery.isLoading ? (
-          <div className="space-y-2 px-1 py-1" aria-busy="true">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-4 w-2/3 animate-pulse rounded bg-s4 motion-reduce:animate-none" aria-hidden />
-            ))}
-          </div>
-        ) : !seedsError && seeds.length === 0 ? (
-          <EmptyState
-            icon={Radar}
-            title="还没有种子"
-            description="种子决定持续采集的范围；添加域名、公司(ICP) 或证书组织后即可发起收集。"
-            actions={
-              <button type="button" className={secondaryBtn} onClick={() => setSeedOpen(true)}>
-                添加种子
-              </button>
-            }
-          />
-        ) : !seedsError ? (
-          <TableFrame>
-            <div className={flushTableCls}>
-              <Table<Seed>
-                size="small"
-                columns={seedColumns}
-                dataSource={seeds}
-                rowKey="id"
-                rowSelection={{
-                  selectedRowKeys: selectedSeedIds,
-                  onChange: (keys) => setSelectedSeedIds(keys.map(Number).filter((n) => Number.isFinite(n))),
-                  columnWidth: 48,
-                }}
-                pagination={{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }}
-              />
-            </div>
-          </TableFrame>
-        ) : null}
-      </section>
 
       {collectJobs.length > 0 && (
         <section className="space-y-2">
@@ -559,59 +414,6 @@ function SeedsPanel({
           })
         }
       />
-
-      {/* 种子重建计划：预览影响面 → 确认执行（一次性 token，15 分钟有效） */}
-      <Modal
-        open={restartSeed !== null}
-        onCancel={() => {
-          setRestartSeed(null)
-          setRestartPreview(null)
-        }}
-        title={restartSeed ? `重建监控计划 · ${restartSeed.value}` : '重建监控计划'}
-        width={560}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button
-              onClick={() => {
-                setRestartSeed(null)
-                setRestartPreview(null)
-              }}
-            >
-              取消
-            </Button>
-            <Button onClick={refreshRestartPreview} loading={restartLoading}>
-              重新预览
-            </Button>
-            <Button type="primary" danger disabled={!restartPreview} loading={restartLoading} onClick={confirmRestart}>
-              确认重建
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground">间隔（小时）</span>
-            <Input
-              className="w-28"
-              type="number"
-              min={1}
-              max={720}
-              value={restartInterval}
-              onChange={(e) => setRestartInterval(e.target.value)}
-            />
-            <span className="text-muted-foreground text-xs">调整后点「重新预览」刷新影响面</span>
-          </div>
-          {restartPreview && (
-            <div className="rounded-md border bg-muted/20 p-3 text-sm">
-              <p className="text-muted-foreground mb-1 text-xs">预览（一次性 token 已生成，15 分钟内有效）：</p>
-              <p>
-                将删除 <b>{restartPreview.plans.length}</b> 个计划、<b>{restartPreview.runs}</b> 个批次、
-                <b> {restartPreview.run_targets}</b> 个执行单元，然后按每 <b>{restartPreview.interval_hours}</b> 小时重建。
-              </p>
-            </div>
-          )}
-        </div>
-      </Modal>
 
       {/* 批量添加种子：每行一个值，逐条入库（重复/非法不中断整批） */}
       <Modal
@@ -814,10 +616,10 @@ export default function TargetsTab({
         onChange={onSubChange}
         options={TARGETS_SUBS}
       />
-      {sub === 'seeds' ? (
+      {sub === 'targets' ? (
+        <TargetsPanel projectId={projectId} />
+      ) : sub === 'seeds' ? (
         <SeedsPanel projectId={projectId} cycleDays={cycleDays} onChanged={onChanged} />
-      ) : sub === 'candidates' ? (
-        <DiscoveryCandidatesPanel projectId={projectId} />
       ) : sub === 'enterprise' ? (
         <EnterprisePanel projectId={projectId} />
       ) : (

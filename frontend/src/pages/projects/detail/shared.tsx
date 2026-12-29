@@ -22,7 +22,7 @@ export const regionLabel = (region: string) => {
 /** 详情页页签键（写 ?tab=）与子分段键（写 ?sub=） */
 export type DetailTab = 'assets' | 'domains' | 'endpoints' | 'ports' | 'vulns' | 'targets' | 'events'
 export type AssetsSub = 'sites' | 'service' | 'cert' | 'fileleak' | 'cip' | 'statfinger' | 'wih'
-export type TargetsSub = 'seeds' | 'candidates' | 'enterprise' | 'github'
+export type TargetsSub = 'targets' | 'seeds' | 'candidates' | 'enterprise' | 'github'
 
 export const DETAIL_TABS: { value: DetailTab; label: string }[] = [
   { value: 'assets', label: '资产' },
@@ -45,8 +45,8 @@ export const ASSETS_SUBS: { value: AssetsSub; label: string }[] = [
 ]
 
 export const TARGETS_SUBS: { value: TargetsSub; label: string }[] = [
-  { value: 'seeds', label: '种子与计划' },
-  { value: 'candidates', label: '候选' },
+  { value: 'targets', label: '采集目标' },
+  { value: 'seeds', label: '计划与批次' },
   { value: 'enterprise', label: '企业采集' },
   { value: 'github', label: 'GitHub 监控' },
 ]
@@ -58,7 +58,9 @@ export function parseAssetsSub(raw: string | null): AssetsSub {
   return ASSETS_SUBS.some((t) => t.value === raw) ? (raw as AssetsSub) : 'sites'
 }
 export function parseTargetsSub(raw: string | null): TargetsSub {
-  return TARGETS_SUBS.some((t) => t.value === raw) ? (raw as TargetsSub) : 'seeds'
+  // 旧深链 ?sub=candidates 并入合并表；?sub=seeds 保留「计划与批次」
+  if (raw === 'candidates') return 'targets'
+  return TARGETS_SUBS.some((t) => t.value === raw) ? (raw as TargetsSub) : 'targets'
 }
 
 /** 次按钮（UI-DESIGN §5.1：底 surface.1、描边 line、字 ink.3、高 28） */

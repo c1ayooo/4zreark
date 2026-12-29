@@ -13,7 +13,7 @@
 3. **可信度贴着内容显示。** AI 产出必带 `AI` 标识；成熟度、校验结论、投毒风险直接挂在标题旁和数据行里，不用点进去找。
 4. **代码是一等公民。** PoC / YAML / HTTP 是主要阅读对象：等宽、行号、软换行、可复制、默认只读。
 5. **默认安全。** 复制、导出、跳转都是显式动作；平台自身不执行任何 PoC，不自动发起任何探测（§9）。
-6. **暗色是唯一主题。** 原型只有暗色，不做亮色切换。
+6. **主题：暗色为默认，亮色等价。** 页头 ThemeMenu 快捷明/暗切换（2026-12-29 用户拍板）：亮色＝冷白纸面 #f2f5f9＋白卡片，语义令牌复用；`localStorage['aspect-theme']` 持久化、首帧 boot 防闪烁；默认仍是暗色。
 
 ## 2. 设计令牌
 
@@ -996,6 +996,8 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
   其余段紧凑列表；段内条目点击跳资产搜索对应页签（带目标筛选）。
 - **状态**：打开先整架骨架；单段数据失败在该段内给重试，不拖垮其它段。
 
+**「采集目标」页签（2026-12-29 合并）**：详情页直接内嵌 `/collection` 的 `TargetsPanel`（带 `project_id` 过滤），种子 / 企业候选 / 发现候选同一合并表、同一写入口（`hooks/useSeedWrite`）；其余子分段为 计划与批次（旧 SeedsPanel 去掉重复的种子表，保留计划 / 批次 / 新建 / 批量）、企业采集、GitHub 监控；旧「候选」子分段并入合并表（`?sub=candidates` → `targets`）。「采集中」徽标改由 collection-overview 的 `running` 驱动：任一阶段进行中 → 采集中，否则不显示；显式暂停 → 已暂停（原先读 `project.collection_paused`，不显式暂停就恒为采集中）。
+
 ### 6.12 资产组列表与详情 `/projects`、`/projects/:id`（🔶 P2；集团层见 arl-baseline §2 asset_group 行）
 
 - **集团筛选面板**（列表页 `/projects` 左侧，✅ 2026-12-27 实现）：`全部资产组 / 未归集 / 各集团`，
@@ -1559,6 +1561,8 @@ custom 格式 ＋ 文件卷 config/dicts、pocs、configs，`internal/backup` �
   选中方式（信号匹配 / 手动指定）＋ 命中的信号；无匹配时显示「未匹配到技能，按通用判定」。该段读判定
   记录落库的 `skills_used`，历史判定回看显示当时的技能，不随技能库后续改动漂移；没有这份记录的判定
   （功能上线前判的）同样显示未匹配。
+
+**可见性≠操作权限（2026-12-29 用户拍板）**：后四个页签对所有登录角色可见（此前按 ROLE_OPS 隐藏，user/viewer 只剩合并表）；写动作仍按 `seed:write` / `digital:write` / `asset:write`，后端只读接口放宽为 `RequireAnyPermission("digital:read","asset:read")`（viewer/user 也只有 asset:read，故可见；admin/operator 无变化）。
 
 ### 6.24 采集目标 `/collection`（✅ 2026-12-28 实现；信息收集「采集」工作区，单成员工作区；接口契约见 [contracts/collection-targets.md](contracts/collection-targets.md)）
 

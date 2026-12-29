@@ -911,7 +911,7 @@ func registerSourcesRoutes(protected *gin.RouterGroup) {
 	// 数字资产名单与本地文档导入（v4 §14）：名单与站点库解耦
 	assessmentHandler := api.NewAssessmentHandler()
 	digitalHandler := api.NewDigitalHandler()
-	protected.GET("/digital-assets", middleware.RequirePermission("digital:read"), digitalHandler.ListDigitalAssets)
+	protected.GET("/digital-assets", middleware.RequireAnyPermission("digital:read", "asset:read"), digitalHandler.ListDigitalAssets)
 	protected.POST("/digital-assets/preview", middleware.RequirePermission("digital:write"), digitalHandler.PreviewDigitalAssets)
 	protected.POST("/digital-assets/commit", middleware.RequirePermission("digital:write"), digitalHandler.CommitDigitalImport)
 	protected.DELETE("/digital-assets/:id", middleware.RequirePermission("digital:write"), digitalHandler.DeleteDigitalAsset)
@@ -929,10 +929,10 @@ func registerSourcesRoutes(protected *gin.RouterGroup) {
 
 	// 企业身份线索（v4 功能域 15）：手工维护 + 数据源采集 + 与 APP 名单对齐
 	enterpriseHandler := api.NewEnterpriseHandler()
-	protected.GET("/enterprise-entities", middleware.RequirePermission("digital:read"), enterpriseHandler.List)
-	protected.GET("/enterprise-entities/providers", middleware.RequirePermission("digital:read"), enterpriseHandler.Providers)
+	protected.GET("/enterprise-entities", middleware.RequireAnyPermission("digital:read", "asset:read"), enterpriseHandler.List)
+	protected.GET("/enterprise-entities/providers", middleware.RequireAnyPermission("digital:read", "asset:read"), enterpriseHandler.Providers)
 	// 深度采集硬上限（层级/节点）：GET 读当前值，PUT 热更新（保存即生效）
-	protected.GET("/enterprise-entities/settings", middleware.RequirePermission("digital:read"), enterpriseHandler.GetSettings)
+	protected.GET("/enterprise-entities/settings", middleware.RequireAnyPermission("digital:read", "asset:read"), enterpriseHandler.GetSettings)
 	protected.PUT("/enterprise-entities/settings", middleware.RequirePermission("digital:write"), enterpriseHandler.UpdateSettings)
 	protected.POST("/enterprise-entities", middleware.RequirePermission("digital:write"), enterpriseHandler.Upsert)
 	protected.POST("/enterprise-entities/import", middleware.RequirePermission("digital:write"), enterpriseHandler.Import)
@@ -956,8 +956,8 @@ func registerSourcesRoutes(protected *gin.RouterGroup) {
 	// 工信部 ICP 官方查询（异步单 worker + 全局限速，独立队列）
 	icpHandler := api.NewICPHandler()
 	protected.POST("/icp/queries", middleware.RequirePermission("run:execute"), icpHandler.Enqueue)
-	protected.GET("/icp/queries", middleware.RequirePermission("digital:read"), icpHandler.List)
-	protected.GET("/icp/queries/:id", middleware.RequirePermission("digital:read"), icpHandler.Get)
+	protected.GET("/icp/queries", middleware.RequireAnyPermission("digital:read", "asset:read"), icpHandler.List)
+	protected.GET("/icp/queries/:id", middleware.RequireAnyPermission("digital:read", "asset:read"), icpHandler.Get)
 	protected.POST("/icp/queries/:id/cancel", middleware.RequirePermission("run:execute"), icpHandler.Cancel)
 	// 备案结果回灌种子：把 icp_filings 里的域名变成 domain 种子 + 监控计划，
 	// 补上「查完就停」的断点。写种子，因此用 seed:write。
