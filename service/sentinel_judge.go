@@ -138,8 +138,9 @@ func NewSentinelJudge(cfg config.SentinelConfig, llmCfg config.LLMConfig) *Senti
 // 重建，判定继续拿旧密钥请求，直到模型名、终结点变化或进程重启。
 func llmFingerprint(cfg config.LLMConfig) string {
 	sum := sha256.Sum256([]byte(cfg.APIKey))
-	return fmt.Sprintf("%s|%s|%x|%g|%d|%d",
-		cfg.BaseURL, cfg.Model, sum[:8], cfg.Temperature, cfg.MaxTokens, cfg.TimeoutSeconds)
+	headerJSON, _ := json.Marshal(cfg.ExtraHeaders) // map 键由 encoding/json 稳定排序
+	return fmt.Sprintf("%s|%s|%x|%g|%d|%d|%s",
+		cfg.BaseURL, cfg.Model, sum[:8], cfg.Temperature, cfg.MaxTokens, cfg.TimeoutSeconds, headerJSON)
 }
 
 // currentEvaluator 返回当前配置对应的评测器；配置变了就地重建。

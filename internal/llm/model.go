@@ -60,11 +60,51 @@ func newChatModel(ctx context.Context, cfg config.LLMConfig, jsonMode bool) (mod
 	if err != nil {
 		return nil, ErrPermanent
 	}
+	var base model.BaseChatModel = cm
+	headers := cfg.ExtraHeaders
+	if isOpenCodeGoEndpoint(cfg.BaseURL) {
+		// OpenCode Go 套餐网关要求 x-opencode-session 做路由；页面可改，
+		// 未显式配置时用平台级稳定标识补齐，覆盖对话、判定与情报研判。
+		headers = cloneHeaders(headers)
+		if headers["x-opencode-session"] == "" {
+			headers["x-opencode-session"] = "4zreark"
+		}
+	}
+	if len(headers) > 0 {
+		base = &extraHeaderModel{base: base, headers: headers}
+	}
 	// 重试仍在 eino 抽象内：包装的是 model.BaseChatModel，图外无需感知。
 	if cfg.MaxRetries > 0 {
-		return &retryModel{base: cm, maxRetries: cfg.MaxRetries, baseDelay: time.Second}, nil
+		return &retryModel{base: base, maxRetries: cfg.MaxRetries, baseDelay: time.Second}, nil
 	}
-	return cm, nil
+	return base, nil
+}
+
+func cloneHeaders(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func isOpenCodeGoEndpoint(baseURL string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(baseURL)), "/inference/go/")
+}
+
+type extraHeaderModel struct {
+	base    model.BaseChatModel
+	headers map[string]string
+}
+
+func (m *extraHeaderModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	opts = append(opts, einoopenai.WithExtraHeader(m.headers))
+	return m.base.Generate(ctx, input, opts...)
+}
+
+func (m *extraHeaderModel) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	opts = append(opts, einoopenai.WithExtraHeader(m.headers))
+	return m.base.Stream(ctx, input, opts...)
 }
 
 // retryModel 只对可重试错误（限流/5xx/网络）做指数退避。

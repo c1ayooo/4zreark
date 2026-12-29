@@ -13,6 +13,8 @@ export interface LLMSettingsView {
   temperature: number
   max_tokens: number
   timeout_seconds: number
+  /** 额外请求头；OpenCode Go 用于 x-opencode-session，其它厂家按需覆盖 */
+  extra_headers?: Record<string, string>
   /**
    * 工具调用能力探测结论（三态）：
    *   true=支持（对话可走工具循环）；false=不支持（对话退回纯文本）；null=尚未探测。
@@ -61,6 +63,8 @@ export interface LLMSettingsInput {
   temperature?: number
   max_tokens?: number
   timeout_seconds?: number
+  /** 可选额外请求头；省略保留已存值，传 {} 清空 */
+  extra_headers?: Record<string, string>
   /**
    * 按用途覆盖（chat / intel_report / pipeline）。
    * 后端语义：省略＝保留既有覆盖不动；传入＝按三键整体替换——

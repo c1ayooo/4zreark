@@ -812,8 +812,8 @@ func TestChatToolsetScopeFilter(t *testing.T) {
 			t.Errorf("目录工具 %s 不在注册表（名称漂移）", def.Name)
 		}
 	}
-	if len(chatEntryTools) != 30 {
-		t.Errorf("静态目录应为 30 个（14＋10＋5＋1），实际 %d", len(chatEntryTools))
+	if len(chatEntryTools) != 31 {
+		t.Errorf("静态目录应为 31 个（15＋10＋5＋1），实际 %d", len(chatEntryTools))
 	}
 }
 

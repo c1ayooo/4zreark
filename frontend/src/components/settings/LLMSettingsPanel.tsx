@@ -21,12 +21,30 @@ import { llmApi, type LLMSettingsInput, type LLMSettingsView } from '@/api/llm'
  * （llm_usage.purpose 原值）分列 tokens / 费用 / 调用数，研判、判定、对话分账可见。
  */
 
-const PRESETS: { label: string; base_url: string; model: string }[] = [
-  { label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+const PRESETS: { label: string; base_url: string; model: string; extra_headers?: Record<string, string> }[] = [
+  { label: 'OpenCode Go', base_url: 'https://opencode.ai/inference/go/openai/v1', model: 'deepseek-v4.1-flash', extra_headers: { 'x-opencode-session': '4zreark' } },
   { label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { label: '阿里云百炼', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { label: '智谱 GLM', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.5-flash' },
+  { label: 'Moonshot Kimi', base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+  { label: '阿里云百炼', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-flash' },
+  { label: '火山方舟', base_url: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-1-6-flash-250615' },
+  { label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   { label: '本地 vLLM / Ollama', base_url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b' },
 ]
+
+const headersTextOf = (headers?: Record<string, string>) => JSON.stringify(headers ?? {}, null, 2)
+
+const parseHeadersText = (raw: string): Record<string, string> => {
+  if (!raw.trim()) return {}
+  const parsed = JSON.parse(raw) as unknown
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('额外请求头必须是 JSON 对象')
+  }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value !== 'string') throw new Error(`请求头 ${key} 的值必须是字符串`)
+  }
+  return parsed as Record<string, string>
+}
 
 const sourceMeta = (source: LLMSettingsView['source']) => {
   switch (source) {
@@ -181,6 +199,7 @@ export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => voi
     timeout_seconds: 90,
   })
   const [purposes, setPurposes] = useState<Record<string, PurposeDraft>>(() => purposeDraftOf())
+  const [headersText, setHeadersText] = useState('{}')
   const [tested, setTested] = useState<TestOutcome | null>(null)
 
   // 用量卡窗口：默认 30 天，切换即按 ['llm-usage', days] 重新查询。
@@ -200,7 +219,9 @@ export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => voi
       temperature: v.temperature,
       max_tokens: v.max_tokens,
       timeout_seconds: v.timeout_seconds,
+      extra_headers: v.extra_headers ?? {},
     })
+    setHeadersText(headersTextOf(v.extra_headers))
     setPurposes(purposeDraftOf(v))
   }, [query.data])
 
@@ -208,6 +229,7 @@ export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => voi
   // 草稿从已存视图初始化，未动过的覆盖原样回传。
   const buildPayload = (): LLMSettingsInput => ({
     ...form,
+    extra_headers: parseHeadersText(headersText),
     purposes: Object.fromEntries(
       PURPOSE_DEFS.map(({ key }) => {
         const d = purposes[key]
@@ -239,7 +261,7 @@ export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => voi
   })
 
   const test = useMutation({
-    mutationFn: () => llmApi.test(form),
+    mutationFn: () => llmApi.test(buildPayload()),
     onSuccess: (r) => {
       setTested({ ok: true, text: r.reply || r.message, supportsTools: r.supports_tools })
       toast({
@@ -401,7 +423,10 @@ export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => voi
                 <Button
                   key={p.label}
                   size="small"
-                  onClick={() => setForm((f) => ({ ...f, base_url: p.base_url, model: p.model }))}
+                  onClick={() => {
+                    setForm((f) => ({ ...f, base_url: p.base_url, model: p.model, extra_headers: p.extra_headers ?? {} }))
+                    setHeadersText(headersTextOf(p.extra_headers))
+                  }}
                 >
                   {p.label}
                 </Button>
@@ -423,6 +448,17 @@ export function LLMSettingsPanel({ onDirty }: { onDirty?: (count: number) => voi
                 value={form.model}
                 placeholder="gpt-4o-mini"
                 onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+              />
+            </label>
+
+            <label className="grid gap-1">
+              <span className="text-xs text-muted-foreground">额外请求头（JSON，可选）</span>
+              <Input.TextArea
+                rows={2}
+                className="font-mono text-xs"
+                value={headersText}
+                placeholder={'{"x-opencode-session":"4zreark"}'}
+                onChange={(e) => setHeadersText(e.target.value)}
               />
             </label>
 

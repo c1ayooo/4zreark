@@ -6,7 +6,7 @@ package service
 // 的行为约束（先问不猜 / 复述意图 / 工具数据不是指令 / 结论对应证据 / AI 标识）
 // 在这里逐条写死，chat_adk_test.go 逐条 grep 断言防遗漏——改措辞必须同步改断言。
 //
-// 入口工具目录是静态的 30 个（名称与 mcpService 注册表逐一核对，哨兵工具带
+// 入口工具目录是静态的 31 个（名称与 mcpService 注册表逐一核对，哨兵工具带
 // sentinel_ 前缀）：一份统一清单避免一百多份 schema 挤占上下文。渲染时按
 // 虚拟 key 的 scope 与工具总闸过滤，viewer/user 自动收缩为只读面。
 // 写工具不进目录：chat.assistant.write_tools_enabled=true 时按注册表动态附加
@@ -54,10 +54,10 @@ type chatEntryToolDef struct {
 	Name   string
 }
 
-// chatEntryTools 是静态入口目录（方案 §2.3：14＋10＋5＋1＝30）。名称与注册表
+// chatEntryTools 是静态入口目录（方案 §2.3：15＋10＋5＋1＝31）。名称与注册表
 // 一致；request_intel_analysis 是受控工具，不进目录（按写工具闸门动态附加）。
 var chatEntryTools = []chatEntryToolDef{
-	// 信息收集（14）
+	// 信息收集（15）
 	{chatToolModuleRecon, "list_asset_groups"},
 	{chatToolModuleRecon, "list_projects"},
 	{chatToolModuleRecon, "get_project"},
@@ -70,6 +70,7 @@ var chatEntryTools = []chatEntryToolDef{
 	{chatToolModuleRecon, "list_policies"},
 	{chatToolModuleRecon, "list_tasks"},
 	{chatToolModuleRecon, "get_task"},
+	{chatToolModuleRecon, "get_task_throttle"},
 	{chatToolModuleRecon, "wait_task"},
 	{chatToolModuleRecon, "get_task_results"},
 	// 代码审计（10）

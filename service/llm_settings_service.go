@@ -86,14 +86,15 @@ type llmPurposeOverride struct {
 
 // llmSettingsRecord 是落库形态（JSON），密钥为密文。
 type llmSettingsRecord struct {
-	BaseURL        string    `json:"base_url"`
-	Model          string    `json:"model"`
-	APIKey         string    `json:"api_key"`
-	Temperature    float64   `json:"temperature"`
-	MaxTokens      int       `json:"max_tokens"`
-	TimeoutSeconds int       `json:"timeout_seconds"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	UpdatedBy      string    `json:"updated_by"`
+	BaseURL        string            `json:"base_url"`
+	Model          string            `json:"model"`
+	APIKey         string            `json:"api_key"`
+	Temperature    float64           `json:"temperature"`
+	MaxTokens      int               `json:"max_tokens"`
+	TimeoutSeconds int               `json:"timeout_seconds"`
+	ExtraHeaders   map[string]string `json:"extra_headers,omitempty"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+	UpdatedBy      string            `json:"updated_by"`
 	// Purposes 按用途覆盖；键必须是 llmPurposeKeys 之一（保存入口校验）。
 	Purposes map[string]*llmPurposeOverride `json:"purposes,omitempty"`
 	// SupportsTools 工具调用能力探测结论：nil=未探测，探测时间随值落库。
@@ -116,13 +117,14 @@ type LLMPurposeView struct {
 
 // LLMSettingsView 是给前端的视图：密钥不出库，只回「是否已配置 + 掩码」。
 type LLMSettingsView struct {
-	BaseURL          string  `json:"base_url"`
-	Model            string  `json:"model"`
-	APIKeyConfigured bool    `json:"api_key_configured"`
-	APIKeyMasked     string  `json:"api_key_masked"`
-	Temperature      float64 `json:"temperature"`
-	MaxTokens        int     `json:"max_tokens"`
-	TimeoutSeconds   int     `json:"timeout_seconds"`
+	BaseURL          string            `json:"base_url"`
+	Model            string            `json:"model"`
+	APIKeyConfigured bool              `json:"api_key_configured"`
+	APIKeyMasked     string            `json:"api_key_masked"`
+	Temperature      float64           `json:"temperature"`
+	MaxTokens        int               `json:"max_tokens"`
+	TimeoutSeconds   int               `json:"timeout_seconds"`
+	ExtraHeaders     map[string]string `json:"extra_headers,omitempty"`
 	// SupportsTools: true=支持工具调用（对话可走工具循环）；false=不支持（纯文本降级）；
 	// nil=尚未探测（对话路径会就地轻量补测）。
 	SupportsTools *bool            `json:"supports_tools"`
@@ -136,13 +138,14 @@ type LLMSettingsView struct {
 // LLMSettingsInput 是保存入参。APIKey 为空表示「保持原密钥不变」，
 // ClearKey=true 才清空（避免误把空输入当成清空）。
 type LLMSettingsInput struct {
-	BaseURL        string  `json:"base_url"`
-	Model          string  `json:"model"`
-	APIKey         string  `json:"api_key"`
-	ClearKey       bool    `json:"clear_key"`
-	Temperature    float64 `json:"temperature"`
-	MaxTokens      int     `json:"max_tokens"`
-	TimeoutSeconds int     `json:"timeout_seconds"`
+	BaseURL        string            `json:"base_url"`
+	Model          string            `json:"model"`
+	APIKey         string            `json:"api_key"`
+	ClearKey       bool              `json:"clear_key"`
+	Temperature    float64           `json:"temperature"`
+	MaxTokens      int               `json:"max_tokens"`
+	TimeoutSeconds int               `json:"timeout_seconds"`
+	ExtraHeaders   map[string]string `json:"extra_headers,omitempty"`
 	// Purposes: nil=保留既有用途覆盖不动；非 nil=整体替换（逐用途密钥三态同全局）。
 	Purposes map[string]LLMPurposeInput `json:"purposes,omitempty"`
 }
@@ -266,6 +269,7 @@ func GetLLMSettings(ctx context.Context) (*LLMSettingsView, error) {
 			Temperature:      rec.Temperature,
 			MaxTokens:        rec.MaxTokens,
 			TimeoutSeconds:   rec.TimeoutSeconds,
+			ExtraHeaders:     rec.ExtraHeaders,
 			SupportsTools:    rec.SupportsTools,
 			Purposes:         purposes,
 			Source:           "db",
@@ -298,6 +302,7 @@ func GetLLMSettings(ctx context.Context) (*LLMSettingsView, error) {
 		Temperature:      cfg.Temperature,
 		MaxTokens:        cfg.MaxTokens,
 		TimeoutSeconds:   cfg.TimeoutSeconds,
+		ExtraHeaders:     cfg.ExtraHeaders,
 		Purposes:         []LLMPurposeView{},
 		Source:           source,
 	}, nil
@@ -329,6 +334,11 @@ func SaveLLMSettings(ctx context.Context, in LLMSettingsInput, operator string) 
 		TimeoutSeconds: in.TimeoutSeconds,
 		UpdatedAt:      time.Now(),
 		UpdatedBy:      operator,
+	}
+	if in.ExtraHeaders != nil {
+		rec.ExtraHeaders = in.ExtraHeaders
+	} else if found {
+		rec.ExtraHeaders = old.ExtraHeaders
 	}
 	// 密钥三态：显式清空 / 传了新值 → 重新加密 / 留空 → 沿用旧密文。
 	switch {
@@ -421,6 +431,9 @@ func EffectiveLLMConfig(ctx context.Context, fallback config.LLMConfig) config.L
 	}
 	if rec.TimeoutSeconds > 0 {
 		out.TimeoutSeconds = rec.TimeoutSeconds
+	}
+	if rec.ExtraHeaders != nil {
+		out.ExtraHeaders = rec.ExtraHeaders
 	}
 	out.Normalize()
 	return out

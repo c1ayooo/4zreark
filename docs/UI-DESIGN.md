@@ -1354,7 +1354,7 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
 
 | 域 | ARL 域 key | 含现有面板（子区） |
 | --- | --- | --- |
-| 情报凭据 | `intel` | 第三方引擎（FOFA / Hunter / Quake / SecurityTrails 平台级 Key）· GitHub 凭据（仓库访问令牌＋检索 Token 池两卡）· 数据源会话（测绘引擎会话托管）· 模型接入（LLM，全局配置 ＋「按用途覆盖」编辑区：对话 / 情报研判 / 流水线判定三用途各自「跟随全局」开关，关闭后可整段覆盖 Base URL / 模型 / API Key / 温度 / max tokens / 超时，留空字段逐项沿用全局；✅ 2026-12-28，对应 `service/llm_settings_service.go` 的 `llmPurposeKeys` 与 `EffectiveLLMConfigFor`，三链路消费点：对话 `chat_session_service.go` / 研判 `intel_report_service.go` / 流水线 `effectivePipelineLLMConfig`）· 对话助手（写工具闸门 ＋ 每日额度，✅ 2026-12-28，§6.24 / §8「对话模块事件与开关文案」；接口 `GET/PUT /api/chat/settings`，settings:write 门禁） |
+| 情报凭据 | `intel` | 第三方引擎（FOFA / Hunter / Quake / SecurityTrails 平台级 Key）· GitHub 凭据（仓库访问令牌＋检索 Token 池两卡）· 数据源会话（测绘引擎会话托管）· 模型接入（LLM，厂家快捷填充：OpenCode Go / DeepSeek / 智谱 GLM / Moonshot Kimi / 阿里云百炼 / 火山方舟 / OpenAI / 本地 vLLM；额外请求头 JSON 可选，OpenCode Go 自动带 `x-opencode-session`。全局配置 ＋「按用途覆盖」编辑区：对话 / 情报研判 / 流水线判定三用途各自「跟随全局」开关，关闭后可整段覆盖 Base URL / 模型 / API Key / 温度 / max tokens / 超时，留空字段逐项沿用全局；对应 `service/llm_settings_service.go` 的 `llmPurposeKeys` 与 `EffectiveLLMConfigFor`，三链路消费点：对话 `chat_session_service.go` / 研判 `intel_report_service.go` / 流水线 `effectivePipelineLLMConfig`）· 对话助手（写工具闸门 ＋ 每日额度，§6.24 / §8「对话模块事件与开关文案」；接口 `GET/PUT /api/chat/settings`，settings:write 门禁） |
 | 代理与红线 | `egress_guardrails` | 代理池（§6.20，替代现「网络代理」页签）· 禁扫红线（现「扫描安全」面板的 `scanner.deny_domain_suffixes` / `deny_cidrs` 与 nuclei 禁扫清单只读区） |
 | 扫描与武器库 | `scanning_arsenal` | 危险能力开关（现「扫描安全」面板拆出：站点截图；弱口令扫描开关 §6.15 落地后同归此域；在线调试 `pocs.debug_enabled` §6.18 落地后同归此域）。并发热调不设独立面板——入口在节点页与队列页（§6.22） |
 | 告警与回调 | `notifications` | 全局通知（通知渠道 / 通知对象 / 发送历史，系统级广播，§6.4） |

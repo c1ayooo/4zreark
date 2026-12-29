@@ -208,16 +208,17 @@ type SentinelAutoArtifactsConfig struct {
 // LLMConfig 是 OpenAI 兼容端点的接入参数。
 // APIKey 不写在 yaml 里：由 APIKeyEnv 指定的变量名在启动时解析。
 type LLMConfig struct {
-	BaseURL             string  `mapstructure:"base_url"`
-	APIKey              string  `mapstructure:"api_key"`
-	APIKeyEnv           string  `mapstructure:"api_key_env"`
-	Model               string  `mapstructure:"model"`
-	TimeoutSeconds      int     `mapstructure:"timeout_seconds"`
-	MaxRetries          int     `mapstructure:"max_retries"`
-	Temperature         float64 `mapstructure:"temperature"`
-	MaxTokens           int     `mapstructure:"max_tokens"`
-	PromptCostPer1K     float64 `mapstructure:"prompt_cost_per_1k"`
-	CompletionCostPer1K float64 `mapstructure:"completion_cost_per_1k"`
+	BaseURL             string            `mapstructure:"base_url"`
+	APIKey              string            `mapstructure:"api_key"`
+	APIKeyEnv           string            `mapstructure:"api_key_env"`
+	Model               string            `mapstructure:"model"`
+	TimeoutSeconds      int               `mapstructure:"timeout_seconds"`
+	MaxRetries          int               `mapstructure:"max_retries"`
+	Temperature         float64           `mapstructure:"temperature"`
+	MaxTokens           int               `mapstructure:"max_tokens"`
+	ExtraHeaders        map[string]string `mapstructure:"extra_headers" json:"extra_headers,omitempty"`
+	PromptCostPer1K     float64           `mapstructure:"prompt_cost_per_1k"`
+	CompletionCostPer1K float64           `mapstructure:"completion_cost_per_1k"`
 }
 
 // Normalize 补齐哨兵配置的默认值，避免各处重复判空。
