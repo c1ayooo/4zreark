@@ -137,40 +137,106 @@ func (s *DynamicSemaphore) Release() {
 // RuntimeThrottle 持有任务级共享旋钮与已创建的信号量。API 更新任务快照后，
 // executor 调 Set，已经运行的模块在下一个目标/工具进程上使用新值。
 type RuntimeThrottle struct {
-	mu       sync.RWMutex
-	values   ThrottleValues
-	gate     ToolGate
-	semMu    sync.Mutex
-	sems     map[string]*DynamicSemaphore
-	selector map[string]func(ThrottleValues) int
+	mu        sync.RWMutex
+	base      ThrottleValues
+	values    ThrottleValues
+	loadScale float64
+	gate      ToolGate
+	semMu     sync.Mutex
+	sems      map[string]*DynamicSemaphore
+	selector  map[string]func(ThrottleValues) int
 }
 
 func NewRuntimeThrottle(values ThrottleValues, gate ToolGate) *RuntimeThrottle {
+	values = values.normalized()
 	return &RuntimeThrottle{
-		values:   values.normalized(),
-		gate:     gate,
-		sems:     make(map[string]*DynamicSemaphore),
-		selector: make(map[string]func(ThrottleValues) int),
+		base:      values,
+		values:    values,
+		loadScale: 1,
+		gate:      gate,
+		sems:      make(map[string]*DynamicSemaphore),
+		selector:  make(map[string]func(ThrottleValues) int),
 	}
 }
 
+// Snapshot 是包含自动负载倍率的实际生效值。
 func (t *RuntimeThrottle) Snapshot() ThrottleValues {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.values
 }
 
-func (t *RuntimeThrottle) Set(values ThrottleValues) {
-	values = values.normalized()
-	t.mu.Lock()
-	t.values = values
-	t.mu.Unlock()
+// BaseSnapshot 是人工/任务配置基值；轮询同步必须比它，否则自动降档会被误当成人工变更。
+func (t *RuntimeThrottle) BaseSnapshot() ThrottleValues {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.base
+}
 
+func scaledInt(n int, scale float64) int {
+	if n <= 0 {
+		return n
+	}
+	n = int(float64(n) * scale)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func scaledDelay(n int, scale float64) int {
+	if n <= 0 || scale >= 1 {
+		return n
+	}
+	return int(float64(n) / scale)
+}
+
+func scaleThrottleValues(base ThrottleValues, scale float64) ThrottleValues {
+	if scale >= 1 {
+		return base
+	}
+	out := base
+	out.RatePerSec = scaledInt(base.RatePerSec, scale)
+	out.ModuleConcurrency = scaledInt(base.ModuleConcurrency, scale)
+	out.TargetDelayMs = scaledDelay(base.TargetDelayMs, scale)
+	out.HostConcurrency = scaledInt(base.HostConcurrency, scale)
+	out.ToolProcessLimit = scaledInt(base.ToolProcessLimit, scale)
+	out.ToolThreads = scaledInt(base.ToolThreads, scale)
+	out.FingerprintConcurrency = scaledInt(base.FingerprintConcurrency, scale)
+	out.FingerprintDelayMs = scaledDelay(base.FingerprintDelayMs, scale)
+	return out
+}
+
+func (t *RuntimeThrottle) updateSemaphores() {
 	t.semMu.Lock()
 	defer t.semMu.Unlock()
+	values := t.Snapshot()
 	for key, sem := range t.sems {
 		sem.SetLimit(t.selector[key](values))
 	}
+}
+
+func (t *RuntimeThrottle) Set(values ThrottleValues) {
+	t.mu.Lock()
+	t.base = values.normalized()
+	t.values = scaleThrottleValues(t.base, t.loadScale)
+	t.mu.Unlock()
+	t.updateSemaphores()
+}
+
+// SetLoadScale 只改自动倍率，保留 base；负载恢复后能精确回到人工配置。
+func (t *RuntimeThrottle) SetLoadScale(scale float64) {
+	if scale <= 0 {
+		scale = 0.25
+	}
+	if scale > 1 {
+		scale = 1
+	}
+	t.mu.Lock()
+	t.loadScale = scale
+	t.values = scaleThrottleValues(t.base, scale)
+	t.mu.Unlock()
+	t.updateSemaphores()
 }
 
 func (t *RuntimeThrottle) semaphore(key string, selectLimit func(ThrottleValues) int) *DynamicSemaphore {
@@ -225,13 +291,17 @@ func (t *RuntimeThrottle) FingerprintDelay() time.Duration {
 }
 
 func (t *RuntimeThrottle) ToolThreads(fallback int) int {
-	if v := t.Snapshot().ToolThreads; v > 0 {
-		return v
+	t.mu.RLock()
+	configured := t.values.ToolThreads
+	scale := t.loadScale
+	t.mu.RUnlock()
+	if configured > 0 {
+		return configured
 	}
 	if fallback < 1 {
-		return 1
+		fallback = 1
 	}
-	return fallback
+	return scaledInt(fallback, scale)
 }
 
 // AcquireTool 先过单任务进程闸，再过全平台进程/线程预算；任一步失败都会完整释放。

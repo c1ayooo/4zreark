@@ -448,7 +448,11 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   executor 每 2 秒读取，本机与远程 worker 都在后续目标 / 新工具上生效，不强杀在途进程。
   `service/pipeline/throttle.go` 是热更新信号量与节奏唯一事实源；`service/resource_budget.go`
   限制单进程全部 gogo / katana / spray / httpx 的进程与线程总量（`ZRE_SCAN_TOOL_PROCESSES` /
-  `ZRE_SCAN_TOOL_THREADS` 可覆盖），单任务另有工具进程闸。UI 在任务设置弹窗（UI-DESIGN §6.9）。
+  `ZRE_SCAN_TOOL_THREADS` 可覆盖），单任务另有工具进程闸。第二层 `service/autothrottle.go`
+  默认开启（`ZRE_AUTOTHROTTLE=0` 关闭）：load1/GOMAXPROCS ≥0.85 连续 3 次降档、≥1.5 连续
+  2 次紧急降档、≤0.55 连续 6 次恢复，倍率 100/75/50/35/25，变化后 15 秒观察期；executor
+  Start/Stop 纳入启停链，任务注册/注销与 RuntimeThrottle 人工基值分离，自动倍率不被轮询覆盖。
+  UI 在任务设置弹窗显示人工基值、全局预算与自动倍率（UI-DESIGN §6.9）。
 ## 6. 约定（✅ 沿用基座）
 
 ### 6.1 后端

@@ -89,6 +89,30 @@ func (f *fakeToolGate) Acquire(_ context.Context, _ string, threads int) (func()
 	return func() { f.release++ }, threads, nil
 }
 
+func TestRuntimeThrottleLoadScalePreservesBase(t *testing.T) {
+	rt := NewRuntimeThrottle(ThrottleValues{RatePerSec: 20, TargetDelayMs: 200, HostConcurrency: 4, ToolProcessLimit: 2}, nil)
+	rt.SetLoadScale(0.5)
+	got := rt.Snapshot()
+	if got.RatePerSec != 10 || got.HostConcurrency != 2 || got.ToolProcessLimit != 1 || got.TargetDelayMs != 400 {
+		t.Fatalf("50%% 负载倍率生效值不符：%+v", got)
+	}
+	if rt.ToolThreads(8) != 4 {
+		t.Fatalf("跟随工具线程 = %d，期望 4", rt.ToolThreads(8))
+	}
+	if rt.BaseSnapshot().HostConcurrency != 4 || rt.BaseSnapshot().RatePerSec != 20 {
+		t.Fatalf("人工基值被自动倍率覆盖：%+v", rt.BaseSnapshot())
+	}
+	host := 3
+	rt.Set(ThrottleValues{RatePerSec: 20, TargetDelayMs: 200, HostConcurrency: host, ToolProcessLimit: 2})
+	if rt.Snapshot().HostConcurrency != 1 || rt.BaseSnapshot().HostConcurrency != 3 {
+		t.Fatalf("降档中修改基值未正确叠加：effective=%+v base=%+v", rt.Snapshot(), rt.BaseSnapshot())
+	}
+	rt.SetLoadScale(1)
+	if rt.Snapshot().HostConcurrency != 3 || rt.Snapshot().RatePerSec != 20 {
+		t.Fatalf("恢复 100%% 未回到最新基值：%+v", rt.Snapshot())
+	}
+}
+
 func TestAcquireToolClampsAndReleases(t *testing.T) {
 	gate := &fakeToolGate{maxThr: 4}
 	rt := NewRuntimeThrottle(ThrottleValues{ToolProcessLimit: 1, ToolThreads: 20}, gate)

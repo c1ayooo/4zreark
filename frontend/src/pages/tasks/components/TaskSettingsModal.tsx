@@ -93,6 +93,7 @@ export default function TaskSettingsModal({
   }
 
   const budget = throttleQuery.data?.data?.budget
+  const auto = throttleQuery.data?.data?.auto
 
   return (
     <Modal open={open} onCancel={onClose} title="任务设置" width={720} footer={null}>
@@ -106,11 +107,21 @@ export default function TaskSettingsModal({
               </Tag>
               {!canWrite && <Tag>只读</Tag>}
             </div>
-            {budget && (
-              <span className="font-mono text-xs text-ink-4">
-                全局工具 {budget.processes}/{budget.max_processes} 进程 · {budget.threads}/{budget.max_threads} 线程
-              </span>
-            )}
+            <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs text-ink-4">
+              {budget && (
+                <span>
+                  工具 {budget.processes}/{budget.max_processes} 进程 · {budget.threads}/{budget.max_threads} 线程
+                </span>
+              )}
+              {auto?.enabled && auto.supported && (
+                <span title={`${auto.reason}${auto.last_change ? ` · ${auto.last_change}` : ''}`}>
+                  自动 {auto.scale_percent}% · 负载 {auto.load_factor.toFixed(2)}
+                </span>
+              )}
+              {auto && (!auto.enabled || !auto.supported) && (
+                <span>{!auto.enabled ? '自动调速已停用' : '自动调速不可用'}</span>
+              )}
+            </div>
           </div>
 
           {throttleQuery.isLoading ? (

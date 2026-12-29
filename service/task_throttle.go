@@ -22,6 +22,7 @@ type TaskThrottleStatus struct {
 	Effective pipeline.ThrottleValues `json:"effective"`
 	Overrides *models.TaskThrottle    `json:"overrides"`
 	Budget    ResourceBudgetStats     `json:"budget"`
+	Auto      AutoThrottleStatus      `json:"auto"`
 }
 
 func taskThrottleKey(taskID string) string { return taskThrottleSettingPrefix + taskID }
@@ -165,6 +166,7 @@ func (s *TaskService) GetTaskThrottle(taskID string) (*TaskThrottleStatus, error
 		Effective: applyTaskThrottle(baseTaskThrottle(task.Config), override),
 		Overrides: override,
 		Budget:    DefaultResourceBudget().Stats(),
+		Auto:      DefaultAutoThrottle().Status(),
 	}, nil
 }
 
@@ -214,7 +216,7 @@ func syncTaskThrottleOnce(e *TaskExecutor, taskID string, config *pipeline.Pipel
 		return false, err
 	}
 	next := pipelineTaskThrottle(latest, config)
-	if next == config.Throttle.Snapshot() {
+	if next == config.Throttle.BaseSnapshot() {
 		return false, nil
 	}
 	config.Throttle.Set(next)

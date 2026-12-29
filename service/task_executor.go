@@ -383,6 +383,7 @@ func (e *TaskExecutor) flushResults(ctx context.Context, taskID string) error {
 // Start 启动任务状态监控与租约回收。
 // 远程 worker 不接 PostgreSQL，只保留状态监控（状态来自平台 HTTP）。
 func (e *TaskExecutor) Start() {
+	DefaultAutoThrottle().Start()
 	if e.remote {
 		e.wg.Add(1)
 		go e.taskStatusMonitor()
@@ -429,6 +430,7 @@ func (e *TaskExecutor) Stop() {
 
 	close(e.stopCh)
 	e.wg.Wait()
+	DefaultAutoThrottle().Stop()
 	log.Println("[TaskExecutor] Stopped")
 }
 
@@ -1597,6 +1599,12 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 	}
 	// 运行期节奏：默认值也经过资源预算，防止多任务各自合规、合计打满机器。
 	config.Throttle = pipeline.NewRuntimeThrottle(pipelineTaskThrottle(task, config), DefaultResourceBudget())
+	DefaultAutoThrottle().Register(task.ID.Hex(), config.Throttle)
+	previousCleanup := cleanup
+	cleanup = func() {
+		DefaultAutoThrottle().Unregister(task.ID.Hex())
+		previousCleanup()
+	}
 	watchTaskThrottle(ctx, e, task.ID.Hex(), config)
 
 	config.UASeed = task.Config.UASeed

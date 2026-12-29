@@ -947,7 +947,9 @@ URL 值保留兼容旧深链）｜`发现与巡检`（`?tab=inspect`）｜`计�
 - 运行中任务标「后续目标生效」，其余状态标「下次执行生效」；只调整后续目标与新启动的外部工具，
   不强杀在途进程，不改变扫描目标、启用模块或授权范围。右侧实时显示全局工具进程 / 线程占用；
   加载、失败重试、保存中与保存禁用态显式呈现。全角色可读；admin/operator 可写，user/viewer 显示「只读」并禁用控件。
-- 数据接口 `GET /api/tasks/:id/throttle` 返回 `effective / overrides / budget`；`PUT` 全量替换
+- 自动负载调速与人工基值分离：右侧显示「自动 N% · 负载 X.XX」；人工输入不随倍率跳动，
+  恢复 100% 后回到最新人工值。停用或平台不支持读负载时显示对应降级状态，不伪装成 100% 正常工作。
+- 数据接口 `GET /api/tasks/:id/throttle` 返回 `effective / overrides / budget / auto`；`PUT` 全量替换
   overrides（`{}` 恢复默认）。读走 `task:read`、写走 `task:write`；Agent 对应
   `get_task_throttle` / `set_task_throttle`，不经整段 config 修改。
 

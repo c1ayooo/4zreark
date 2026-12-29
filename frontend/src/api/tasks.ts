@@ -227,6 +227,17 @@ export interface TaskThrottleStatus {
     processes: number
     threads: number
   }
+  auto: {
+    enabled: boolean
+    supported: boolean
+    scale_percent: number
+    load_1: number
+    load_factor: number
+    cores: number
+    tasks: number
+    reason: string
+    last_change?: string
+  }
 }
 
 export const taskApi = {
