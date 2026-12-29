@@ -150,7 +150,14 @@ func (s *TaskService) CreateTask(task *models.Task) error {
 	if err := validateTaskModules(task); err != nil {
 		return err
 	}
-	ctx, cancel := dbCtx()
+	// collection 父任务会同步做企业自动补域（最长 enterpriseAutoBudget），10 秒的
+	// dbCtx 撑不到补域结束——ctx 过期后补域返回，后续 DB 操作全部报 deadline，
+	// 任务创建必然失败（只要配了企业会话就会踩）。这类任务放宽预算。
+	budget := dbTimeout
+	if task.Type == models.TaskTypeCollection && strings.TrimSpace(task.Stage) == "" {
+		budget = enterpriseAutoBudget + 2*dbTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 
 	// 任务出口（c 代理型节点）：带 egress_id 时出口节点必须存在且是 socks5——
@@ -184,7 +191,7 @@ func (s *TaskService) CreateTask(task *models.Task) error {
 	autoWarnings := []string{}
 	if task.Type == models.TaskTypeCollection && strings.TrimSpace(task.Stage) == "" {
 		before := len(task.Targets)
-		enriched, warnings := AutoEnrichCollectionTargets(task.ProjectID, projectName, task.Targets)
+		enriched, warnings := AutoEnrichCollectionTargets(ctx, task.ProjectID, projectName, task.Targets)
 		task.Targets = enriched
 		autoAdded = len(enriched) - before
 		autoWarnings = warnings

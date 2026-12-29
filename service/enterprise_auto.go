@@ -25,11 +25,15 @@ const (
 // 把关联域名并入本次 targets。关键词优先企业实体名；没有实体时使用项目名清洗值。
 //
 // 自动调用只使用已配置会话的 provider，单个 provider 失败只记 warning，不阻断任务创建。
-func AutoEnrichCollectionTargets(projectID int64, projectName string, targets []string) ([]string, []string) {
+func AutoEnrichCollectionTargets(ctx context.Context, projectID int64, projectName string, targets []string) ([]string, []string) {
 	if projectID <= 0 {
 		return targets, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), enterpriseAutoBudget)
+	// 预算挂在调用方 ctx 之下：调用方的 deadline 比本预算更早到期时（例如
+	// CreateTask 的 10 秒 dbCtx），这里提前收敛并返回已获取的域名，而不是
+	// 让调用方在预算耗尽后拿着已过期的 ctx 去做后续所有 DB 操作——那会让
+	// 任务创建必然失败（配了企业会话时补域经常吃满 90 秒）。
+	ctx, cancel := context.WithTimeout(ctx, enterpriseAutoBudget)
 	defer cancel()
 
 	keywords := enterpriseAutoKeywords(ctx, projectID, projectName)
