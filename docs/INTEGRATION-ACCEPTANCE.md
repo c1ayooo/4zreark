@@ -82,7 +82,7 @@
 | 1 | **pocsmith 需要单独构建二进制** | 全平台二进制无 pocsmith 子命令 | `cmd/pocsmith/main.go` 是独立 main 包 | ✅ 配置默认改 true（本次修复） |
 | 2 | **pocsmith 需要 `ZRE_SENTINEL_ENABLED=true`** | config 默认 false，不设环境变量则启动时 `log.Fatal` | `config/config.yaml` 默认 `sentinel.enabled: false` | ✅ 配置默认改 true（本次修复） |
 | 3 | **主实例也需要 `ZRE_SENTINEL_ENABLED=true`** | 不设则 sentinel collect/judge API 返回 400 | 同上 | ✅ 同上 |
-| 4 | **归档导入丢失 git 历史** | 上传 tar.gz 只保留最终状态，AI 看不到漏洞→修复 diff | `ImportArchive` 从 tar.gz 重建工作树但不带 .git | ⏳ 后续支持 git bundle |
+| 4 | **归档导入丢失 git 历史** | 上传 tar.gz 只保留最终状态，AI 看不到漏洞→修复 diff | ✅ 已支持 `.bundle` 上传（本次修复）；tar.gz 内含 `.git/` 也可 |
 
 ### P2（功能可用但有体验/配置问题）
 
@@ -120,9 +120,38 @@
 
 ---
 
-## 五、下一步建议
+## 五、git bundle 验收补充（2026-12-29 追加）
 
-1. **端到端 PoC 验收**：需要一个有真实安全修复 diff 的 GitHub 仓库（如 `spring-projects/spring-security` 的某个 CVE fix commit），接入哨兵 → AI 判定为 security fix → 生成发现 → AI 生成 nuclei PoC → pocsmith 容器验证 → T4 晋级 → 模板仓发布。
-2. **配置默认值**：`sentinel.enabled` 建议改为默认 true（与 `poc_verify.enabled` 默认 true 对齐），或在 docker-compose 中显式设置。
-3. **git bundle 上传**：支持 `git bundle` 格式上传，保留完整 git 历史，使归档导入也能触发安全修复判定。
-4. **L2 自动触发**：`intel.audit.l2_enabled` 当前默认 false，开启后 `poc_audit` 队列会在归档时自动跑 L2。建议在模型接入配置就绪后自动提示管理员开启。
+### 验证结果
+
+| 项 | tar.gz 上传（不含 .git） | git bundle 上传 |
+|----|--------------------------|-----------------|
+| synthesized_git | true（合成单提交） | **false**（保留完整历史） |
+| found_commits | 1 | **2** |
+| AI 可见 diff | 仅最终文件列表 | **完整 commit-by-commit diff** |
+| AI 漏洞识别 | 无法判定 | **DESERIALIZATION / high / confidence=0.9** |
+
+### bundle 测试提交详情
+
+- 提交 136（初始）：`feat: add fastjson 1.2.24 dependency`
+  - AI 判定：`vuln_class=DESERIALIZATION, severity=high, confidence=0.9`
+  - 标题：「新增 fastjson 1.2.24 依赖并暴露 JSON.parse/parseObject 入口（引入而非修复反序列化 RCE 风险）」
+  - 技能匹配：java-deser-audit（fastjson / *.java / pom.xml）
+- 提交 137（修复）：`fix(security): upgrade fastjson 1.2.24 → 1.2.83`
+  - AI 判定：`is_security_fix=false, severity=info`
+  - 原因：AI 认为 pom.xml 版本号变更不够显式，不算代码级安全修复
+
+### 剩余限制（模型行为，非代码缺陷）
+
+AI 判定提示词要求「是否修复了安全漏洞」，对 pom.xml / package.json 的版本号升级不够敏感。
+后续可通过以下方式改善：
+1. 在判定提示词中增加「依赖版本安全升级也算安全修复」的指引
+2. 或在代码审计技能库中添加「依赖安全升级检测」技能
+
+---
+
+## 六、下一步建议
+
+1. **端到端 PoC 验收**：接入有显式代码变更安全修复的仓库（如增加输入校验、移除危险调用），使 AI 判定 is_security_fix=true → 产发现 → 生成 PoC → 容器验证 → 发布。
+2. **AI 判定提示词优化**：让模型识别依赖版本安全升级为修复行为。
+3. **L2 自动触发**：`intel.audit.l2_enabled` 建议在模型接入配置就绪后自动提示管理员开启。

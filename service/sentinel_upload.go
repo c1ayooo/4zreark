@@ -57,8 +57,8 @@ func (s *SentinelSource) ImportArchive(ctx context.Context, name, filename strin
 		return nil, errors.New("filename 不能为空")
 	}
 	lower := strings.ToLower(filename)
-	if !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".tar.gz") && !strings.HasSuffix(lower, ".tgz") {
-		return nil, errors.New("仅支持 .zip / .tar.gz / .tgz 压缩包")
+	if !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".tar.gz") && !strings.HasSuffix(lower, ".tgz") && !strings.HasSuffix(lower, ".bundle") {
+		return nil, errors.New("仅支持 .zip / .tar.gz / .tgz / .bundle（git bundle 保留完整提交历史）")
 	}
 	if len(content) == 0 {
 		return nil, errors.New("压缩包内容为空")
@@ -78,17 +78,28 @@ func (s *SentinelSource) ImportArchive(ctx context.Context, name, filename strin
 		return nil, fmt.Errorf("创建临时目录失败: %w", err)
 	}
 	defer os.RemoveAll(tmp)
-	extractDir := filepath.Join(tmp, "code")
-	if err := os.MkdirAll(extractDir, 0o755); err != nil {
-		return nil, err
-	}
-	if err := extractArchive(lower, content, extractDir); err != nil {
-		return nil, err
-	}
 
-	gitRoot, synthesized, err := locateGitRoot(ctx, extractDir, filename)
-	if err != nil {
-		return nil, err
+	// git bundle：不需要解包，直接作为 clone 源（保留完整提交历史与 diff）。
+	var gitRoot string
+	var synthesized bool
+	if strings.HasSuffix(lower, ".bundle") {
+		bundlePath := filepath.Join(tmp, "upload.bundle")
+		if err := os.WriteFile(bundlePath, content, 0o600); err != nil {
+			return nil, fmt.Errorf("写入 bundle 失败: %w", err)
+		}
+		gitRoot = bundlePath
+	} else {
+		extractDir := filepath.Join(tmp, "code")
+		if err := os.MkdirAll(extractDir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := extractArchive(lower, content, extractDir); err != nil {
+			return nil, err
+		}
+		gitRoot, synthesized, err = locateGitRoot(ctx, extractDir, filename)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// 建仓：上传仓库默认启用（2026-12-29 用户拍板），但 clone_url 为 upload://
