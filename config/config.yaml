@@ -153,10 +153,10 @@ mcp:
   rate_limit_per_min: 60
 
 # 提交哨兵（CommitSentinel v0.3）：采集公开仓库提交 → 判定是否为安全修复。
-# 默认关闭（硬规则 4：危险能力默认 off）；开启前确认 mirror 目录可写、磁盘够用、
-# 已配置模型渠道（判定消耗 LLM 用量）。密钥不落配置文件。
+# 2026-12-29 用户拍板改为默认开启（模型接入已配置、判定按用量计费）。
+# 关闭前确认 mirror 目录可写、磁盘够用。密钥不落配置文件。
 sentinel:
-  enabled: false
+  enabled: true
   mirror_dir: "data/sentinel-mirrors"
   clone_hosts:
     - github.com

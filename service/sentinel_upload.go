@@ -91,14 +91,15 @@ func (s *SentinelSource) ImportArchive(ctx context.Context, name, filename strin
 		return nil, err
 	}
 
-	// 建仓：静态快照不做周期采集，clone_url 仅作来源标记（upload:// 不会被采集校验放行）。
+	// 建仓：上传仓库默认启用（2026-12-29 用户拍板），但 clone_url 为 upload://
+	// 不参与周期采集——只在手动触发 collect 或判定时使用本地 mirror。
 	r := &repo.GitRepo{
 		ID:              oid.NewObjectID().Hex(),
 		FullName:        fullName,
 		CloneURL:        "upload://" + filename,
 		DefaultBranch:   "main",
 		IntervalMinutes: 0,
-		Enabled:         false,
+		Enabled:         true,
 	}
 	if err := os.MkdirAll(s.cfg.MirrorDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建 mirror 目录失败: %w", err)
