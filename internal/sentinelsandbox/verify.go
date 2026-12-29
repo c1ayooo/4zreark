@@ -85,9 +85,15 @@ func (s *VerifySandbox) EnsureRunnerBinaryNamed(src, name string) (string, error
 }
 
 // Pull 拉取靶场镜像。镜像名合法性（白名单）由调用方校验。
+// 本地已有同镜像（docker image inspect 成功）时直接复用，不问 registry：
+// 靶场镜像按 tag 固定、不需要追新，而 registry 不可达（离线部署/代理波动）
+// 不该阻塞一次本可离线完成的验证。
 func (s *VerifySandbox) Pull(ctx context.Context, image string) error {
 	if image == "" {
 		return errors.New("缺少镜像名")
+	}
+	if err := exec.CommandContext(ctx, "docker", "image", "inspect", image).Run(); err == nil {
+		return nil
 	}
 	out, err := exec.CommandContext(ctx, "docker", "pull", image).CombinedOutput()
 	if err != nil {

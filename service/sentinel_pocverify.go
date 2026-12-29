@@ -265,7 +265,19 @@ func (s *PocVerifyService) Verify(ctx context.Context, findingID int64, force bo
 		return err
 	}
 	emit("info", "poc_verify_pull", "拉取靶场镜像: "+plan.Image, nil)
-	if err := s.sandbox.Pull(ctx, plan.Image); err != nil {
+	pullCtx, pullCancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer pullCancel()
+	if err := s.sandbox.Pull(pullCtx, plan.Image); err != nil {
+		emit("error", "poc_verify_failed", err.Error(), nil)
+		finishRun("failed", err.Error())
+		return err
+	}
+	// 预拉取探测/执行用的 Python 沙箱镜像：探测循环里 docker run 发现镜像
+	// 缺失会现场拉取，registry 挂起时每次尝试都耗在拉取上，把整个就绪窗口
+	// 吃满只留下「探测超时」。提前显式拉取，失败直接报镜像问题（检查 docker
+	// 代理或手动预拉），不进探测循环。
+	emit("info", "poc_verify_pull", "拉取沙箱镜像: "+cfg.PythonImage, nil)
+	if err := s.sandbox.Pull(pullCtx, cfg.PythonImage); err != nil {
 		emit("error", "poc_verify_failed", err.Error(), nil)
 		finishRun("failed", err.Error())
 		return err
