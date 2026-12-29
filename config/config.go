@@ -654,6 +654,13 @@ func applySentinelEnv(c *Config) {
 	if v := os.Getenv("ZRE_SENTINEL_JUDGE_MODEL"); v != "" {
 		c.Sentinel.JudgeModel = v
 	}
+	// 靶场验证发行模板显式写 false（危险能力默认关）；测试/验收经环境变量
+	// 显式开启，不动配置文件默认值。
+	if v := os.Getenv("ZRE_SENTINEL_POC_VERIFY_ENABLED"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Sentinel.PocVerify.Enabled = &b
+		}
+	}
 	c.Sentinel.Normalize()
 }
 
