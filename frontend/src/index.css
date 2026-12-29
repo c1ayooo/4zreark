@@ -2,8 +2,51 @@
 @tailwind components;
 @tailwind utilities;
 
+  /* 亮色等价主题（4zreco 规范：冷白纸面 #f2f5f9 + 白卡片）。
+     只换语义令牌的值，类名不动——Tailwind 语义类（bg-background / bg-card /
+     text-muted-foreground / border-line）在亮色下自动换肤；dark: 变体因为 .dark 恒加
+     且恒等于 :root，两种主题下都不需要分支。 */
+  :root[data-theme="light"],
+  html[data-theme="light"] .dark {
+    --page: #F2F5F9;
+    --rail: #FFFFFF;
+    --s1: #FFFFFF;
+    --s2: #F8FAFC;
+    --s3: #F1F5F9;
+    --s4: #E9EEF4;
+    --s5: #E2E8F0;
+    --line: #E2E8F0;
+    --line-strong: #CBD5E1;
+    --line-soft: #EEF2F7;
+    --ink-1: #0F172A;
+    --ink-2: #1E293B;
+    --ink-3: #334155;
+    --ink-4: #475569;
+    --ink-5: #64748B;
+    --ink-6: #94A3B8;
+    --background: 210 33% 96%; /* #f2f5f9 */
+    --foreground: 222 47% 11%; /* 近黑 */
+    --card: 0 0% 100%; /* #FFFFFF */
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 221 97% 53.5%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 33% 96%; /* #f1f5f9 */
+    --secondary-foreground: 215 28% 17%; /* #334155 */
+    --muted: 210 33% 96%;
+    --muted-foreground: 215 20% 45%; /* #64748b */
+    --accent: 210 33% 96%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 346 100% 56.3%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 214 20% 90%; /* #e2e8f0 */
+    --input: 214 20% 90%;
+    --ring: 215 20% 65%; /* #94a3b8：亮色下的焦点环 */
+  }
+
 @layer base {
-  /* 洞脉暗色主题（docs/UI-DESIGN.md §1.6：暗色是唯一主题，不做亮色切换）。
+  /* 默认暗色主题（docs/UI-DESIGN.md §1.6；亮色等价令牌见文件顶部）。
      变量名沿用基座的 shadcn 语义别名，存量页面（bg-background / bg-card /
      text-muted-foreground…）无需改动即整体切到暗色档：
        background=#0A0A0A  card/surface.1=#141414  popover/surface.3=#1C1C1C
@@ -11,6 +54,22 @@
        foreground=ink.1  muted-foreground=ink.4  primary=#155DFC（复选/焦点态）
      语义色的完整令牌（sev/tier/ok/warn/poison/kev…）在 tailwind.config.js。 */
   :root {
+    --page: #0A0A0A;
+    --rail: #101010;
+    --s1: #141414;
+    --s2: #171717;
+    --s3: #1C1C1C;
+    --s4: #222222;
+    --s5: #242424;
+    --line: #2B2C2C;
+    --line-strong: #3F3F46;
+    --line-soft: #272727;
+    --ink-1: #FAFAFA;
+    --ink-2: #EEEEEE;
+    --ink-3: #D4D4D4;
+    --ink-4: #A1A1A1;
+    --ink-5: #7F7F7F;
+    --ink-6: #636363;
     --background: 0 0% 3.9%; /* #0A0A0A */
     --foreground: 0 0% 98%; /* #FAFAFA */
     --card: 0 0% 7.8%; /* #141414 */
@@ -33,35 +92,24 @@
     --radius: 0.75rem; /* 卡片圆角 12px；控件 8 / 芯片 6 走 rounded-ctl / rounded-chip */
   }
 
-  /* 亮色等价主题（4zreco 规范：冷白纸面 #f2f5f9 + 白卡片）。
-     只换语义令牌的值，类名不动——Tailwind 语义类（bg-background / bg-card /
-     text-muted-foreground / border-line）在亮色下自动换肤；dark: 变体因为 .dark 恒加
-     且恒等于 :root，两种主题下都不需要分支。 */
-  html[data-theme="light"] :root,
-  html[data-theme="light"] .dark {
-    --background: 210 33% 96%; /* #f2f5f9 */
-    --foreground: 222 47% 11%; /* 近黑 */
-    --card: 0 0% 100%; /* #FFFFFF */
-    --card-foreground: 222 47% 11%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
-    --primary: 221 97% 53.5%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 210 33% 96%; /* #f1f5f9 */
-    --secondary-foreground: 215 28% 17%; /* #334155 */
-    --muted: 210 33% 96%;
-    --muted-foreground: 215 20% 45%; /* #64748b */
-    --accent: 210 33% 96%;
-    --accent-foreground: 222 47% 11%;
-    --destructive: 346 100% 56.3%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 214 20% 90%; /* #e2e8f0 */
-    --input: 214 20% 90%;
-    --ring: 215 20% 65%; /* #94a3b8：亮色下的焦点环 */
-  }
-
   /* .dark 恒等于 :root：applyTheme 恒加 .dark class，保证存量 dark: 变体始终生效。 */
   .dark {
+    --page: #0A0A0A;
+    --rail: #101010;
+    --s1: #141414;
+    --s2: #171717;
+    --s3: #1C1C1C;
+    --s4: #222222;
+    --s5: #242424;
+    --line: #2B2C2C;
+    --line-strong: #3F3F46;
+    --line-soft: #272727;
+    --ink-1: #FAFAFA;
+    --ink-2: #EEEEEE;
+    --ink-3: #D4D4D4;
+    --ink-4: #A1A1A1;
+    --ink-5: #7F7F7F;
+    --ink-6: #636363;
     --background: 0 0% 3.9%;
     --foreground: 0 0% 98%;
     --card: 0 0% 7.8%;

@@ -1,7 +1,7 @@
 /** @type {import('tailwindcss').Config} */
-// 洞脉暗色令牌（docs/UI-DESIGN.md §2）：暗色是唯一主题（§1.6）。
-// 上半部分是存量页面继续引用的 shadcn 语义别名（值指向 index.css 的暗色 HSL 变量）；
-// 下半部分按 §2.1/§2.2/§2.6 落令牌：页面与组件只写令牌类，不写任意色值。
+// 语义令牌（docs/UI-DESIGN.md §2）：默认暗色，亮色等价（§1.6）。
+// 上半部分是存量页面继续引用的 shadcn 语义别名（值指向 index.css 的 HSL 变量）；
+// 下半部分按 §2.1/§2.2/§2.6 落令牌：中性色随 data-theme 换值，页面与组件只写令牌类。
 export default {
   darkMode: ['class'],
   content: [
@@ -75,26 +75,26 @@ export default {
           foreground: 'hsl(var(--card-foreground))',
         },
         // —— §2.1 中性底色 ——
-        page: '#0A0A0A',
-        rail: '#101010',
-        s1: '#141414',
-        s2: '#171717',
-        s3: '#1C1C1C',
-        s4: '#222222',
-        s5: '#242424',
+        page: 'var(--page)',
+        rail: 'var(--rail)',
+        s1: 'var(--s1)',
+        s2: 'var(--s2)',
+        s3: 'var(--s3)',
+        s4: 'var(--s4)',
+        s5: 'var(--s5)',
         line: {
-          DEFAULT: '#2B2C2C',
-          strong: '#3F3F46',
-          soft: '#272727',
+          DEFAULT: 'var(--line)',
+          strong: 'var(--line-strong)',
+          soft: 'var(--line-soft)',
         },
         // —— §2.1 文本阶梯 ——
         ink: {
-          1: '#FAFAFA',
-          2: '#EEEEEE',
-          3: '#D4D4D4',
-          4: '#A1A1A1',
-          5: '#7F7F7F',
-          6: '#636363',
+          1: 'var(--ink-1)',
+          2: 'var(--ink-2)',
+          3: 'var(--ink-3)',
+          4: 'var(--ink-4)',
+          5: 'var(--ink-5)',
+          6: 'var(--ink-6)',
         },
         // —— §2.2 严重度：主色 + 图表色 + 软胶囊三件套（描边/底/字） ——
         sev: {

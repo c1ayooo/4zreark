@@ -13,7 +13,7 @@
 3. **可信度贴着内容显示。** AI 产出必带 `AI` 标识；成熟度、校验结论、投毒风险直接挂在标题旁和数据行里，不用点进去找。
 4. **代码是一等公民。** PoC / YAML / HTTP 是主要阅读对象：等宽、行号、软换行、可复制、默认只读。
 5. **默认安全。** 复制、导出、跳转都是显式动作；平台自身不执行任何 PoC，不自动发起任何探测（§9）。
-6. **主题：暗色为默认，亮色等价。** 页头 ThemeMenu 快捷明/暗切换（2026-12-29 用户拍板）：亮色＝冷白纸面 #f2f5f9＋白卡片，语义令牌复用；`localStorage['aspect-theme']` 持久化、首帧 boot 防闪烁；默认仍是暗色。
+6. **主题：暗色为默认，亮色等价。** 页头 ThemeMenu 快捷明/暗切换（2026-12-29 用户拍板）：亮色＝冷白纸面 #f2f5f9＋白卡片，Tailwind 与 antd 组件令牌同源切换；zustand persist 以 `localStorage['app-storage']` 持久化、首帧立即应用防闪烁；默认仍是暗色。
 
 ## 2. 设计令牌
 
@@ -1857,7 +1857,7 @@ rem 服务端，不装 worker、不领任务；平台侧起一个带随机凭据
 | Markdown（AI 报告） | 移植基座 `MarkdownLite` 模式（React 节点拼装、禁原始 HTML；v1 不新增依赖） | — |
 | §5 其余展示组件 | 自写（Tailwind ＋ 令牌） | StatCard、Pill/Chip、KvPanel、CodeViewer、FileTree、FeedList、ProductGroupCard、RuleForm… |
 
-**antd 令牌**：
+**antd 令牌**：`AntdProvider` 订阅 `useAppStore.theme`，算法、卡片 / 表格 / 菜单 / 弹层底色与文本色随主题切换，不能只换 Tailwind 变量。暗色档：
 
 ```ts
 theme={{
@@ -1872,6 +1872,8 @@ theme={{
 }}
 ```
 
+亮色档使用 `defaultAlgorithm`，页面 `#F2F5F9`、容器与弹层 `#FFFFFF`、边框 `#E2E8F0`、正文 `#0F172A`、次要文本 `#475569`；表头 `#F8FAFC`，菜单选中底 `#E2E8F0`。
+
 反色主按钮做成自定义类（`btn-inverse`），不要把 `colorPrimary` 设成白色。四态都要落在中性档：
 静止 `#E5E5E5` / 悬停 `#FAFAFA` / 按下 `#D4D4D4` / 禁用 底 `surface.4` ＋ 字 `ink.5`。悬停、按下、禁用
 三条规则必须带 `:not(:disabled):not(.ant-btn-disabled)` 或同等的特指度（2026-12-27 ✅）：antd 6 的
@@ -1879,7 +1881,7 @@ theme={{
 反色按钮一悬停就翻成 antd 主色蓝，禁用时也仍是反色、看着可点（MCP 试跑台的「执行」在缺 Key、必填未填、
 限流冷却期间都靠禁用态表意）。
 
-**与 4zreark 前端的差异（不要照搬）**：4zreark 是亮色优先的"纯白轻线"主题，圆角 12 / 20，按钮与标签全胶囊，绿色主色；洞脉是暗色唯一主题，圆角 12 / 8 / 6，只有状态胶囊是全圆，主按钮反色。`index.css` 的 HSL 变量和 `antd-overrides.css` 都要按本文令牌重写。
+**与 4zreark 前端的差异（不要照搬）**：旧基座是亮色优先的"纯白轻线"主题，圆角 12 / 20，按钮与标签全胶囊，绿色主色；本平台默认暗色、可切等价亮色，圆角 12 / 8 / 6，只有状态胶囊是全圆，主按钮反色。`index.css` 的 HSL 变量和 `antd-overrides.css` 都要按本文令牌维护。
 **可以直接复用**：`lib/api.ts` 的 axios 实例与拦截器、TanStack Query 配置、zustand store 写法、`safeExternalURL`、`useConfirm`、toast 适配、`EmptyState`、`useDebouncedValue`、路由懒加载与 `ProtectedRoute` / `BootstrapGate`。
 
 **图标对照**：

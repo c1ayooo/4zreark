@@ -59,10 +59,10 @@ export const useAppStore = create<AppState>()(
   )
 )
 
-// 首屏：localStorage 同步恢复后立刻应用（恒暗，见 applyTheme 注释）。
+// 首屏：localStorage 同步恢复后立刻应用（默认暗色，见 applyTheme 注释）。
 applyTheme()
 
-// 持久化异步完成时再应用一次；旧持久化的 light/system 值同样只落到 dark。
+// 持久化异步完成时再应用一次；system 暂按暗色处理，light/dark 保留用户选择。
 if (typeof window !== 'undefined') {
   useAppStore.persist?.onFinishHydration(() => applyTheme())
 }
