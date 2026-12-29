@@ -27,6 +27,7 @@ import (
 	"github.com/c1ayooo/4zreark/repo"
 
 	"golang.org/x/net/idna"
+	"log"
 )
 
 // 种子展开：把 seed(kind,value,capability) 变成可复现的 []TargetInput。
@@ -437,6 +438,12 @@ func expandCIDR(value string, capability map[string]any, maxTargets int) ([]repo
 // expandDomainLive 用测绘引擎按域名反查资产，叠加项目内已有站点，再统一展开。
 // 无数据源/无结果时回落到静态展开，保证计划不会因为外部源故障完全空跑。
 func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, root string, capability map[string]any, maxTargets int) ([]repo.TargetInput, []string, error) {
+	// 泛解析根域一票否决（2026-12-29）：引擎反查与静态展开对泛解析根只会产出
+	// 无主垃圾；放行空结果与警告，调用方按「无数据」正常继续。
+	if IsWildcardRoot(ctx, root) {
+		log.Printf("[SeedExpand] 泛解析根域 %s 已否决，跳过展开", root)
+		return nil, []string{"泛解析根域已否决，跳过展开"}, nil
+	}
 	keys := companyEngineKeys(ctx)
 	engines := capabilityStrings(capability["engines"])
 	if len(engines) == 0 {

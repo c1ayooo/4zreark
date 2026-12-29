@@ -215,6 +215,18 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 	discovered := map[string]repo.AssetCandidate{} // key: domain
 
 	roots := collectDiscoveryRoots(seeds, discoveryRootsCap)
+	// 泛解析根域一票否决（2026-12-29）：泛解析根的「子域发现」只会产出无主垃圾
+	// （美团项目实测单根 1.1 万条），枚举之前先判，判中的根连 crt.sh / 引擎反查
+	// 都不发。判定按根域缓存，解析失败放行。
+	keptRoots := make([]string, 0, len(roots))
+	for _, root := range roots {
+		if IsWildcardRoot(ctx, root) {
+			log.Printf("[Discovery] 泛解析根域 %s 已否决，本轮跳过枚举", root)
+			continue
+		}
+		keptRoots = append(keptRoots, root)
+	}
+	roots = keptRoots
 
 	// 源 1：crt.sh 证书透明（每项目至多 discoveryRootsCap 个根域，防刷 crt.sh）
 	for _, root := range roots {
@@ -243,6 +255,11 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 		}
 		root := normalizeDiscoverDomain(seed.Value)
 		if root == "" {
+			continue
+		}
+		// 泛解析根域一票否决：引擎反查对泛解析根只会产出无主垃圾。
+		if IsWildcardRoot(ctx, root) {
+			log.Printf("[Discovery] 泛解析根域 %s 已否决，跳过引擎反查", root)
 			continue
 		}
 		if _, seen := discovered[root]; seen {
@@ -454,9 +471,46 @@ func (s *DiscoveryService) AcceptOrReject(ctx context.Context, projectID int64, 
 // 并把种子交给收集队列，后续巡航再补 HTTP 探测信息。此前「accept 只建种子」，
 // 候选池里 696 个 accepted 域名因此长期停在中间态、资产页看不到。
 func (s *DiscoveryService) AcceptCandidates(ctx context.Context, projectID int64, ids []int64) (int64, error) {
-	updated, err := repo.Default().AssetCandidates().DecideCandidates(ctx, projectID, ids, true)
+	// 泛解析一票否决（2026-12-29）：先按值把泛解析候选从接受名单里剔出去直接拒绝，
+	// 再转正剩下的——拒绝必须发生在转正之前，DecideCandidates 的 WHERE 只匹配
+	// pending，转正后再翻是翻不动的。泛解析根域的子域枚举只会产出无主垃圾
+	// （美团项目实测单根 1.1 万条），不该以 accepted 身份进候选池。
+	pending, err := repo.Default().AssetCandidates().ListCandidates(ctx, projectID, string(repo.CandidatePending), 5000)
 	if err != nil {
 		return 0, err
+	}
+	pendingValue := map[int64]string{}
+	for _, c := range pending {
+		pendingValue[c.ID] = c.Value
+	}
+	acceptIDs := make([]int64, 0, len(ids))
+	wildcardIDs := make([]int64, 0)
+	for _, id := range ids {
+		value, ok := pendingValue[id]
+		if !ok {
+			// 不在 pending 名单（已被决定过）——原样进接受名单，由下方 UPDATE 的
+			// where status='pending' 兜底，保持原行为。
+			acceptIDs = append(acceptIDs, id)
+			continue
+		}
+		if IsWildcardRoot(ctx, normalizeDiscoverDomain(value)) {
+			wildcardIDs = append(wildcardIDs, id)
+			continue
+		}
+		acceptIDs = append(acceptIDs, id)
+	}
+	updated := int64(0)
+	if len(acceptIDs) > 0 {
+		if updated, err = repo.Default().AssetCandidates().DecideCandidates(ctx, projectID, acceptIDs, true); err != nil {
+			return 0, err
+		}
+	}
+	if len(wildcardIDs) > 0 {
+		if _, err := repo.Default().AssetCandidates().DecideCandidates(ctx, projectID, wildcardIDs, false); err != nil {
+			log.Printf("[Discovery] 泛解析候选拒绝失败（%d 个）: %v", len(wildcardIDs), err)
+		} else {
+			log.Printf("[Discovery] 泛解析一票否决：%d 个候选已拒绝，不建种子不入资产", len(wildcardIDs))
+		}
 	}
 	// 取全量 accepted 列表按 ids 精确过滤，避免列表截断漏掉较早的候选。
 	candidates, err := repo.Default().AssetCandidates().ListCandidates(ctx, projectID, string(repo.CandidateAccepted), 5000)

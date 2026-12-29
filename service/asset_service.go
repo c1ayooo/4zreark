@@ -292,6 +292,26 @@ func (s *AssetService) ImportRecords(ctx context.Context, projectID int64, sourc
 	if source == "" {
 		source = "api"
 	}
+	// 泛解析一票否决（2026-12-29）：这里是所有站点的唯一生成点（任务结果 / 候选
+	// 转正 / 回灌都汇到 ImportRecords），在这里拦一次，泛解析根域的子域就不可能
+	// 变成站点。美团项目实测单根可灌 1.1 万条无主站点。判定按根域缓存；解析
+	// 失败放行（fail-open），DNS 抖动不能卡死正常采集。
+	kept := make([]repo.RawRecord, 0, len(records))
+	skipped := 0
+	for _, rec := range records {
+		if rec.Host != "" && IsWildcardRoot(ctx, rec.Host) {
+			skipped++
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	if skipped > 0 {
+		log.Printf("[Wildcard] 泛解析一票否决：丢弃 %d 条记录（project=%d, source=%s）", skipped, projectID, source)
+	}
+	records = kept
+	if len(records) == 0 {
+		return &repo.ImportResult{}, nil
+	}
 	return a.ImportRecords(ctx, projectID, source, records)
 }
 
