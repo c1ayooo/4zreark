@@ -170,7 +170,8 @@ export default function DictPathPublishPanel() {
     { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 120, render: (v: string) => <span className="text-xs text-muted-foreground">{formatDate(v)}</span> },
   ], [])
 
-  const data = candidates.data?.data
+  const data = candidates.data?.data ?? []
+  const total = candidates.data?.total ?? 0
   const c = counts.data?.data?.counts ?? {}
   const statusPills: [ '' | DictPathCandidateStatus, string, number ][] = [
     ['pending', '待审', c.pending ?? 0],
@@ -274,13 +275,13 @@ export default function DictPathPublishPanel() {
             {categoryLabels[cat] ?? cat}
           </button>
         ))}
-        <span className="ml-auto text-sm text-muted-foreground">共 {data?.total ?? 0} 条</span>
+        <span className="ml-auto text-sm text-muted-foreground">共 {total} 条</span>
       </div>
 
       <div className="rounded-md border">
         <Table<DictPathCandidate>
           columns={columns}
-          dataSource={data?.items ?? []}
+          dataSource={data}
           rowKey="id"
           loading={candidates.isLoading}
           size="small"
@@ -300,7 +301,7 @@ export default function DictPathPublishPanel() {
           pagination={{
             current: page,
             pageSize,
-            total: data?.total ?? 0,
+            total,
             showSizeChanger: false,
             hideOnSinglePage: true,
             onChange: (p) => setPage(p),

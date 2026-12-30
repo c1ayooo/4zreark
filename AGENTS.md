@@ -40,7 +40,7 @@
 术语只改界面文案与文档，不改表名、路由路径、代码标识符（契约 §4）。
 
 **采集目标页与信息收集导航**（✅ 2026-12-28 用户拍板，信息收集模块重设计 A 环节）：信息收集模块的
-工作区为 **资产 / 采集 / 调度 / 武器库**。「采集」工作区 `/collection`（UI-DESIGN §6.24，契约
+工作区为 **资产 / 采集 / 调度 / 配置**（✅ 2026-12-30 第四工作区「武器库」改称「配置」，只改界面文案，路径与成员页面不变）。「采集」工作区 `/collection`（UI-DESIGN §6.24，契约
 [docs/contracts/collection-targets.md](docs/contracts/collection-targets.md)）把种子（原 `/seeds`）、
 企业候选、发现候选（原资产组详情「发现候选」面板）合成一张采集目标表，并把原 `/enterprise` 的
 企业身份 / 数字资产 / 本地文档 / 备案查询接成同页页签（`?tab=` 取 targets / enterprise / digital / docs / icp，

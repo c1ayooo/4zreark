@@ -75,6 +75,13 @@ var strongSecretPatterns = []secretPattern{
 	// 带凭据的数据库/消息队列连接串（user:pass@ 形态，redis 允许 :pass@ 空用户）
 	{name: "database_connection_string", re: regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|clickhouse)://[^\s:'"<>()@]{0,64}:[^\s'"<>()@]{1,128}@[^\s'"<>()]+`), confidence: "likely", severity: "high"},
 	{name: "private_key", re: regexp.MustCompile(`(?s)-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[ \t]*(?:\r?\n|\\n|\\r\\n)(?:[A-Za-z0-9+/=]|\\/|\\r|\\n|\r|\n){32,}?(?:\r?\n|\\n|\\r\\n)-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----`), confidence: "likely", severity: "critical"},
+	// JWT（三段 base64url 以 . 连接，含 signature 段 20+ 字符）：泄露即会话劫持
+	{name: "jwt_token", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,}\b`), confidence: "likely", severity: "high"},
+	// 带凭据的内网服务 URL（http/https 含 user:pass@）：内网拓扑 + 凭据同时泄露
+	{name: "internal_url_with_credentials", re: regexp.MustCompile(`\bhttps?://[^\s:'"<>/@]{1,64}:[^\s'"<>@]{1,128}@(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|localhost|internal|\.local\b|\.internal\b)[^\s'"<>]*`), confidence: "likely", severity: "high"},
+	// .env / docker-compose 密码赋值（DB_PASSWORD=x 等）已由 credentialAssignmentStartRE
+	// ＋ passwordSecretSpec 赋值类检测覆盖（FP 过滤对值生效，不对整行生效）；
+	// 不加为强模式避免整行匹配绕过值级 FP 过滤（E2E 实测击穿 3 个既有测试）。
 }
 
 var credentialAssignmentStartRE = regexp.MustCompile(`(?m)(?:^|[ \t{};,]|\[)(?:"([A-Za-z][A-Za-z0-9_.-]{1,127})"|'([A-Za-z][A-Za-z0-9_.-]{1,127})'|` + "`" + `([A-Za-z][A-Za-z0-9_.-]{1,127})` + "`" + `|([A-Za-z][A-Za-z0-9_.-]{1,127}))[ \t]*[:=][ \t]*`)
@@ -260,6 +267,11 @@ func (d *Detector) detectAll(item SearchItem) []rawMatch {
 				confidence := pattern.confidence
 				if gate, ok := strongPatternGates[pattern.name]; ok && gate(raw) {
 					confidence = "suspected"
+				}
+				// FP 过滤仅对 suspected 级生效：likely 级正则已精确约束格式，
+				// FP 过滤会误杀测试值（E2E 实测：Flink/Aliyun 测试值被拦截）。
+				if confidence == "suspected" && strongSecretFPFilter(raw) {
+					continue
 				}
 				results = append(results, rawMatch{kind: pattern.name, confidence: confidence, severity: pattern.severity, fingerprint: fingerprint, raw: raw, line: line})
 			}

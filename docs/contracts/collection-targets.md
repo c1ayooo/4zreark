@@ -8,15 +8,14 @@
 
 ## 1. 导航
 
-唯一事实源 `frontend/src/components/layout/nav.ts`。信息收集模块的工作区：**资产 / 采集 / 调度 / 武器库**
-（武器库不动）。
+唯一事实源 `frontend/src/components/layout/nav.ts`。信息收集模块的工作区：**资产 / 采集 / 调度 / 配置**（✅ 2026-12-30「武器库」改称「配置」，只改界面文案）。
 
 | 工作区 | 落地路径 | 成员页面 | 角色 |
 | --- | --- | --- | --- |
 | 资产 | `/projects` | `/projects` 资产组 · `/assets` 资产搜索 · `/events` 变更时间线 · `/topology` 资产图谱 · `/vulnerabilities` 资产漏洞 | 不变 |
 | 采集 | `/collection` | `/collection` 采集目标（单成员工作区） | ROLE_ALL |
 | 调度 | `/tasks` | `/tasks` 任务管理 · `/policies` 策略 · `/planning` **巡航**（原「计划与调度」，路径不变） · `/tasklogs` 运行日志 | ROLE_OPS |
-| 武器库 | `/fingerprints` | 不变 | 不变 |
+| 配置（原「武器库」，✅ 2026-12-30 改称） | `/fingerprints` | 不变 | 不变 |
 
 原「测绘」工作区（`/enterprise`）撤销并入「采集」；原「任务」工作区改称「调度」。
 

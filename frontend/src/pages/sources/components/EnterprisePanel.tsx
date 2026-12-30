@@ -11,7 +11,9 @@ import {
 } from '@/api/datasourceSession'
 import { useToast } from '@/components/ui/use-toast'
 
-// 数据源会话 tab：六源状态清单 + 平台内扫码登录 + Cookie/账号密码手动维护。
+// 企业信息数据源页签：企查查(qcc)/爱企查(aqc)/天眼查(tyc) 等企业平台的登录会话托管
+// （✅ 2026-12-30 自系统设置「数据源会话」整体迁入，原文件 components/settings/DatasourceSessionsTab.tsx 删除）。
+// 平台内扫码登录（无头浏览器托管，成功后 Cookie 自动落 datasource_sessions）＋ Cookie/账号密码手动维护。
 
 const statusTag = (status: string) => {
   if (status === 'active') return <Tag color="success">{datasourceSessionStatusLabel[status]}</Tag>
@@ -19,7 +21,7 @@ const statusTag = (status: string) => {
   return <Tag>{datasourceSessionStatusLabel[status] ?? status}</Tag>
 }
 
-export default function DatasourceSessionsTab() {
+export default function EnterprisePanel() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const list = useQuery({ queryKey: ['datasource-sessions'], queryFn: () => datasourceSessionApi.list() })
@@ -241,22 +243,23 @@ export default function DatasourceSessionsTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">
-          企业数据源的登录会话统一托管：扫码或手动维护一次，采集/深度采集/巡航自动使用；
-          上游风控导致会话失效时此处会显示「已失效」，重新登录一次即可。
+        <p className="text-xs text-muted-foreground">
+          登录会话统一托管：扫码或手动维护一次，采集/深度采集/巡航自动使用；显示「已失效」时重新登录即可。
         </p>
         <Button icon={<RefreshCw className="h-4 w-4" />} onClick={() => list.refetch()}>
           刷新
         </Button>
       </div>
 
-      <Table
-        columns={columns}
-        dataSource={items}
-        rowKey="name"
-        loading={list.isLoading}
-        pagination={false}
-      />
+      <div className="rounded-md border">
+        <Table
+          columns={columns}
+          dataSource={items}
+          rowKey="name"
+          loading={list.isLoading}
+          pagination={false}
+        />
+      </div>
 
       <Modal
         open={!!qrProvider}

@@ -303,6 +303,55 @@ export default function GitHubLeakMonitorPage() {
         />
       )}
 
+      {/* ---- 仪表盘（KPI + 图表置顶，§6.17 审计改进）---- */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {[
+          { label: '命中总数', value: stats?.total, icon: Inbox, tone: 'text-sky-500', hint: '全库' },
+          { label: '待研判', value: stats?.new, icon: AlertOctagon, tone: 'text-amber-500', hint: '需要处理' },
+          { label: '已确认', value: stats?.triaged, icon: Activity, tone: 'text-indigo-500', hint: '真实泄露' },
+          { label: '误报', value: stats?.false_positive, icon: ShieldCheck, tone: 'text-orange-500', hint: '已自动静默' },
+          { label: '忽略', value: stats?.resolved, icon: CheckCircle2, tone: 'text-emerald-500', hint: '记录在案' },
+          {
+            label: '搜索配额',
+            value: runtime?.rate_remaining,
+            icon: Gauge,
+            tone: 'text-cyan-500',
+            hint: runtime?.rate_reset_at ? `重置 ${formatDate(runtime.rate_reset_at)}` : '未采集',
+          },
+        ].map((c) => (
+          <div
+            key={c.label}
+            className="rounded-xl border border-border bg-gradient-to-br from-card to-card/40 p-3 shadow-sm transition-transform duration-150 hover:-translate-y-0.5"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted-foreground">{c.label}</span>
+              <c.icon className={cn('size-4', c.tone)} />
+            </div>
+            <div className="mt-2 font-mono text-2xl font-semibold tabular-nums">
+              {statsQuery.isLoading || runtimeQuery.isLoading ? '—' : (c.value ?? '—')}
+            </div>
+            <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{c.hint}</div>
+          </div>
+        ))}
+      </div>
+
+      <OpsBar />
+      <StatsCharts stats={stats} />
+
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl border border-border bg-card/40 px-3 py-2 text-[11px] text-muted-foreground">
+        <span className="flex items-center gap-1 font-medium text-foreground">
+          <Clock3 className="size-3" /> 运行态
+        </span>
+        <span>规则 {runtime?.rules?.length ?? 0} 条</span>
+        <span>轮询 {runtime?.interval_seconds ?? 0}s</span>
+        <span>请求间隔 {runtime?.request_interval_seconds ?? 0}s</span>
+        <span>回溯 {runtime?.lookback_days ?? 0} 天</span>
+        <span>仓库时效 {runtime?.repo_max_age_days ?? 0} 天</span>
+        <span>上轮处理 {runtime?.last_processed ?? 0} / 命中 {runtime?.last_detected ?? 0}</span>
+        <span>通知 {runtime?.notify_enabled ? '开' : '关'}</span>
+        {runtime?.query && <span className="truncate font-mono">查询：{runtime.query}</span>}
+      </div>
+
       {/* ---- 研判工作台（主视图）---- */}
       <section className="rounded-xl border border-border bg-card/50 p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -459,56 +508,7 @@ export default function GitHubLeakMonitorPage() {
         </div>
       </section>
 
-      {/* ---- 次级区域：KPI / 运维 / 图表（§6.17 降为后置）---- */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        {[
-          { label: '命中总数', value: stats?.total, icon: Inbox, tone: 'text-sky-500', hint: '全库' },
-          { label: '待研判', value: stats?.new, icon: AlertOctagon, tone: 'text-amber-500', hint: '需要处理' },
-          { label: '已确认', value: stats?.triaged, icon: Activity, tone: 'text-indigo-500', hint: '真实泄露' },
-          { label: '误报', value: stats?.false_positive, icon: ShieldCheck, tone: 'text-orange-500', hint: '已自动静默' },
-          { label: '忽略', value: stats?.resolved, icon: CheckCircle2, tone: 'text-emerald-500', hint: '记录在案' },
-          {
-            label: '搜索配额',
-            value: runtime?.rate_remaining,
-            icon: Gauge,
-            tone: 'text-cyan-500',
-            hint: runtime?.rate_reset_at ? `重置 ${formatDate(runtime.rate_reset_at)}` : '未采集',
-          },
-        ].map((c) => (
-          <div
-            key={c.label}
-            className="rounded-xl border border-border bg-gradient-to-br from-card to-card/40 p-3 shadow-sm transition-transform duration-150 hover:-translate-y-0.5"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-muted-foreground">{c.label}</span>
-              <c.icon className={cn('size-4', c.tone)} />
-            </div>
-            {/* 配额读取失败显示 —，不显示 0（§6.17 状态口径） */}
-            <div className="mt-2 font-mono text-2xl font-semibold tabular-nums">
-              {statsQuery.isLoading || runtimeQuery.isLoading ? '—' : (c.value ?? '—')}
-            </div>
-            <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{c.hint}</div>
-          </div>
-        ))}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl border border-border bg-card/40 px-3 py-2 text-[11px] text-muted-foreground">
-        <span className="flex items-center gap-1 font-medium text-foreground">
-          <Clock3 className="size-3" /> 运行态
-        </span>
-        <span>规则 {runtime?.rules?.length ?? 0} 条</span>
-        <span>轮询 {runtime?.interval_seconds ?? 0}s</span>
-        <span>请求间隔 {runtime?.request_interval_seconds ?? 0}s</span>
-        <span>回溯 {runtime?.lookback_days ?? 0} 天</span>
-        <span>仓库时效 {runtime?.repo_max_age_days ?? 0} 天</span>
-        <span>上轮处理 {runtime?.last_processed ?? 0} / 命中 {runtime?.last_detected ?? 0}</span>
-        <span>通知 {runtime?.notify_enabled ? '开' : '关'}</span>
-        {runtime?.query && <span className="truncate font-mono">查询：{runtime.query}</span>}
-      </div>
-
-      <OpsBar />
-
-      <StatsCharts stats={stats} />
+      {/* ---- 次级区域：Token 池 / 抑制治理（已在仪表盘下方，后置）---- */}
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card/40 px-3 py-2 text-[11px] text-muted-foreground">
         <span>

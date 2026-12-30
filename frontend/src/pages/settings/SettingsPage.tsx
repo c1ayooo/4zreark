@@ -18,7 +18,6 @@ import { DenyRedlinePanel, ScanArsenalPanel } from '@/components/settings/ScanSa
 import { GitHubTokenPanel } from '@/components/settings/GitHubTokenPanel'
 import { LLMSettingsPanel } from '@/components/settings/LLMSettingsPanel'
 import { ChatAssistantPanel } from '@/components/settings/ChatAssistantPanel'
-import DatasourceSessionsTab from '@/components/settings/DatasourceSessionsTab'
 import AdminChannelsTab from '@/components/notify/AdminChannelsTab'
 import AdminSourcesTab from '@/components/notify/AdminSourcesTab'
 import AdminHistoryTab from '@/components/notify/AdminHistoryTab'
@@ -31,7 +30,8 @@ import { SystemUpdatePanel } from '@/components/settings/SystemUpdatePanel'
 // 分区脏状态（useSettingsDirty：区徽标 ＋ beforeunload）与「/」快捷检索。
 // 「MCP 接入」「MCP 治理」两页签按 §6.19 收敛到 /mcp（MCP 中心），系统运维域只留
 // 入口卡；API 密钥（ApiKeyManager）并入系统运维「API Key」页签。字典 / PoC 模板库
-// 不并入设置页（仍在武器库工作区原址），武器库域只给深链。
+// 不并入设置页（仍在信息收集「配置」工作区原址，2026-12-30「武器库」改称「配置」），
+// 扫描与武器库域只给深链。
 
 type DomainKey = 'intel' | 'egress' | 'arsenal' | 'notify' | 'ops'
 
@@ -49,7 +49,7 @@ const DOMAINS: DomainDef[] = [
   {
     key: 'intel',
     label: '情报凭据',
-    desc: '第三方引擎 · GitHub 凭据（仓库访问令牌 · 检索 Token 池）· 数据源会话 · 模型接入 · 对话助手',
+    desc: '第三方引擎 · GitHub 凭据（仓库访问令牌 · 检索 Token 池）· 模型接入 · 对话助手',
     icon: KeyRound,
     sections: ['thirdparty', 'llm', 'chatAssistant'],
   },
@@ -91,7 +91,6 @@ const DOMAIN_LABELS: Record<DomainKey, string> = Object.fromEntries(
 const LEGACY_TAB: Record<string, { domain: DomainKey; area?: string }> = {
   api: { domain: 'intel', area: 'thirdparty' },
   'github-tokens': { domain: 'intel', area: 'github' },
-  'datasource-sessions': { domain: 'intel', area: 'sessions' },
   llm: { domain: 'intel', area: 'llm' },
   'network-proxy': { domain: 'egress', area: 'legacy' },
   'scan-safety': { domain: 'arsenal' },
@@ -124,7 +123,6 @@ const SEARCH_INDEX: SettingsSearchEntry[] = [
   { domain: 'intel', area: 'thirdparty', anchor: 'thirdparty', areaLabel: '第三方引擎', title: 'Quake (360) API Key', keywords: 'quake 360 空间测绘' },
   { domain: 'intel', area: 'thirdparty', anchor: 'thirdparty', areaLabel: '第三方引擎', title: 'SecurityTrails API Key', keywords: 'securitytrails dns 历史' },
   { domain: 'intel', area: 'github', anchor: 'github', areaLabel: 'GitHub 凭据', title: 'GitHub 凭据', keywords: 'github token 仓库访问令牌 检索池 泄露监控 配额 轮询' },
-  { domain: 'intel', area: 'sessions', anchor: 'sessions', areaLabel: '数据源会话', title: '测绘引擎会话托管', keywords: '数据源 会话 fofa hunter quake zoomeye shodan cookie' },
   { domain: 'intel', area: 'llm', anchor: 'llm', areaLabel: '模型接入', title: '模型接入（LLM）', keywords: 'llm 大模型 openai deepseek 百炼 vllm 判定 api key' },
   { domain: 'intel', area: 'chatAssistant', anchor: 'chatAssistant', areaLabel: '对话助手', title: '对话助手（写工具闸门与每日额度）', keywords: '对话 聊天 助手 chat assistant 写工具 总闸 确认卡 扫描发包 scans_run llm_invoke token 额度 quota' },
   // 代理与红线
@@ -140,7 +138,7 @@ const SEARCH_INDEX: SettingsSearchEntry[] = [
   // 扫描与武器库
   { domain: 'arsenal', anchor: 'arsenal', areaLabel: '扫描与武器库', title: 'Nuclei 误报黑名单', keywords: 'nuclei 误报 黑名单 template-id eid' },
   { domain: 'arsenal', anchor: 'arsenal', areaLabel: '扫描与武器库', title: '站点截图开关', keywords: '站点截图 screenshot 危险能力 开关 rod' },
-  { domain: 'arsenal', anchor: 'tools', areaLabel: '扫描与武器库', title: '工具箱入口', keywords: 'tools 工具箱 字典 dictionaries poc 模板 武器库' },
+  { domain: 'arsenal', anchor: 'tools', areaLabel: '扫描与武器库', title: '工具箱入口', keywords: 'tools 工具箱 字典 dictionaries poc 模板 配置' },
   // 告警与回调
   { domain: 'notify', anchor: 'notify', areaLabel: '全局通知', title: '全局通知渠道', keywords: '通知渠道 钉钉 飞书 企微 telegram 邮件 webhook 级别 冷却' },
   { domain: 'notify', anchor: 'notify', areaLabel: '全局通知', title: '通知对象', keywords: '通知对象 sources' },
@@ -914,15 +912,6 @@ export default function SettingsPage() {
                 ),
               },
               {
-                key: 'sessions',
-                label: tabLabel('数据源会话'),
-                children: (
-                  <AnchorBox id="sessions" flash={flash}>
-                    <DatasourceSessionsTab />
-                  </AnchorBox>
-                ),
-              },
-              {
                 key: 'llm',
                 label: tabLabel('模型接入', 'llm'),
                 children: (
@@ -993,12 +982,12 @@ export default function SettingsPage() {
               <ScanArsenalPanel onDirty={(n) => dirty.setSectionDirty('nuclei', n)} />
             </AnchorBox>
             <AnchorBox id="tools" flash={flash}>
-              <Card
-                title={cardTitle(
-                  '工具箱与武器库',
-                  '字典 / PoC 模板 / 工具运行时保留在武器库工作区原址，本页只放入口深链。',
-                )}
-              >
+                <Card
+                  title={cardTitle(
+                    '工具箱与字典 / 模板入口',
+                    '字典 / PoC 模板保留在信息收集「配置」工作区原址，工具运行时在系统「运维」工作区，本页只放入口深链。',
+                  )}
+                >
                 <div className="flex flex-wrap gap-2">
                   <Button icon={<Wrench className="h-4 w-4" />} onClick={() => navigate('/tools')}>
                     打开工具箱

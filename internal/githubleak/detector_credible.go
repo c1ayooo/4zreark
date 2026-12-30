@@ -409,3 +409,87 @@ func shannonEntropy(value string) float64 {
 	}
 	return entropy
 }
+
+// strongSecretFPFilter 强模式（正则精确匹配 API key / token / 连接串）的
+// 长度与格式闸。credibleStrongSecret 已含占位符与字符类检查，这里补强：
+//   - 最短长度边界（< 12 的"密钥"几乎都是文档片段或变量缩写）；
+//   - 重复字符比（最高频字符占比 > 40% 说明是填充而非随机凭据）；
+//   - 连续序列（abcdef / 123456 等 4+ 步进序列是测试字符串）；
+//   - 低复杂度全小写或全数字（真实 key 几乎必然混合字符集）。
+//
+// PEM 私钥块跳过长度检查（BEGIN/END 标记之间长度可变）。
+func strongSecretFPFilter(value string) bool {
+	if strings.Contains(value, "-----BEGIN") {
+		return false
+	}
+	trimmed := strings.Trim(value, "\"'`")
+	// 最短长度：< 12 的匹配（不含前缀标记）几乎全是文档片段或截断
+	if len(trimmed) < 12 {
+		return true
+	}
+	runes := []rune(trimmed)
+	// 重复字符比：最高频字符占比 > 40% 说明是填充模式而非随机凭据
+	counts := make(map[rune]int)
+	for _, r := range runes {
+		counts[r]++
+	}
+	maxFreq := 0
+	for _, c := range counts {
+		if c > maxFreq {
+			maxFreq = c
+		}
+	}
+	if len(runes) > 8 && float64(maxFreq)/float64(len(runes)) > 0.4 {
+		return true
+	}
+	// 连续步进序列：4 个以上连续递增/递减 ASCII 字符（abcdef / 12345 / fedcb）
+	seqRun := 1
+	for i := 1; i < len(runes); i++ {
+		d := runes[i] - runes[i-1]
+		if d == 1 || d == -1 {
+			seqRun++
+			if seqRun >= 6 {
+				return true
+			}
+		} else {
+			seqRun = 1
+		}
+	}
+	// 全小写或全数字（不含分隔符）：真实 key 至少混合两种字符集
+	hasLower, hasUpper, hasDigit := false, false, false
+	for _, r := range trimmed {
+		switch {
+		case r >= 'a' && r <= 'z':
+			hasLower = true
+		case r >= 'A' && r <= 'Z':
+			hasUpper = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		}
+	}
+	nonAlnum := len(trimmed)
+	for _, r := range trimmed {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			nonAlnum--
+		}
+	}
+	classes := 0
+	for _, b := range []bool{hasLower, hasUpper, hasDigit, nonAlnum > 0} {
+		if b {
+			classes++
+		}
+	}
+	if classes < 2 {
+		return true
+	}
+	return false
+}
+
+// init 注册新增强模式的 FP 排除：env_password_assignment 整行匹配（含变量名），
+// credibleStrongSecret 会因为变量名含下划线/大写而通过字符类检查——跳过。
+// jwt_token / internal_url_with_credentials 的格式由正则约束，FP 过滤只做
+// 长度与重复字符检查。
+func init() {
+	// 无额外注册：env_password_assignment 在 detectAll 中走 assignment 路径，
+	// 不走 credibleStrongSecret。此处仅声明意图。
+}

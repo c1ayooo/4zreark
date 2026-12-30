@@ -15,6 +15,7 @@ import type { LucideIcon } from 'lucide-react'
 // 原 /enterprise 的四个页签，旧地址 /seeds /enterprise /digital-assets /local-documents 全部
 // 重定向并保留 query，见 App.tsx）；原「任务」工作区改称「调度」，/planning 由「计划与调度」
 // 改称「巡航」（路径不变）；原「测绘」工作区撤销并入「采集」。
+// 2026-12-30：第四工作区「武器库」改称「配置」（只改 label，路径与成员不变）。
 // 角色过滤沿用基座三档（ALL / OPS / ADMIN）：页面过滤后空工作区、空模块整块隐藏；
 // 总览没有工作区，不受该规则影响。
 //
@@ -111,7 +112,9 @@ export const NAV_MODULES: NavModule[] = [
         ],
       },
       {
-        label: '武器库',
+        // 2026-12-30 工作区「武器库」改称「配置」（用户拍板）：只改页头 Tab 文案，
+        // 路径与成员页面不变（契约 §4 只改界面文案的惯例）。
+        label: '配置',
         path: '/fingerprints',
         tabs: [
           { path: '/fingerprints', label: '指纹库', roles: ROLE_OPS },

@@ -72,11 +72,15 @@ export interface DictPathCandidate {
   updated_at: string
 }
 
+// 后端 ListCandidates 走 SuccessWithPagination（§4.3 响应包约定）：
+// data 是行数组，total/page/size 与 data 平级，不是嵌套对象。
 export interface DictPathCandidatePage {
-  items: DictPathCandidate[]
+  code: number
+  message: string
+  data: DictPathCandidate[]
   total: number
   page: number
-  page_size: number
+  size: number
 }
 
 export interface DictPublishLogEntry {
@@ -92,7 +96,7 @@ export interface DictPublishLogEntry {
 
 export const dictPublishApi = {
   listCandidates: (params: { status?: string; category?: string; page?: number; page_size?: number }) =>
-    api.get<unknown, ApiResponse<DictPathCandidatePage>>('/dict-learning/publish/candidates', { params }),
+    api.get<unknown, DictPathCandidatePage>('/dict-learning/publish/candidates', { params }),
   generate: () =>
     api.post<unknown, ApiResponse<{ promoted: number; upserted: number }>>('/dict-learning/publish/generate'),
   approve: (ids: number[]) =>

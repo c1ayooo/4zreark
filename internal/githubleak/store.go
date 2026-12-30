@@ -950,3 +950,44 @@ func (s *Store) CleanupNoiseFindings(ctx context.Context, apply bool) (CleanupRe
 	}
 	return report, nil
 }
+
+// GroupByFindings 按指定维度聚合泄露发现计数，供前端仪表盘展示。
+// groupField 只允许白名单值（repository / secret_type / severity / status / rule_name），
+// 不拼接用户输入。
+func (s *Store) GroupByFindings(ctx context.Context, groupField string, filter ListFilter) ([]GroupCount, error) {
+	validFields := map[string]string{
+		"repository":  "repository",
+		"secret_type": "secret_type",
+		"severity":    "severity",
+		"status":      "status",
+		"rule_name":   "rule_name",
+	}
+	col, ok := validFields[groupField]
+	if !ok {
+		return nil, fmt.Errorf("不支持的分组维度: %s（允许: repository, secret_type, severity, status, rule_name）", groupField)
+	}
+	where, args := buildListWhere(filter)
+	q := `select ` + col + ` as label, count(*) as count
+	      from github_leak_findings where ` + where + `
+	      group by ` + col + ` order by count desc limit 50`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]GroupCount, 0)
+	for rows.Next() {
+		var gc GroupCount
+		if err := rows.Scan(&gc.Label, &gc.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, gc)
+	}
+	return out, rows.Err()
+}
+
+// GroupCount 是分组聚合的单行结果。
+type GroupCount struct {
+	Label string `json:"label"`
+	Count int64  `json:"count"`
+}
