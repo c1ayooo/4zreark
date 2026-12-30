@@ -1239,7 +1239,8 @@ PoC 正文按文本返回、不执行；**不提供任何修改成熟度或验�
 | GET | `/api/intel/entities/:vpId/exposure-queries` | `.ListExposureQueries` | 登录 | 仅返回 `syntax_valid=true` 的语句 |
 | POST | `/api/intel/entities/:vpId/exposure-queries` | `.GenerateExposureQueries` | 管理员 | AI 生成＋校验 |
 | GET | `/api/intel/entities/:vpId/case` | `.ExportCase` | 登录 | 离线案件 zip（Content-Disposition 附件） |
-| POST | `/api/intel/entities/:vpId/publish` | `.Publish` | 管理员 | body `{poc_id}`；发布到模板仓 |
+| POST | `/api/intel/entities/:vpId/publish` | `.PublishCarrier` | 管理员 | 实体级发布：自动选已验真载体推模板仓（无 body） |
+| POST | `/api/intel/artifacts/:id/publish` | `.PublishArtifact` | 管理员 | 载体级发布（与 `/artifacts/:id/archive` 同构）；先前与实体级同路径重复注册、启动 panic（de3a60c 引入，2026-12-30 修复） |
 
 ### D.2 态势（`/api/intel/stats`，P01 各卡片独立加载重试）
 
@@ -1411,7 +1412,7 @@ export interface IntelCoverage { cvss_covered: number; cve_total: number; epss_c
 `snapshots(id)`、`archiveArtifact(id)`、`archiveEntity(vpId, max)`、
 `httpPairs(vpId)`、`deriveHttpPairs(vpId)`、`audits(vpId)`、`runAudit(vpId, withL2)`、
 `analysis(vpId)`、`analyze(vpId)`、`exposureQueries(vpId)`、`generateExposure(vpId)`、
-`exportCase(vpId)`（blob 下载）、`publish(vpId, pocId)`、
+`exportCase(vpId)`（blob 下载）、`publishArtifact(pocId)`、`publishCarrier(vpId)`（实体级）、
 `overviewKpis()`、`trends(params)`、`distribution(metric)`、`feeds(kind, limit)`、
 `poisonIntercept()`。分析/归档类调用 `timeout: 120000`（照抄 `intel.ts:119` 的写法）。
 

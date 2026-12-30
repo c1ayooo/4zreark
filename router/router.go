@@ -648,8 +648,9 @@ func registerIntelRoutes(protected *gin.RouterGroup) {
 		intelV2Group.GET("/entities/:vpId/case", intelV2Handler.ExportCase)
 		intelV2Group.POST("/entities/:vpId/publish", middleware.AdminMiddleware(), intelV2Handler.PublishCarrier)
 		intelV2Group.POST("/entities/:vpId/archive", middleware.AdminMiddleware(), intelV2Handler.ArchiveEntity)
-		// 发布会真实推送模板仓（危险能力默认关，硬规则 4）。
-		intelV2Group.POST("/entities/:vpId/publish", middleware.AdminMiddleware(), intelV2Handler.Publish)
+		// 发布会真实推送模板仓（危险能力默认关，硬规则 4）。载体级发布与归档同构
+		// （/artifacts/:id/publish）；实体级（自动选已验真载体）是上面的 /entities/:vpId/publish。
+		intelV2Group.POST("/artifacts/:id/publish", middleware.AdminMiddleware(), intelV2Handler.PublishArtifact)
 		intelV2Group.GET("/artifacts/:id", intelV2Handler.GetArtifact)
 		intelV2Group.GET("/artifacts/:id/content", intelV2Handler.ArtifactContent)
 		intelV2Group.GET("/artifacts/:id/snapshots", intelV2Handler.ListSnapshots)

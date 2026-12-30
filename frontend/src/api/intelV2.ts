@@ -573,8 +573,9 @@ export const intelV2Api = {
     return raw.data?.queries ?? []
   },
 
-  publish: async (vpId: string, pocId: number): Promise<IntelPublishResult> => {
-    const raw = (await api.post(`/intel/entities/${encodeURIComponent(vpId)}/publish`, { poc_id: pocId })) as unknown as
+  publishArtifact: async (pocId: number): Promise<IntelPublishResult> => {
+    // 载体级发布与归档同构：POST /intel/artifacts/:id/publish
+    const raw = (await api.post(`/intel/artifacts/${pocId}/publish`)) as unknown as
       ApiResponse<IntelPublishResult>
     return raw.data
   },

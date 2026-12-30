@@ -291,7 +291,7 @@ export default function IntelDetailPage() {
           description: '将把这份已归档、审计通过的 nuclei 模板推送到模板仓（对外推送动作）。',
           confirmText: '发布',
           destructive: true,
-          action: () => intelV2Api.publish(vpId, pocId),
+          action: () => intelV2Api.publishArtifact(pocId),
           success: (res) => {
             const r = res as { skipped?: string; path?: string }
             if (r?.skipped) return `已跳过：${r.skipped}`

@@ -1308,23 +1308,21 @@ func (h *IntelV2Handler) ExportCase(c *gin.Context) {
 
 // Publish 把已归档、审计通过的 nuclei 载体发布到模板仓（危险能力默认关，
 // 管理员显式触发）。服务入口：IntelPublishService.PublishArtifact（契约 §C.6，
-// S1 落在 template_publisher.go）。
+// S1 落在 template_publisher.go）。载体级发布与归档同构（/artifacts/:id/publish）；
+// 实体级（自动选已验真载体）见 PublishCarrier。
 // @Summary 发布载体到模板仓
 // @Tags intel
-// @Accept json
 // @Produce json
-// @Param vpId path string true "VP 编号或源 unique_key"
+// @Param id path int true "载体 id"
 // @Success 200 {object} map[string]interface{}
-// @Router /api/intel/entities/{vpId}/publish [post]
-func (h *IntelV2Handler) Publish(c *gin.Context) {
-	var body struct {
-		PocID int64 `json:"poc_id"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.PocID <= 0 {
-		utils.BadRequest(c, "请求体需要 {\"poc_id\": 载体id}")
+// @Router /api/intel/artifacts/{id}/publish [post]
+func (h *IntelV2Handler) PublishArtifact(c *gin.Context) {
+	pocID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || pocID <= 0 {
+		utils.BadRequest(c, "载体 id 不合法")
 		return
 	}
-	res, err := service.NewIntelPublishService().PublishArtifact(c.Request.Context(), body.PocID)
+	res, err := service.NewIntelPublishService().PublishArtifact(c.Request.Context(), pocID)
 	if err != nil {
 		utils.InternalError(c, "发布失败: "+err.Error())
 		return
