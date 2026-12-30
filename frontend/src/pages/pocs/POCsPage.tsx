@@ -507,7 +507,7 @@ export default function POCsPage() {
       />
 
       <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold">POC管理</h1>
+        <h1 className="text-2xl font-bold">POC 与模板</h1>
         <div className="flex gap-2">
           <Button size="small" onClick={() => refetch()}>
             <RefreshCw className="h-4 w-4 mr-2" />

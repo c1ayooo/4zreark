@@ -42,6 +42,17 @@ export interface IntelItem {
   cwes?: number[]
   affected?: string[]
   github_poc?: IntelPOC[]
+  maturity?: string
+  urgency?: number
+  kev?: boolean
+  vp_id?: string
+  epss?: number
+  epss_percentile?: number
+  poison_risk?: number
+  summary_zh?: string
+  verify_form?: string
+  first_seen_at?: string
+  ai_quality_score?: number
 }
 
 export interface IntelStats {
@@ -162,6 +173,12 @@ export const intelApi = {
     }>
     return raw.data
   },
+
+  /** 发布实体的已验真载体到模板仓（走写入令牌） */
+  publishCarrier: (vpId: string) =>
+    api.post<unknown, ApiResponse<{ commit: string; path: string; carrier_id: number }>>(
+      `/intel/entities/${vpId}/publish`,
+    ),
 }
 
 // ---------------------------------------------------------------------------
@@ -325,4 +342,9 @@ export const intelStatsApi = {
     })) as unknown as IntelV2Page<unknown>
     return raw.total || 0
   },
+
+  publishCarrier: (vpId: string) =>
+    api.post<unknown, ApiResponse<{ commit: string; path: string; carrier_id: number }>>(
+      `/intel/entities/${vpId}/publish`,
+    ),
 }

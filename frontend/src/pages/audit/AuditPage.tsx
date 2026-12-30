@@ -141,7 +141,7 @@ export default function AuditPage() {
   ]
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-5">
       <div className="flex items-start justify-between">
         <div>
           <h1 className="text-2xl font-semibold">审计日志</h1>

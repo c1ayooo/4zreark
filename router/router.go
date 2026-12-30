@@ -646,6 +646,7 @@ func registerIntelRoutes(protected *gin.RouterGroup) {
 		intelV2Group.GET("/entities/:vpId/exposure-queries", intelV2Handler.ListExposureQueries)
 		intelV2Group.POST("/entities/:vpId/exposure-queries", middleware.AdminMiddleware(), intelV2Handler.GenerateExposureQueries)
 		intelV2Group.GET("/entities/:vpId/case", intelV2Handler.ExportCase)
+		intelV2Group.POST("/entities/:vpId/publish", middleware.AdminMiddleware(), intelV2Handler.PublishCarrier)
 		intelV2Group.POST("/entities/:vpId/archive", middleware.AdminMiddleware(), intelV2Handler.ArchiveEntity)
 		// 发布会真实推送模板仓（危险能力默认关，硬规则 4）。
 		intelV2Group.POST("/entities/:vpId/publish", middleware.AdminMiddleware(), intelV2Handler.Publish)

@@ -163,7 +163,7 @@ export default function DictionariesPage() {
   ]
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-5">
       {/* 工作区页内页签：配置工作区（指纹库 / 字典 / 数据源） */}
       <div className="flex items-start justify-between">
         <div>

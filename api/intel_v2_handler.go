@@ -1750,3 +1750,44 @@ func wantsMine(raw string) bool {
 	}
 	return false
 }
+
+// PublishCarrier 把实体的已验真载体发布到模板仓（威胁情报模块的发布入口）。
+// 需要 entity 有 verified=true 的载体；调用 TriggerPublish 同步推（走写入令牌，
+// 不碰检索池）。
+func (h *IntelV2Handler) PublishCarrier(c *gin.Context) {
+	vpID := c.Param("vpId")
+	if vpID == "" {
+		utils.BadRequest(c, "缺少 vpId")
+		return
+	}
+	r := repo.Default()
+	if r == nil || r.Pool() == nil {
+		utils.InternalError(c, "数据层未初始化")
+		return
+	}
+	// 找实体的 verified=true 载体
+	var carrierID int64
+	err := r.Pool().QueryRow(c.Request.Context(),
+		`select id from vuln_intel_pocs where intel_id = (select id from vuln_intel where vp_id = $1) and verified = true limit 1`,
+		vpID).Scan(&carrierID)
+	if err != nil {
+		utils.BadRequest(c, "该实体没有已验真的载体，无法发布")
+		return
+	}
+	// 实体的 vp_id 就是 vpID 参数
+	res, err := service.TriggerPublish(c.Request.Context(), carrierID, vpID)
+	if err != nil {
+		utils.InternalError(c, "发布失败: "+err.Error())
+		return
+	}
+	if res.Skipped != "" {
+		utils.BadRequest(c, "发布跳过: "+res.Skipped)
+		return
+	}
+	utils.Success(c, gin.H{
+		"commit":     res.Commit,
+		"path":       res.Path,
+		"validated":  res.Validated,
+		"carrier_id": carrierID,
+	})
+}

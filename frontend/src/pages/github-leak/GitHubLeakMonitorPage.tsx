@@ -273,7 +273,7 @@ export default function GitHubLeakMonitorPage() {
   const loading = findingsQuery.isLoading
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold">

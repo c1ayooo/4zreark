@@ -189,6 +189,15 @@ export default function IntelPage() {
     },
   ]
 
+  const publishMutation = useMutation({
+    mutationFn: (vpId: string) => intelApi.publishCarrier(vpId),
+    onSuccess: (res: { data?: { path?: string } }) => {
+      toast({ title: '已发布', description: `路径: ${res.data?.path ?? ''}` })
+      queryClient.invalidateQueries({ queryKey: ['intel'] })
+    },
+    onError: (e: Error) => toast({ title: '发布失败', description: e.message, variant: 'destructive' }),
+  })
+
   const columns: TableProps<IntelItem>['columns'] = [
     {
       title: '等级',
@@ -283,6 +292,25 @@ export default function IntelPage() {
           }
         />
       ),
+    },
+    {
+      title: '发布',
+      key: 'publish',
+      width: 80,
+      render: (_, record) =>
+        (record.maturity === 'T3' || record.maturity === 'T4') && record.vp_id ? (
+          <Button
+            size="small"
+            type="link"
+            loading={publishMutation.isPending && publishMutation.variables === record.vp_id}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (record.vp_id) publishMutation.mutate(record.vp_id)
+            }}
+          >
+            发布
+          </Button>
+        ) : null,
     },
   ]
 

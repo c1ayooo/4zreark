@@ -428,7 +428,7 @@ export default function FingerprintsPage() {
   ]
 
   return (
-    <div className="space-y-5 p-6">
+    <div className="space-y-5">
       <StatsCardGrid
         loading={list.isLoading}
         items={[

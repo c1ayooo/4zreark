@@ -22,7 +22,7 @@ import { chatApi, type SkillUsageItem } from '@/api/chat'
  */
 export default function SkillsPage() {
   return (
-    <div className="space-y-4 p-1">
+    <div className="space-y-4">
       <div>
         <h1 className="text-lg font-semibold tracking-tight">技能库</h1>
         <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
