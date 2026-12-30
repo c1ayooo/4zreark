@@ -1053,6 +1053,48 @@ func (s *CruiseService) RunNow(cruiseID string) error {
 	return nil
 }
 
+// CruiseBatchItem 巡航批量操作的单项结果：ok=false 时 error 为中文原因。
+type CruiseBatchItem struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// CruiseBatchMaxIDs 一次批量操作的巡航数上限：与任务批量同口径（页面勾选来源）。
+const CruiseBatchMaxIDs = 100
+
+// BatchCruiseAction 对一组巡航执行同一动作（run|enable|disable），逐项复用既有
+// 单巡航操作——守卫与错误文案完全同源（run 允许禁用态手动执行、enable 遇 running
+// 拒绝等由各操作自带），批量层不做额外状态判断；单项失败不中断其余项。
+func (s *CruiseService) BatchCruiseAction(action string, ids []string) (okCount, failedCount int, items []CruiseBatchItem) {
+	var fn func(string) error
+	switch action {
+	case "run":
+		fn = s.RunNow
+	case "enable":
+		fn = s.EnableCruise
+	case "disable":
+		fn = s.DisableCruise
+	}
+
+	items = make([]CruiseBatchItem, 0, len(ids))
+	for _, id := range ids {
+		item := CruiseBatchItem{ID: id, OK: true}
+		if fn == nil {
+			item.OK, item.Error = false, "不支持的动作: "+action
+		} else if err := fn(id); err != nil {
+			item.OK, item.Error = false, err.Error()
+		}
+		if item.OK {
+			okCount++
+		} else {
+			failedCount++
+		}
+		items = append(items, item)
+	}
+	return okCount, failedCount, items
+}
+
 // GetCruiseLogs 获取巡航执行日志
 func (s *CruiseService) GetCruiseLogs(cruiseID string, page, pageSize int) ([]models.CruiseLog, int64, error) {
 	store, err := s.store()

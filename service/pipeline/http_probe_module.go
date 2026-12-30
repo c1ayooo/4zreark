@@ -58,6 +58,7 @@ func (m *HttpProbeModule) ModuleRun() error {
 		go func() {
 			defer nextWg.Done()
 			if err := m.nextModule.ModuleRun(); err != nil {
+				m.reportNextFailure(err)
 				log.Printf("[%s] Next module error: %v", m.name, err)
 			}
 		}()

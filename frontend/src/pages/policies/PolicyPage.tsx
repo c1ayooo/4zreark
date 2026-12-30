@@ -4,7 +4,7 @@
 // 漏洞相关开关默认全关（AGENTS 硬规则 4），开启「漏洞扫描」走 useConfirm 二次确认。
 // 「跳过 CDN」走 TaskConfig.skip_cdn（执行器在 prepareStreamConfig 统一消费）；
 // 「SSL 证书」模块键仍未落（管线无证书采集模块），§6.6 已登记为 P2 偏离。
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { Button, Input, Modal, Select, Switch, Table } from 'antd'
@@ -23,11 +23,14 @@ import dayjs from 'dayjs'
 import { policiesApi, policyTaskType, type Policy, type PolicyConfig, type PolicyInput } from '@/api/policies'
 import { taskApi } from '@/api/tasks'
 import { isStandaloneType, splitScanTypes, STANDALONE_LABELS, type StandaloneType } from '@/lib/scanTypes'
+import { PRESETS, PRESET_MODULES, presetConfig, type PresetId } from '@/lib/policyPresets'
+import { buildScopeIndex, detectTargetType, filterOutOfScope, parseTargets } from '@/lib/targets'
 import { dictionaryApi, type Dictionary } from '@/api/sources'
 import { assetApi, type AssetProject } from '@/api/assets'
+import { projectApi } from '@/api/projects'
 import EmptyState from '@/components/common/EmptyState'
 import { useConfirm } from '@/components/common/confirm-provider'
-import { SectionCard, Tag } from '@/components/intel'
+import { SectionCard, SegmentedControl, Tag } from '@/components/intel'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
@@ -61,49 +64,7 @@ const SEVERITY_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'low', label: '低危' },
 ]
 
-// —— 三档预设（§6.6；对应 ARL fast / normal / deep，arl-baseline §2） ——
-type PresetId = 'fast' | 'normal' | 'deep'
-
-const PRESET_MODULES: Record<PresetId, string[]> = {
-  fast: ['subdomain', 'port_scan', 'fingerprint', 'crawler'],
-  normal: ['subdomain', 'port_scan', 'fingerprint', 'crawler', 'service_detect', 'file_leak'],
-  deep: [
-    'subdomain',
-    'takeover',
-    'port_scan',
-    'fingerprint',
-    'crawler',
-    'service_detect',
-    'dir_scan',
-    'file_leak',
-    'exposure_scan',
-    'clue_hunt',
-    'vhost',
-  ],
-}
-
-const PRESETS: Array<{ id: PresetId; label: string; desc: string }> = [
-  { id: 'fast', label: '快速侦查', desc: '子域枚举 ＋ 端口扫描 ＋ 指纹 ＋ 爬虫；跳过 CDN 开' },
-  { id: 'normal', label: '常规探测', desc: '快速侦查 ＋ 服务识别 ＋ 文件泄露；跳过 CDN 开' },
-  {
-    id: 'deep',
-    label: '深度全量',
-    desc: '全部模块：再加目录扫描、暴露面探测、存量线索、子域名接管、虚拟主机；跳过 CDN 关',
-  },
-]
-
-// 预设展开的面板默认值：模块集 ＋ 端口模式 ＋ 单目标节奏 ＋ 跳过 CDN（§6.6 预设表：
-// 快速/常规跳过 CDN 开、深度全量关——关闭会放大请求量与误报，套用时二次确认）。
-// 深度全量刻意更保守。
-function presetConfig(id: PresetId): PolicyConfig {
-  return {
-    scan_types: [...PRESET_MODULES[id]],
-    port_scan_mode: id === 'deep' ? 'full' : id === 'normal' ? 'top1000' : 'quick',
-    rate_per_sec: id === 'deep' ? 3 : 10,
-    target_delay_ms: id === 'deep' ? 1500 : 300,
-    skip_cdn: id !== 'deep',
-  }
-}
+// —— 三档预设 ＋ 目标解析迁至 lib（@/lib/policyPresets、@/lib/targets），一步式建组共用 ——
 
 // 按模块集 ＋ 跳过 CDN 反查策略属于哪档预设（配置摘要芯片展示用）；
 // 自定义组合不挂预设芯片
@@ -164,24 +125,6 @@ function DispatchSplitNote({ policy }: { policy: Policy }) {
   )
 }
 
-// 目标类型判定（与 TaskCreateForm 同口径）：域名 / IP / CIDR 混填，类型不一致报 mixed
-function detectTargetType(target: string): string {
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(target)) return 'ip'
-  if (/^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(target)) return 'cidr'
-  if (/^https?:\/\//.test(target)) return 'url'
-  if (
-    /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/.test(
-      target
-    )
-  )
-    return 'domain'
-  return 'unknown'
-}
-
-function parseTargets(text: string): string[] {
-  return [...new Set(text.split(/[\n,，\s]+/).map((t) => t.trim()).filter(Boolean))]
-}
-
 function splitIdList(text: string): string[] {
   return [...new Set(text.split(/[\n,，\s]+/).map((t) => t.trim()).filter(Boolean))]
 }
@@ -201,6 +144,10 @@ interface DispatchForm {
   projectId: number
   name: string
   targetsText: string
+  /** 目标来源（§6.6 2026-12-30）：手动输入 ｜ 从资产组带入（种子 ＋ 已有站点） */
+  targetSource: 'manual' | 'scope'
+  /** 用户手改过目标框：带入芯片改为追加而非整体替换（对齐 ARL targetOverwriteDeferred） */
+  targetTouched: boolean
 }
 
 // 面板开关行（§6.6 弹窗：左侧中文名＋说明，右侧 Switch，同 IntelSettingsModal 的行语法）
@@ -316,7 +263,83 @@ export default function PolicyPage() {
 
   // —— 立即下发 ——
   const [dispatching, setDispatching] = useState<Policy | null>(null)
-  const [dispatchForm, setDispatchForm] = useState<DispatchForm>({ projectId: 0, name: '', targetsText: '' })
+  const [dispatchForm, setDispatchForm] = useState<DispatchForm>({
+    projectId: 0,
+    name: '',
+    targetsText: '',
+    targetSource: 'manual',
+    targetTouched: false,
+  })
+
+  // —— 下发目标来源与越界软预检（§6.6 2026-12-30；arl-baseline v1.6.2 对齐）：
+  //    种子与已有站点做「允许集」，越界行只提示不阻断（种子是起点不是穷尽边界，
+  //    后端无范围硬校验，禁扫黑名单守卫不变）。 ——
+  const dispatchSeeds = useQuery({
+    queryKey: ['policy-dispatch-seeds', dispatchForm.projectId],
+    queryFn: () => projectApi.seeds(dispatchForm.projectId),
+    enabled: !!dispatching && dispatchForm.projectId > 0,
+  })
+  const dispatchSites = useQuery({
+    queryKey: ['policy-dispatch-sites', dispatchForm.projectId],
+    queryFn: () =>
+      assetApi.list({ project_id: dispatchForm.projectId, kind: 'site', page_size: 100 }),
+    enabled: !!dispatching && dispatchForm.projectId > 0,
+  })
+  const scopeIndex = useMemo(
+    () =>
+      buildScopeIndex(
+        dispatchSeeds.data?.data ?? [],
+        (dispatchSites.data?.data?.items ?? []).map((s) => ({ host: 'host' in s ? s.host : '' })),
+      ),
+    [dispatchSeeds.data, dispatchSites.data],
+  )
+  const scopeChipCounts = useMemo(() => {
+    const seeds = dispatchSeeds.data?.data ?? []
+    return {
+      domains: seeds.filter((s) => s.kind === 'domain').length,
+      cidrs: seeds.filter((s) => s.kind === 'cidr').length,
+      sites: (dispatchSites.data?.data?.items ?? []).length,
+    }
+  }, [dispatchSeeds.data, dispatchSites.data])
+
+  /** 带入芯片：未手改过目标框整体替换，手改过则只追加缺失项 */
+  const fillTargetsFromScope = (part: 'all' | 'domains' | 'cidrs' | 'sites') => {
+    const seeds = dispatchSeeds.data?.data ?? []
+    const sites = dispatchSites.data?.data?.items ?? []
+    const domains = seeds.filter((s) => s.kind === 'domain').map((s) => s.value)
+    const cidrs = seeds.filter((s) => s.kind === 'cidr').map((s) => s.value)
+    const siteHosts = [...new Set(sites.map((s) => ('host' in s ? s.host : '')).filter(Boolean))]
+    const list =
+      part === 'domains'
+        ? domains
+        : part === 'cidrs'
+          ? cidrs
+          : part === 'sites'
+            ? siteHosts
+            : [...domains, ...cidrs, ...siteHosts]
+    if (!dispatchForm.targetTouched) {
+      setDispatchForm((prev) => ({ ...prev, targetsText: list.join('\n') }))
+      return
+    }
+    const existing = new Set(parseTargets(dispatchForm.targetsText))
+    const missing = list.filter((t) => !existing.has(t))
+    if (missing.length === 0) {
+      toast({ title: '目标已在清单里，未追加' })
+      return
+    }
+    setDispatchForm((prev) => ({
+      ...prev,
+      targetsText: `${prev.targetsText.replace(/\s+$/, '')}\n${missing.join('\n')}`,
+    }))
+  }
+
+  const effectiveOutOfScope = useMemo(
+    () =>
+      dispatchForm.projectId > 0
+        ? filterOutOfScope(parseTargets(dispatchForm.targetsText), scopeIndex)
+        : [],
+    [dispatchForm.projectId, dispatchForm.targetsText, scopeIndex],
+  )
 
   // 策略与任务创建页的模板下拉是同一份服务端资源，共用 queryKey 一起失效
   const policiesQuery = useQuery({ queryKey: ['task-templates'], queryFn: policiesApi.list })
@@ -525,6 +548,8 @@ export default function PolicyPage() {
       projectId: 0,
       name: `${p.name} · ${dayjs().format('MM-DD')}`,
       targetsText: '',
+      targetSource: 'manual',
+      targetTouched: false,
     })
   }
 
@@ -1065,10 +1090,59 @@ export default function PolicyPage() {
               optionFilterProp="label"
               value={dispatchForm.projectId ? String(dispatchForm.projectId) : undefined}
               placeholder="选择资产组"
-              onChange={(v) => setDispatchForm((prev) => ({ ...prev, projectId: Number(v) }))}
+              onChange={(v) =>
+                setDispatchForm((prev) => ({
+                  ...prev,
+                  projectId: Number(v),
+                  // 换资产组后旧目标语义不再成立：清空目标并回到手动态
+                  targetsText: '',
+                  targetTouched: false,
+                }))
+              }
               options={projects.map((p) => ({ value: String(p.id), label: `${p.name}（${p.code}）` }))}
             />
           </div>
+          {dispatchForm.projectId > 0 && (
+            <div className="space-y-1.5">
+              <label className="text-xs text-ink-5">目标来源</label>
+              <SegmentedControl<'manual' | 'scope'>
+                ariaLabel="目标来源"
+                size="sm"
+                value={dispatchForm.targetSource}
+                onChange={(v) =>
+                  setDispatchForm((prev) => ({ ...prev, targetSource: v, targetTouched: v === 'manual' ? prev.targetTouched : prev.targetTouched }))
+                }
+                options={[
+                  { value: 'manual', label: '手动输入' },
+                  { value: 'scope', label: '从资产组带入' },
+                ]}
+              />
+              {dispatchForm.targetSource === 'scope' && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {(
+                    [
+                      { key: 'all', label: `全部目标`, count: scopeChipCounts.domains + scopeChipCounts.cidrs + scopeChipCounts.sites },
+                      { key: 'domains', label: '仅域名', count: scopeChipCounts.domains },
+                      { key: 'cidrs', label: '仅 IP·CIDR', count: scopeChipCounts.cidrs },
+                      { key: 'sites', label: '已有站点', count: scopeChipCounts.sites },
+                    ] as { key: 'all' | 'domains' | 'cidrs' | 'sites'; label: string; count: number }[]
+                  ).map((chip) => (
+                    <Button
+                      key={chip.key}
+                      size="small"
+                      disabled={chip.count === 0 || dispatchSeeds.isLoading || dispatchSites.isLoading}
+                      onClick={() => fillTargetsFromScope(chip.key)}
+                    >
+                      {chip.label}（{chip.count}）
+                    </Button>
+                  ))}
+                  {dispatchForm.targetTouched && (
+                    <span className="text-xs text-ink-5">已保留你的手改；芯片只追加缺失项</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <div className="space-y-1.5">
             <label className="text-xs text-ink-5">
               任务名称 <span className="text-poison-text">*</span>
@@ -1087,8 +1161,38 @@ export default function PolicyPage() {
               className="min-h-[100px] font-mono text-sm"
               placeholder={'域名 / IP / CIDR 混填，每行一个，或用逗号、空格分隔\n例如：example.com 1.2.3.4 10.0.0.0/24'}
               value={dispatchForm.targetsText}
-              onChange={(e) => setDispatchForm((prev) => ({ ...prev, targetsText: e.target.value }))}
+              onChange={(e) =>
+                setDispatchForm((prev) => ({ ...prev, targetsText: e.target.value, targetTouched: true }))
+              }
             />
+            {effectiveOutOfScope.length > 0 && (
+              <div className="rounded-md border border-line bg-s1 px-3 py-2 text-xs">
+                <div className="text-poison-text font-medium">
+                  {effectiveOutOfScope.length} 个目标不在「{projects.find((p) => p.id === dispatchForm.projectId)?.name ?? '所选资产组'}」范围内
+                </div>
+                <div className="text-ink-5 mt-0.5 font-mono break-all">
+                  {effectiveOutOfScope.slice(0, 8).join('、')}
+                  {effectiveOutOfScope.length > 8 ? ` 等 ${effectiveOutOfScope.length} 项` : ''}
+                </div>
+                <div className="mt-1 flex items-center gap-3">
+                  <button
+                    type="button"
+                    className="text-ink-3 hover:text-ink-1 underline-offset-2 hover:underline"
+                    onClick={() =>
+                      setDispatchForm((prev) => ({
+                        ...prev,
+                        targetsText: parseTargets(prev.targetsText)
+                          .filter((t) => !effectiveOutOfScope.includes(t))
+                          .join('\n'),
+                      }))
+                    }
+                  >
+                    一键移除
+                  </button>
+                  <span className="text-ink-6">种子是起点不是穷尽边界——确认在授权范围内仍可下发</span>
+                </div>
+              </div>
+            )}
           </div>
           <div className="flex justify-end gap-2 border-t border-line pt-3">
             <Button onClick={() => setDispatching(null)}>取消</Button>

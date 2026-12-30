@@ -1,4 +1,4 @@
-import api, { PaginationParams } from '@/lib/api'
+import api, { ApiResponse, PaginationParams } from '@/lib/api'
 import { TaskConfig } from './tasks'
 
 export type CruiseStatus = 'enabled' | 'disabled' | 'running'
@@ -203,6 +203,14 @@ export const cruiseApi = {
   runCruise: async (id: string): Promise<void> => {
     await api.post(`/cruises/${id}/run`)
   },
+
+  // 批量操作（POST /cruises/batch）：逐项复用单巡航语义（run 允许禁用态手动执行、
+  // enable 遇 running 拒绝等），单项失败不中断其余项；上限 100。
+  batch: (
+    action: 'run' | 'enable' | 'disable',
+    ids: string[]
+  ): Promise<ApiResponse<{ results: { id: string; ok: boolean; error?: string }[]; ok: number; failed: number }>> =>
+    api.post('/cruises/batch', { action, ids }),
 
   // 获取执行日志
   getCruiseLogs: async (id: string, params: PaginationParams): Promise<CruisePaginatedResult<CruiseLog>> => {

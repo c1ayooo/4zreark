@@ -662,6 +662,50 @@ func (s *TaskService) RetryTask(taskID string) error {
 	return nil
 }
 
+// TaskBatchItem 批量操作的单项结果：ok=false 时 error 为中文原因。
+type TaskBatchItem struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// TaskBatchMaxIDs 一次批量操作的任务数上限：批量条来自页面勾选，超过上限几乎必是误用。
+const TaskBatchMaxIDs = 100
+
+// BatchTaskAction 对一组任务执行同一动作（pause|cancel|delete|retry），逐项复用既有
+// 单任务操作——状态守卫与错误文案完全同源（running 不可删等由各操作自带），批量层不做
+// 任何额外状态判断，避免与单任务口径分叉；单项失败不中断其余项。
+func (s *TaskService) BatchTaskAction(action string, ids []string) (okCount, failedCount int, items []TaskBatchItem) {
+	var fn func(string) error
+	switch action {
+	case "pause":
+		fn = s.PauseTask
+	case "cancel":
+		fn = s.CancelTask
+	case "delete":
+		fn = s.DeleteTask
+	case "retry":
+		fn = s.RetryTask
+	}
+
+	items = make([]TaskBatchItem, 0, len(ids))
+	for _, id := range ids {
+		item := TaskBatchItem{ID: id, OK: true}
+		if fn == nil {
+			item.OK, item.Error = false, "不支持的动作: "+action
+		} else if err := fn(id); err != nil {
+			item.OK, item.Error = false, err.Error()
+		}
+		if item.OK {
+			okCount++
+		} else {
+			failedCount++
+		}
+		items = append(items, item)
+	}
+	return okCount, failedCount, items
+}
+
 // RescanTask 重新扫描已完成的任务（从头开始或继续未完成部分）
 func (s *TaskService) RescanTask(taskID string, fromScratch bool) error {
 	task, err := s.GetTaskByID(taskID)

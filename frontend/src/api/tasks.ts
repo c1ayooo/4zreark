@@ -110,7 +110,9 @@ export interface ProgressDetails {
 
 // 模块进度
 export interface ModuleProgress {
-  status: string      // pending, running, completed
+  status: string      // pending, running, completed, failed
+  /** 失败原因（仅 failed 态有值；service/pipeline FailModule 写入） */
+  error?: string
   progress: number    // 0-100
   total: number       // 总条目数
   processed: number   // 已处理条目数
@@ -375,6 +377,14 @@ export const taskApi = {
   // 重新扫描任务（默认继续未完成部分，fromScratch=true 则从头开始）
   rescanTask: (id: string, fromScratch: boolean = false): Promise<ApiResponse<Task>> =>
     api.post(`/tasks/${id}/rescan`, { from_scratch: fromScratch }),
+
+  // 批量操作（POST /tasks/batch）：逐项复用单任务语义，单项失败不中断其余项；
+  // 前端批量条据此保留失败行。上限 100（service.TaskBatchMaxIDs）。
+  batchTasks: (
+    action: 'pause' | 'cancel' | 'delete' | 'retry',
+    ids: string[]
+  ): Promise<ApiResponse<{ results: { id: string; ok: boolean; error?: string }[]; ok: number; failed: number }>> =>
+    api.post('/tasks/batch', { action, ids }),
 
   // Task Logs
   getTaskLogs: async (taskId: string, params?: PaginationParams): Promise<PaginatedResponse<TaskLog>> => {

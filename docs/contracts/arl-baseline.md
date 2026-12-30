@@ -1,7 +1,7 @@
 # ARL-Next 产品基准契约
 
 > 状态：**P0–P5 重构的唯一事实源**。AGENTS.md 与 docs/UI-DESIGN.md 随后将指向本文；与两者冲突处，先改本文再改引用方。
-> 基准：ARL-Next v1.6.1（`reference/ARL-Next`，SHA `ec75ac0253c370178732651f2217a54c222b473e`）。核对日期 2026-12-27，文中引用位置均为当日实测。
+> 基准：ARL-Next **v1.6.2**（上游 `owl234/ARL-Next` main，SHA `fe84a9fc8b0327bf7ada1c492e49609a2786bccd`，2026-12-30 重基线；原 v1.6.1 SHA `ec75ac0253c370178732651f2217a54c222b473e`，2026-12-27 首钉）。文中引用位置为 v1.6.2 源码实测。
 > 标注：正文陈述为已定事实；**【核注】**＝起草给定结论与仓库/参考仓现状的出入，已按实测修正；**【推导】**＝由已定事实推出、未见明文的条目。
 
 ---
@@ -10,12 +10,12 @@
 
 基准声明（逐字）：
 
-> **ARL-Next v1.6.1 能做的事，在 4zreark 里都能用同一个概念名、同一种操作路径完成；它更强的地方对齐它，4zreark 更强的地方保持现状。**
+> **ARL-Next v1.6.2 能做的事，在 4zreark 里都能用同一个概念名、同一种操作路径完成；它更强的地方对齐它，4zreark 更强的地方保持现状。**
 
-- 基准钉版 **v1.6.1**（参考源码 `reference/ARL-Next`，SHA 见 §9；`version.txt` 实测 `v1.6.1`，对应 commit 2026-12-18「发布 v1.6.1 正式版本」）。**季度按其 CHANGELOG 重基线**，重基线时只对齐新能力，不追溯已拒绝项（§7）。
+- 基准钉版 **v1.6.2**（上游 main，SHA 见 §9；✅ 2026-12-30 季度重基线，v1.6.2 相对 v1.6.1 的新能力对齐见 §2 末尾「v1.6.2 增量」小节）。**季度按其 CHANGELOG 重基线**，重基线时只对齐新能力，不追溯已拒绝项（§7）。
 - 技术栈对比：
 
-| 项 | ARL-Next v1.6.1 | 4zreark |
+| 项 | ARL-Next v1.6.2 | 4zreark |
 | --- | --- | --- |
 | 后端 | Python 3.13 / Flask-RESTX / Celery / RabbitMQ / MongoDB | Go 1.26 / Gin / PostgreSQL 16 / River |
 | 前端 | Vue 3 | React 18 + TypeScript |
@@ -50,6 +50,17 @@
 | GitHub 泄露研判工作台（`GithubManage.vue`：研判备注、已屏蔽仓库管理、triage_note） | githubleak 页面在「发现」区（`frontend/src/components/layout/nav.ts:90`，监控列表形态 `GitHubLeakMonitorPage.tsx`） | 迁威胁情报模块并改工作台形态（P3） |
 | 字典武器库三栏式（分类/清单/内容分栏，`SystemSettings.vue:890-910` split 布局） | 字典页 ＋ 热词学习（`frontend/src/pages/dictionaries/DictionariesPage.tsx:248` 自动学习页签） | 改三栏式（P4） |
 | 备份恢复 / 在线更新界面（`SystemSettings.vue:1506-1513` `BackupRestorePanel`/`SystemUpdatePanel`） | 备份恢复无界面（`cmd/backup` 仅 CLI）；在线更新已有界面——顶栏版本徽标＋更新弹窗（`frontend/src/components/system/SystemUpdateDialog.tsx:29`：轮询 `/system/version`、有新版点亮，弹窗含下载/校验/替换/重启各阶段；挂 `components/layout/Header.tsx:10`；后端路由 `router/router.go:125,173,190` 已通），缺前置检与在途互斥 | 补界面、前置检与互斥（P4）：备份恢复界面为新建，在线更新只补前置检与在途互斥，不重建已有弹窗 |
+
+**v1.6.2 增量**（✅ 2026-12-30 重基线登记；对齐状态按本轮实现更新）：
+
+| v1.6.2 新能力 | 本仓对应 | 采纳与落地 |
+| --- | --- | --- |
+| 策略任务下发绑定资产组闭环＋目标快速带入＋实时越界告警＋风险巡航原子站点打包（`Policy.vue` 下发弹窗、`POST /api/task/policy/` `related_scope_id`/`use_scope_sites`） | 策略页下发弹窗（UI-DESIGN §6.6）＋ 资产级命中已有的种子/站点数据源（`GET /api/seeds?project_id`、`GET /api/assets?kind=site`） | **采纳**：目标来源分段＋快捷带入芯片＋越界软预检（✅ 2026-12-30 落地，§6.6）。偏离：越界为**软提示**（本仓种子＝授权起点而非穷尽边界，不加后端硬校验）；**无「未探测」类目**（种子行无探测状态字段）；风险巡航形态本仓无对应（不采纳其 `use_scope_sites` 后端参数） |
+| 全链路 IPv4 区间录入（`192.0.2.1-15` 同 C 简写 / 跨 C 全区间，`backend/app/utils/ip.py`） | 目标解析 `detectTargetType/parseTargets`（仅 域名/IP/CIDR/URL） | **部分采纳**：同 C 段简写在前端展开为最少 CIDR 列表（计数预告不变）；跨 C 全区间不采纳（授权边界要求目标可枚举，提示改用 CIDR） |
+| 资产侦查目标粘贴 http/https URL 提取主机名（`helpers/task.py` `url_target_to_host`） | `validateScanTargets` 已支持 URL 目标（`service/task_service.go:62-77`） | **已具备**，无动作 |
+| 域名/站点黑名单通配符＋文件指纹热重载（`backend/app/utils/blacklist.py`） | 黑名单＝`config scanner.deny_domain_suffixes/deny_cidrs` 配置化 ＋ 泛解析一票否决（AGENTS §2.1/§3.1） | **不采纳**：黑名单模型不同（本仓为配置化后缀/CIDR 全局禁扫，非文件词表），热重载语义不适用 |
+| TYC/ICP 双轨解耦＋断点续跑＋封禁探活自愈（`osint_service/clients/job_runner.py` 等） | onboard 异步 jobs ＋ `watchOnboardJobs` 轮询跟进（`service/onboard_service.go:128-352`） | **已有等价**（异步采集＋自动跟进任务）；逐源断点续跑/封禁探活留 P3 企业测绘向导一并评估 |
+| fuzz 域名黑名单绕过修复、MassDNS 发包前过滤等安全修复 | 本仓无 massdns/fuzz 域名同构链路（子域走 `scanner/`＋泛解析守卫） | 上游修复，不适用 |
 
 ---
 
@@ -172,6 +183,6 @@ P1 交付导航与骨架：`/policies`、`/planning`、`/mcp` 三个新页建骨
 
 ## 9. 参考与版本登记
 
-- 基准：**ARL-Next v1.6.1**，`reference/ARL-Next`（origin `https://github.com/owl234/ARL-Next.git`，shallow clone），HEAD SHA **`ec75ac0253c370178732651f2217a54c222b473e`**（2026-12-18 发布 commit），钉版日期 **2026-12-27**，**季度重基线**（按上游 `CHANGELOG.md`；重基线只对齐新能力，不改 §7 已拒绝项）。`reference/` 整目录不入库（`.gitignore:17`）。
+- 基准：**ARL-Next v1.6.2**，上游 `owl234/ARL-Next` main，HEAD SHA **`fe84a9fc8b0327bf7ada1c492e49609a2786bccd`**（2026-12-27 发布 v1.6.2 后的贡献墙 commit；本仓审阅克隆 `arl-next-review-20261230`），钉版日期 **2026-12-30**（首钉 v1.6.1 `ec75ac0253c370178732651f2217a54c222b473e` @2026-12-27），**季度重基线**（按上游 `CHANGELOG.md`；重基线只对齐新能力，不改 §7 已拒绝项）。`reference/` 整目录不入库（`.gitignore:17`）。
 - 既有分析：`docs/reports/ARL-Next2-gap-analysis.md`（2026-11-10）、`docs/reports/ARL-Next-v1.5-porting-candidates.md`（2026-12-16；其 §3.3 判定点的落地清单以该文为准，本文只登记阶段归属）。
 - 同层契约：`docs/contracts/intel-module.md`（情报模块路由契约与偏离登记）。

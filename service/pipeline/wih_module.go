@@ -135,6 +135,7 @@ func (m *WihProbeModule) run() error {
 		go func() {
 			defer close(nextDone)
 			if err := m.nextModule.ModuleRun(); err != nil {
+				m.reportNextFailure(err)
 				log.Printf("[%s] Next module error: %v", m.name, err)
 			}
 		}()

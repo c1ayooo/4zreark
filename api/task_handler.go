@@ -336,6 +336,36 @@ func (h *TaskHandler) RetryTask(c *gin.Context) {
 	utils.SuccessWithMessage(c, "任务已重试", nil)
 }
 
+// BatchTaskOps 批量操作任务：暂停 / 停止 / 删除 / 重试
+// POST /api/tasks/batch
+// 逐项复用既有单任务 service 方法（状态守卫与错误文案同源），单项失败不中断其余项；
+// 前端批量条据此保留失败行。响应 data 带 results（逐项）＋ ok / failed 计数。
+func (h *TaskHandler) BatchTaskOps(c *gin.Context) {
+	var req struct {
+		Action string   `json:"action"`
+		IDs    []string `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		utils.BadRequest(c, "参数错误")
+		return
+	}
+	if len(req.IDs) == 0 {
+		utils.BadRequest(c, "ids 不能为空")
+		return
+	}
+	if len(req.IDs) > service.TaskBatchMaxIDs {
+		utils.BadRequest(c, "单次批量最多 100 个任务")
+		return
+	}
+
+	okCount, failedCount, items := h.taskService.BatchTaskAction(req.Action, req.IDs)
+	utils.SuccessWithMessage(c, fmt.Sprintf("成功 %d · 失败 %d", okCount, failedCount), gin.H{
+		"results": items,
+		"ok":      okCount,
+		"failed":  failedCount,
+	})
+}
+
 // RescanTask rescans a completed task
 // POST /api/tasks/:id/rescan
 func (h *TaskHandler) RescanTask(c *gin.Context) {

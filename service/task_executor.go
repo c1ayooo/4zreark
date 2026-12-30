@@ -2362,13 +2362,18 @@ func (e *TaskExecutor) updateProgressWithDetails(task *models.Task, report *pipe
 	// 模块进度
 	moduleProgress := make(map[string]interface{})
 	for name, mp := range report.ModuleProgresses {
-		moduleProgress[name] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"status":    mp.Status,
 			"progress":  mp.Progress,
 			"total":     mp.TotalItems,
 			"processed": mp.ProcessedItems,
 			"output":    mp.OutputItems,
 		}
+		// failed 态附失败原因（FailModule 写入；completed/pending 无此键）
+		if mp.Error != "" {
+			entry["error"] = mp.Error
+		}
+		moduleProgress[name] = entry
 	}
 	progressDetails["modules"] = moduleProgress
 

@@ -195,6 +195,7 @@ func (m *SubdomainScanModule) ModuleRun() error {
 		go func() {
 			defer nextModuleRun.Done()
 			if err := m.nextModule.ModuleRun(); err != nil {
+				m.reportNextFailure(err)
 				log.Printf("[%s] Next module error: %v", m.name, err)
 			}
 		}()
@@ -679,6 +680,7 @@ func (m *DomainVerifyModule) ModuleRun() error {
 		go func() {
 			defer nextModuleRun.Done()
 			if err := m.nextModule.ModuleRun(); err != nil {
+				m.reportNextFailure(err)
 				log.Printf("[%s] Next module error: %v", m.name, err)
 			}
 		}()

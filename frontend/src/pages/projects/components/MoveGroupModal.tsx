@@ -9,45 +9,47 @@ import { useToast } from '@/components/ui/use-toast'
 import { useProjectGroups } from '@/pages/projects/useProjectGroups'
 
 interface MoveGroupModalProps {
-  project: Project | null
+  /** 支持批量：表格视图勾选多行、卡片行内单条（传单元素数组）共用一份 */
+  projects: Project[] | null
   open: boolean
   onClose: () => void
 }
 
 /**
- * 「移动到集团」弹窗（项目卡片行操作）：把单个项目改派到目标集团。
- * 后端 assign 是覆盖式改派（UPDATE projects.group_id），没有「移出集团」接口，
- * 所以这里只能选集团；当前所在集团置灰标「当前」，选中即保存。
+ * 「移动到集团」弹窗：把资产组改派到目标集团（后端 assign 是覆盖式改派，
+ * 没有「移出集团」接口，所以这里只能选集团）。「当前」判定改为全选均在
+ * 该集团时置灰——批量下允许混合来源，落进所在集团的项目由后端幂等处理。
  */
-export default function MoveGroupModal({ project, open, onClose }: MoveGroupModalProps) {
+export default function MoveGroupModal({ projects, open, onClose }: MoveGroupModalProps) {
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const [targetId, setTargetId] = useState<number | null>(null)
 
   const groups = useProjectGroups()
 
+  const ids = useMemo(() => (projects ?? []).map((p) => p.id), [projects])
+
   useEffect(() => {
     if (open) setTargetId(null)
-  }, [open, project?.id])
+  }, [open])
 
   const options = useMemo(
     () =>
       (groups.data ?? []).map((g) => ({
         value: g.id,
         label: g.project_count > 0 ? `${g.name}（${g.project_count}）` : g.name,
-        disabled: project != null && project.group_id === g.id,
+        // 全部已在该集团时禁选（无意义改派）；部分在则允许——覆盖式改派本就幂等
+        disabled: ids.length > 0 && ids.every((id) => projects?.find((p) => p.id === id)?.group_id === g.id),
       })),
-    [groups.data, project],
+    [groups.data, ids, projects],
   )
 
-  const currentGroup = groups.data?.find((g) => g.id === project?.group_id)
-
   const assignMutation = useMutation({
-    mutationFn: (groupId: number) => projectGroupApi.assign(groupId, [project!.id]),
+    mutationFn: (groupId: number) => projectGroupApi.assign(groupId, ids),
     onSuccess: (res) => {
       const failed = res.data?.failed ?? []
       toast({
-        title: res.message || '资产组已改派',
+        title: res.message || `已改派 ${ids.length - failed.length} 个资产组`,
         description:
           failed.length > 0
             ? `失败资产组 ID：${failed.map((n) => `#${n}`).join('、')}`
@@ -64,6 +66,8 @@ export default function MoveGroupModal({ project, open, onClose }: MoveGroupModa
     },
   })
 
+  const targetLabel = projects?.length === 1 ? `「${projects[0].name}」` : `${projects?.length ?? 0} 个资产组`
+
   return (
     <Modal
       open={open}
@@ -72,13 +76,13 @@ export default function MoveGroupModal({ project, open, onClose }: MoveGroupModa
       title="移动到集团"
       okText="移动"
       okButtonProps={{
-        disabled: targetId == null || targetId === project?.group_id,
+        disabled: targetId == null,
         loading: assignMutation.isPending,
       }}
       onOk={() => targetId != null && assignMutation.mutate(targetId)}
     >
       <p className="text-muted-foreground mb-3 text-sm">
-        把「{project?.name}」归集到集团。集团只做归集与汇总，不改变资产组权限。
+        把{targetLabel}归集到集团。集团只做归集与汇总，不改变资产组权限。
       </p>
 
       {groups.isError ? (
@@ -91,22 +95,15 @@ export default function MoveGroupModal({ project, open, onClose }: MoveGroupModa
           </Button>
         </div>
       ) : (
-        <>
-          {currentGroup && (
-            <p className="text-muted-foreground mb-2 text-xs">
-              当前在「{currentGroup.name}」，换选其他集团即改派。
-            </p>
-          )}
-          <Select
-            className="w-full"
-            placeholder={groups.isLoading ? '集团加载中…' : '选择目标集团'}
-            loading={groups.isLoading}
-            value={targetId ?? undefined}
-            onChange={(v) => setTargetId(v)}
-            options={options}
-            notFoundContent="还没有集团，先在左侧「集团 → 管理」里新建"
-          />
-        </>
+        <Select
+          className="w-full"
+          placeholder={groups.isLoading ? '集团加载中…' : '选择目标集团'}
+          loading={groups.isLoading}
+          value={targetId ?? undefined}
+          onChange={(v) => setTargetId(v)}
+          options={options}
+          notFoundContent="还没有集团，先在左侧「集团 → 管理」里新建"
+        />
       )}
     </Modal>
   )

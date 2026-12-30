@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pagination, Tooltip } from 'antd'
+import { Button, Dropdown, Pagination, Tooltip } from 'antd'
 import {
   CalendarClock,
   Eye,
   History,
+  MoreHorizontal,
   Pencil,
   Play,
   Power,
@@ -24,7 +25,8 @@ import {
 import { cruiseApi } from '@/api/cruise'
 import { projectApi } from '@/api/projects'
 import Tag, { type TagTone } from '@/components/intel/Tag'
-import { SegmentedControl } from '@/components/intel'
+import { SegmentedControl, StatCard } from '@/components/intel'
+import { SelectionTray, summarizeNames } from '@/components/common/list'
 import EmptyState from '@/components/common/EmptyState'
 import { StatusTag, type BadgeVariant } from '@/components/ui/StatusTag'
 import { PulseDot } from '@/components/common/PulseDot'
@@ -78,9 +80,9 @@ const SOURCES: { value: ScheduleSource; tone: TagTone }[] = [
 /** 表格列（§6.7）：类型｜名称｜归属资产组｜节奏｜状态｜最近执行｜操作
     （操作列放巡航的 执行/启停/日志/编辑/删除/查看 六钮，§6.7 操作映射表） */
 const GRID_COLS =
-  'grid grid-cols-[96px_minmax(0,30fr)_minmax(0,14fr)_minmax(0,24fr)_minmax(0,10fr)_minmax(0,16fr)_204px]'
+  'grid grid-cols-[36px_96px_minmax(0,30fr)_minmax(0,14fr)_minmax(0,24fr)_minmax(0,10fr)_minmax(0,16fr)_204px]'
 
-const HEADERS = ['类型', '名称', '归属资产组', '节奏', '状态', '最近执行', '操作']
+const HEADERS = ['', '类型', '名称', '归属资产组', '节奏', '状态', '最近执行', '操作']
 
 const STATUS_PILL: Record<string, { label: string; variant: BadgeVariant }> = {
   enabled: { label: '启用', variant: 'success' },
@@ -138,7 +140,33 @@ export default function PlanningPage() {
     placeholderData: keepPreviousData,
     // 「计划」是默认页签：页签不激活时不打后端
     enabled: tab === TAB_DEFAULT,
+    // 自动刷新（UI-DESIGN §6.7 2026-12-30）：存在 enabled / running 行时 15s 轮询，
+    // 全部停用/终态即停；对齐任务列表的条件轮询模式（§6.9）
+    refetchInterval: (query) => {
+      const list = query.state.data?.data ?? []
+      return list.some((r) => r.status === 'enabled' || r.status === 'running') ? 15000 : false
+    },
   })
+
+  // 状态指标卡计数（§6.7 2026-12-30）：一次无筛选 page_size=100 拉取（多数实例
+  // 计划数远小于 100）；total > 100 显示 ≥100 并停止下钻语义
+  const countsQuery = useQuery({
+    queryKey: ['schedule', 'counts'],
+    queryFn: () => scheduleApi.list({ page: 1, pageSize: 100 }),
+    enabled: tab === TAB_DEFAULT,
+  })
+  const counts = useMemo(() => {
+    const list = countsQuery.data?.data ?? []
+    const total = countsQuery.data?.total ?? 0
+    const c = {
+      all: total,
+      enabled: list.filter((r) => r.status === 'enabled' || r.status === 'running').length,
+      disabled: list.filter((r) => r.status === 'disabled').length,
+      failed: list.filter((r) => r.status === 'failed').length,
+      capped: total > 100,
+    }
+    return c
+  }, [countsQuery.data])
 
   // 归属资产组名：全量清单做映射，失败只降级为 #id 显示
   const projectsQuery = useQuery({
@@ -205,6 +233,68 @@ export default function PlanningPage() {
     if (ok) deleteCruise.mutate(row.id)
   }
 
+  // —— 批量（§6.7 2026-12-30）：巡航走 POST /cruises/batch（逐项结果），巡检循环
+  // 既有单计划接口；失败行保留选中。采集行只读不可勾选。 ——
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  useEffect(() => {
+    setSelectedIds([])
+  }, [type, status, page, tab])
+  const [batchPending, setBatchPending] = useState(false)
+  const selectedRows = (listQuery.data?.data ?? []).filter(
+    (r) => selectedIds.includes(r.id) && r.source !== 'collection',
+  )
+
+  const runBatch = async (action: 'run' | 'enable' | 'disable') => {
+    if (selectedRows.length === 0) return
+    const verb = action === 'run' ? '执行' : action === 'enable' ? '启用' : '停用'
+    const names = selectedRows.map((r) => r.name)
+    const ok = await confirm({
+      title: `批量${verb} ${selectedRows.length} 项计划？`,
+      description: summarizeNames(names),
+    })
+    if (!ok) return
+    setBatchPending(true)
+    let okCount = 0
+    const failedIds: string[] = []
+    let firstError = ''
+    const cruiseIds = selectedRows.filter((r) => r.source === 'cruise').map((r) => r.id)
+    const cycleRows = selectedRows.filter((r) => r.source === 'cycle')
+    try {
+      if (cruiseIds.length > 0) {
+        const res = await cruiseApi.batch(action, cruiseIds)
+        for (const r of res.data?.results ?? []) {
+          if (r.ok) okCount++
+          else {
+            failedIds.push(r.id)
+            firstError = firstError || r.error || ''
+          }
+        }
+      }
+      for (const row of cycleRows) {
+        try {
+          if (action === 'run') await projectApi.triggerPlan(Number(row.id))
+          else await projectApi.updatePlan(Number(row.id), { enabled: action === 'enable' })
+          okCount++
+        } catch (e) {
+          failedIds.push(row.id)
+          firstError = firstError || getErrorMessage(e, '操作失败')
+        }
+      }
+    } catch (e) {
+      firstError = getErrorMessage(e, '批量操作失败')
+    } finally {
+      setBatchPending(false)
+      invalidate()
+      if (failedIds.length > 0) setSelectedIds(failedIds)
+      else setSelectedIds([])
+      toast({
+        title: `成功 ${okCount} · 失败 ${failedIds.length}`,
+        variant: failedIds.length > 0 ? 'destructive' : 'default',
+        description: firstError || undefined,
+      })
+    }
+  }
+
   // —— 巡航行编辑 / 运行日志弹窗：门面行只有聚合字段，完整配置先取巡航详情 ——
   const [cruiseDialog, setCruiseDialog] = useState<{
     kind: 'edit' | 'logs'
@@ -263,6 +353,53 @@ export default function PlanningPage() {
         />
       </header>
 
+      {/* 状态指标卡（§6.7，2026-12-30）：整卡可点＝切换对应状态芯片筛选，激活卡描边 */}
+      {tab === TAB_DEFAULT && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <StatCard
+            icon={CalendarClock}
+            label="全部计划"
+            value={counts.capped ? '≥100' : counts.all}
+            loading={countsQuery.isPending}
+            error={countsQuery.isError}
+            onRetry={() => countsQuery.refetch()}
+            onClick={() => patchParams({ status: null, page: null })}
+            className={cn(status === '' && 'border-primary ring-1 ring-primary/20')}
+          />
+          <StatCard
+            icon={Power}
+            label="启用"
+            value={counts.capped ? '≥' : counts.enabled}
+            loading={countsQuery.isPending}
+            error={countsQuery.isError}
+            onRetry={() => countsQuery.refetch()}
+            onClick={() => patchParams({ status: 'enabled', page: null })}
+            className={cn(status === 'enabled' && 'border-primary ring-1 ring-primary/20')}
+          />
+          <StatCard
+            icon={PowerOff}
+            label="已停用"
+            value={counts.capped ? '≥' : counts.disabled}
+            loading={countsQuery.isPending}
+            error={countsQuery.isError}
+            onRetry={() => countsQuery.refetch()}
+            onClick={() => patchParams({ status: 'disabled', page: null })}
+            className={cn(status === 'disabled' && 'border-primary ring-1 ring-primary/20')}
+          />
+          <StatCard
+            icon={RefreshCw}
+            label="异常"
+            value={counts.capped ? '≥' : counts.failed}
+            valueClassName={counts.failed > 0 ? 'text-destructive' : undefined}
+            loading={countsQuery.isPending}
+            error={countsQuery.isError}
+            onRetry={() => countsQuery.refetch()}
+            onClick={() => patchParams({ status: 'failed', page: null })}
+            className={cn(status === 'failed' && 'border-primary ring-1 ring-primary/20')}
+          />
+        </div>
+      )}
+
       {tab === 'inspect' ? (
         <InspectOverviewPanel />
       ) : tab === 'batches' ? (
@@ -313,6 +450,29 @@ export default function PlanningPage() {
             </button>
           </div>
 
+          {/* 批量操作条（§6.7 SelectionTray）：勾选后出现在计划表上方 */}
+          {selectedIds.length > 0 && (
+            <SelectionTray
+              count={selectedIds.length}
+              labels={Object.fromEntries(selectedIds.map((id) => [id, rows.find((r) => r.id === id)?.name || id]))}
+              onRemove={(id) => setSelectedIds((prev) => prev.filter((x) => x !== id))}
+              onClear={() => setSelectedIds([])}
+            >
+              <Button size="small" loading={batchPending} onClick={() => runBatch('run')}>
+                <Play className="mr-1 h-3.5 w-3.5" />
+                执行
+              </Button>
+              <Button size="small" loading={batchPending} onClick={() => runBatch('enable')}>
+                <Power className="mr-1 h-3.5 w-3.5" />
+                启用
+              </Button>
+              <Button size="small" loading={batchPending} onClick={() => runBatch('disable')}>
+                <PowerOff className="mr-1 h-3.5 w-3.5" />
+                停用
+              </Button>
+            </SelectionTray>
+          )}
+
           {/* 统一计划表（§5.7）：表头 surface.2；行 surface.1、行间 line.soft、悬停 surface.2 */}
           <div className="overflow-hidden rounded-card border border-line bg-s1">
             <div className={cn(GRID_COLS, 'border-b border-line-soft bg-s2')}>
@@ -321,7 +481,7 @@ export default function PlanningPage() {
                   key={h}
                   className={cn(
                     'flex h-9 items-center px-3 text-xs font-medium text-ink-4',
-                    i === 0 && 'pl-4',
+                    i === 1 && 'pl-4',
                     i === HEADERS.length - 1 && 'justify-end pr-4'
                   )}
                 >
@@ -393,6 +553,13 @@ export default function PlanningPage() {
                     row={row}
                     projectName={projectName(row.project_id)}
                     busy={busy}
+                    selectable={row.source !== 'collection'}
+                    selected={row.source !== 'collection' && selectedIds.includes(row.id)}
+                    onSelect={() =>
+                      setSelectedIds((prev) =>
+                        prev.includes(row.id) ? prev.filter((x) => x !== row.id) : [...prev, row.id],
+                      )
+                    }
                     onRun={() =>
                       row.source === 'cruise'
                         ? runCruise.mutate(row.id)
@@ -463,11 +630,14 @@ export default function PlanningPage() {
   )
 }
 
-/** 表格行：类型胶囊｜名称＋类型中文｜资产组｜节奏｜状态｜最近/下次执行｜操作 */
+/** 表格行：勾选｜类型胶囊｜名称＋类型中文｜资产组｜节奏｜状态｜最近/下次执行｜操作 */
 function ScheduleItemRow({
   row,
   projectName,
   busy,
+  selectable = false,
+  selected = false,
+  onSelect,
   onRun,
   onToggle,
   onEdit,
@@ -478,6 +648,10 @@ function ScheduleItemRow({
   row: ScheduleRow
   projectName: string
   busy: boolean
+  /** 采集行只读不可勾选（§6.7 批量只作用于巡航 / 巡检） */
+  selectable?: boolean
+  selected?: boolean
+  onSelect?: () => void
   onRun: () => void
   onToggle: () => void
   /** 仅巡航行：打开编辑弹窗（§6.7 操作映射） */
@@ -498,10 +672,12 @@ function ScheduleItemRow({
   // 巡检计划跳资产组（种子与计划的配置在治理区）。
   const viewTo =
     row.source === 'cycle'
-      ? `/projects/${row.project_id}`
+        ? `/projects/${row.project_id}`
       : row.last_task_id
         ? `/tasks/${row.last_task_id}`
         : ''
+
+  const nav = useNavigate()
 
   const iconBtn =
     'inline-flex h-7 w-7 items-center justify-center rounded-ctl text-ink-4 transition-colors hover:bg-s4 hover:text-ink-1 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent'
@@ -513,6 +689,18 @@ function ScheduleItemRow({
         'border-b border-line-soft transition-colors last:border-b-0 hover:bg-s2'
       )}
     >
+      {/* 勾选（§6.7 批量）：采集行不可勾选 */}
+      <div className="flex items-center justify-center">
+        <input
+          type="checkbox"
+          aria-label={`选择 ${row.name}`}
+          checked={selected}
+          disabled={!selectable}
+          onChange={() => onSelect?.()}
+          className="accent-primary h-3.5 w-3.5"
+        />
+      </div>
+
       {/* 类型：胶囊即筛选（§6.7 点胶囊＝按类型筛选） */}
       <div className="flex items-center px-3 py-3 pl-4">
         <button
@@ -580,8 +768,8 @@ function ScheduleItemRow({
         )}
       </div>
 
-      {/* 操作（§6.7 操作映射）：巡航＝执行/启停/日志/编辑/删除/查看；
-          巡检＝执行/启停/查看；采集＝只读，仅查看 */}
+      {/* 操作（§6.7 操作映射，2026-12-30 收敛）：主操作 立即执行 ＋ 更多 ▾ 下拉
+          （启停 / 日志 / 编辑 / 删除 / 查看）；原有全部动作保留可达 */}
       <div className="flex items-center justify-end gap-0.5 px-3 py-2 pr-4">
         {row.source !== 'collection' && (
           <Tooltip title={canRun ? '立即执行' : '停用中的计划先启用再执行'}>
@@ -599,82 +787,55 @@ function ScheduleItemRow({
             </span>
           </Tooltip>
         )}
-        {row.source !== 'collection' && (
-          <Tooltip title={enable ? '启用' : '停用'}>
-            <span>
-              <button
-                type="button"
-                aria-label={enable ? '启用' : '停用'}
-                title={enable ? '启用' : '停用'}
-                disabled={busy}
-                onClick={onToggle}
-                className={iconBtn}
-              >
-                {enable ? <Power className="h-4 w-4" aria-hidden /> : <PowerOff className="h-4 w-4" aria-hidden />}
-              </button>
-            </span>
-          </Tooltip>
-        )}
-        {isCruise && (
-          <>
-            <Tooltip title="运行日志">
-              <span>
-                <button
-                  type="button"
-                  aria-label="运行日志"
-                  title="运行日志"
-                  onClick={onLogs}
-                  className={iconBtn}
-                >
-                  <History className="h-4 w-4" aria-hidden />
-                </button>
-              </span>
-            </Tooltip>
-            <Tooltip title="编辑">
-              <span>
-                <button
-                  type="button"
-                  aria-label="编辑"
-                  title="编辑"
-                  onClick={onEdit}
-                  className={iconBtn}
-                >
-                  <Pencil className="h-4 w-4" aria-hidden />
-                </button>
-              </span>
-            </Tooltip>
-            <Tooltip title="删除">
-              <span>
-                <button
-                  type="button"
-                  aria-label="删除"
-                  title="删除"
-                  disabled={busy}
-                  onClick={onDelete}
-                  className={cn(iconBtn, 'hover:text-poison-text')}
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden />
-                </button>
-              </span>
-            </Tooltip>
-          </>
-        )}
-        <Tooltip title={viewTo ? '查看详情' : '还没有关联的任务可查看'}>
-          <span>
-            <Link
-              to={viewTo || '#'}
-              aria-disabled={!viewTo}
-              className={cn(
-                iconBtn,
-                !viewTo && 'pointer-events-none opacity-40'
-              )}
-              aria-label="查看详情"
-              title="查看详情"
-            >
-              <Eye className="h-4 w-4" aria-hidden />
-            </Link>
-          </span>
-        </Tooltip>
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: [
+              ...(row.source !== 'collection'
+                ? [
+                    {
+                      key: 'toggle',
+                      icon: enable ? <Power className="h-4 w-4" /> : <PowerOff className="h-4 w-4" />,
+                      label: enable ? '启用' : '停用',
+                      disabled: busy,
+                    },
+                  ]
+                : []),
+              ...(isCruise
+                ? [
+                    { key: 'logs', icon: <History className="h-4 w-4" />, label: '运行日志' },
+                    { key: 'edit', icon: <Pencil className="h-4 w-4" />, label: '编辑' },
+                    {
+                      key: 'delete',
+                      icon: <Trash2 className="h-4 w-4" />,
+                      label: '删除',
+                      danger: true,
+                      disabled: busy,
+                    },
+                  ]
+                : []),
+              ...(viewTo
+                ? [{ key: 'view', icon: <Eye className="h-4 w-4" />, label: '查看详情' }]
+                : []),
+            ],
+            onClick: ({ key }) => {
+              if (key === 'toggle') onToggle()
+              else if (key === 'logs') onLogs()
+              else if (key === 'edit') onEdit()
+              else if (key === 'delete') onDelete()
+              else if (key === 'view' && viewTo) nav(viewTo)
+            },
+          }}
+        >
+          <button
+            type="button"
+            aria-label="更多操作"
+            title="更多操作"
+            className={iconBtn}
+          >
+            <MoreHorizontal className="h-4 w-4" aria-hidden />
+          </button>
+        </Dropdown>
       </div>
     </div>
   )
