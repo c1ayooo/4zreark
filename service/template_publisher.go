@@ -59,6 +59,9 @@ const (
 	PocPublishQueueName = "poc_publish"
 	PocPublishJobKind   = "poc_publish_artifact"
 
+	// 情报归档发布作业（载体原文 → archive/ 子树，不进扫描链）。
+	IntelArchivePublishJobKind = "intel_archive_publish"
+
 	pocPublishEnabledKey  = "poc_publish.enabled"
 	pocPublishRepoKey     = "poc_publish.repo"
 	pocPublishRefKey      = "poc_publish.ref"
@@ -303,6 +306,9 @@ type publishTarget struct {
 	content    string
 	message    string
 	templateID string
+	// cleanDir 覆盖 Publisher 的整仓清理目录（默认 pocs/<dirKey>；归档分支
+	// 用 archive/<key>，写文件路径同理由 filePath 指定）。
+	cleanDir string
 }
 
 // publishToRepo 执行完整 git 发布（PoC 载体：整文件写入形态）。git 机制自
@@ -340,11 +346,15 @@ func (s *IntelPublishService) publishToRepo(ctx context.Context, t publishTarget
 		CommitEmail: "4zreark@localhost",
 		Validate:    s.validateFn,
 	}
+	cleanDir := t.cleanDir
+	if cleanDir == "" {
+		cleanDir = filepath.ToSlash(filepath.Join("pocs", t.dirKey))
+	}
 	return pub.Publish(ctx, intel.PublishTarget{
 		Path:      t.filePath,
 		Content:   t.content,
 		Message:   t.message,
-		CleanPath: filepath.ToSlash(filepath.Join("pocs", t.dirKey)),
+		CleanPath: cleanDir,
 	})
 }
 
@@ -602,6 +612,34 @@ func (w *pocPublishWorker) Work(ctx context.Context, job *river.Job[PocPublishAr
 	return nil
 }
 
+// IntelArchivePublishArgs 情报归档产物发布作业：把载体归档原文写到模板仓
+// archive/<CVE|VP>/（不进扫描链）。与 PoC 载体发布同队列串行（共用工作克隆）。
+type IntelArchivePublishArgs struct {
+	ConvertID int64  `json:"convert_id" river:"unique"`
+	PocID     int64  `json:"poc_id"`
+	VPID      string `json:"vp_id,omitempty"`
+}
+
+// Kind 实现 river.JobArgs。
+func (IntelArchivePublishArgs) Kind() string { return IntelArchivePublishJobKind }
+
+type intelArchivePublishWorker struct {
+	river.WorkerDefaults[IntelArchivePublishArgs]
+	pub *IntelPublishService
+}
+
+func (w *intelArchivePublishWorker) Work(ctx context.Context, job *river.Job[IntelArchivePublishArgs]) error {
+	n, err := w.pub.PublishArchiveFiles(ctx, job.Args.ConvertID, job.Args.PocID, job.Args.VPID)
+	if err != nil {
+		return err // 网络/git 瞬时错误走 River 默认退避
+	}
+	if n == 0 {
+		return river.JobCancel(fmt.Errorf("归档发布跳过：闸门未过或无白名单文件"))
+	}
+	log.Printf("[IntelPublish] 归档 %d 个文件已发布（载体 %d）", n, job.Args.PocID)
+	return nil
+}
+
 var (
 	pocPublishQueueMu sync.RWMutex
 	pocPublishQueue   *PocPublishQueue
@@ -666,6 +704,9 @@ func NewPocPublishQueue(ctx context.Context, pool *pgxpool.Pool, pub *IntelPubli
 		river.AddWorker(workers2, &fingerprintPublishWorker{pub: pub})
 		// 学得词表发布（learned 路径 → dicts/dirscan/）：同队列第三种作业。
 		river.AddWorker(workers2, &dictPublishWorker{pub: pub})
+		// 情报归档发布（载体原文 → archive/<CVE|VP>/）：同队列第四种作业
+		//（2026-12-30 情报转换链：非高危好利用的载体走归档，不进扫描链）。
+		river.AddWorker(workers2, &intelArchivePublishWorker{pub: pub})
 		cfg.Workers = workers2
 		cfg.Queues = map[string]river.QueueConfig{
 			PocPublishQueueName: {MaxWorkers: workers},
@@ -724,8 +765,146 @@ func (q *PocPublishQueue) Enqueue(ctx context.Context, pocID int64, vpID string)
 	return nil
 }
 
+// EnqueueArchive 排一个情报归档发布作业（archive/ 子树，同一队列串行）。
+func (q *PocPublishQueue) EnqueueArchive(ctx context.Context, convertID, pocID int64, vpID string) error {
+	if q == nil || q.client == nil {
+		return errors.New("模板发布队列未初始化")
+	}
+	_, err := q.client.Insert(ctx, IntelArchivePublishArgs{ConvertID: convertID, PocID: pocID, VPID: vpID}, &river.InsertOpts{
+		Queue:       PocPublishQueueName,
+		MaxAttempts: 3,
+		UniqueOpts: river.UniqueOpts{
+			ByArgs: true,
+			ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable,
+				rivertype.JobStatePending,
+				rivertype.JobStateRetryable,
+				rivertype.JobStateRunning,
+				rivertype.JobStateScheduled,
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("归档发布作业入队失败: %w", err)
+	}
+	return nil
+}
+
 // TriggerPublish 同步手动触发一次发布（API handler 用；不走队列，结果直接
 // 返回给调用方）。开关关闭时返回 Skipped 结果而非错误。
 func TriggerPublish(ctx context.Context, pocID int64, vpID string) (*IntelPublishResult, error) {
 	return NewIntelPublishService().PublishArtifactWithContext(ctx, pocID, vpID)
+}
+
+// ---------------------------------------------------------------------------
+// 情报归档发布（intel_archive_publish）：载体归档原文 → 模板仓 archive/<CVE|VP>/
+// 不进扫描链（neutron 只吃 pocs/ 下的 nuclei YAML）；发布走同一份工作克隆与
+// 整仓 Validate，闸门＝poc_publish.enabled 总闸（T4 自动入队＋工坊手动按钮）。
+// ---------------------------------------------------------------------------
+
+// PublishArchiveFiles 把载体归档快照里的白名单文件逐个发布到模板仓
+// archive/<CVE|VP>/ 下。返回发布文件数；0 表示闸门未过或无可发布文件。
+func (s *IntelPublishService) PublishArchiveFiles(ctx context.Context, convertID, pocID int64, vpID string) (int, error) {
+	cfg, err := s.publishConfig(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !cfg.Enabled {
+		return 0, nil
+	}
+	r := repo.Default()
+	if r == nil {
+		return 0, fmt.Errorf("数据层未初始化")
+	}
+	row, err := r.IntelConverts().Get(ctx, convertID)
+	if err != nil {
+		return 0, err
+	}
+	snaps, err := r.IntelPocs().ListSnapshots(ctx, pocID)
+	if err != nil {
+		return 0, err
+	}
+	if len(snaps) == 0 {
+		return 0, nil
+	}
+	key := publishDirKey([]string{row.CVE}, vpID)
+	if key == "" {
+		return 0, nil
+	}
+	root, err := filepath.Abs(intelArchiveDir)
+	if err != nil {
+		return 0, err
+	}
+	dir, err := ResolveSnapshotPath(snaps[0].StoragePath, root)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if archiveFileExts[strings.ToLower(filepath.Ext(e.Name()))] {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return 0, nil
+	}
+	sort.Strings(names)
+	cleanDir := filepath.ToSlash(filepath.Join("archive", key))
+	published := 0
+	for _, name := range names {
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		_, err = s.publishToRepo(ctx, publishTarget{
+			cfg:        cfg,
+			dirKey:     key,
+			filePath:   cleanDir + "/" + name,
+			content:    string(content),
+			message:    fmt.Sprintf("intel archive %s: %s", key, name),
+			templateID: name,
+			cleanDir:   cleanDir,
+		})
+		if err != nil {
+			return published, err
+		}
+		published++
+	}
+	if published > 0 {
+		if err := r.IntelConverts().SetArchivePath(ctx, convertID, cleanDir); err != nil {
+			return published, err
+		}
+		_, _ = r.IntelConverts().SetStatus(ctx, []int64{convertID}, repo.ConvertStatusPublished, cleanDir, "")
+		log.Printf("[IntelPublish] 归档发布完成：%s（%d 个文件，载体 %d）", cleanDir, published, pocID)
+	}
+	return published, nil
+}
+
+// EnqueueArchivePublish 排一个归档发布作业。返回是否真的排进了队列——
+// 队列未装配时返回 false（不是错误）。是否真的推送由 worker 按总闸判定。
+func EnqueueArchivePublish(ctx context.Context, pocID int64, vpID string) (bool, error) {
+	q := DefaultPocPublishQueue()
+	if q == nil {
+		return false, nil
+	}
+	r := repo.Default()
+	if r == nil {
+		return false, fmt.Errorf("数据层未初始化")
+	}
+	// 找该载体的台账行（归档分支）拿 convert id 作幂等键。
+	row, err := r.IntelConverts().LatestByPoc(ctx, pocID)
+	if err != nil {
+		return false, err
+	}
+	if err := q.EnqueueArchive(ctx, row.ID, pocID, vpID); err != nil {
+		return false, err
+	}
+	return true, nil
 }

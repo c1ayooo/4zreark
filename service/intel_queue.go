@@ -48,10 +48,15 @@ const (
 	WatchMatchJobKind      = "watch_match_run"
 	NotifyDeliverQueueName = "notify_deliver"
 	NotifyDeliverJobKind   = "notify_deliver_hit"
+	IntelConvertQueueName  = "intel_convert"
+	IntelConvertJobKind    = "intel_convert_round"
 
 	// intelJobTimeout 单个情报作业的墙钟上限。研判作业内部按批链式续排，
 	// 不会在一个作业里跑满；归并作业自带预算（见 ingestBudget）。
 	intelJobTimeout = 10 * time.Minute
+	// intelConvertRunBudget 一个转换轮的时间预算：AI 调用慢（每载体一次
+	// LLM 往返），预算内处置不完把剩余候选交回队列（续排）。
+	intelConvertRunBudget = 6 * time.Minute
 	// ingestBudget 一个归并作业的时间预算：批满仍未追平增量时把剩余工作交回
 	// 队列（续排一个新作业），不在一个作业里跑完整量目录。
 	ingestBudget = 4 * time.Minute
@@ -95,6 +100,25 @@ type WatchMatchArgs struct {
 
 func (WatchMatchArgs) Kind() string { return WatchMatchJobKind }
 
+// IntelConvertArgs 跑一轮情报载体 → 模板的分级处置（开关关闭时空转返回）。
+type IntelConvertArgs struct{}
+
+func (IntelConvertArgs) Kind() string { return IntelConvertJobKind }
+
+// intelConvertWorker 转换轮：预算 6 分钟（AI 调用慢，预算内处置不完续排）。
+type intelConvertWorker struct {
+	river.WorkerDefaults[IntelConvertArgs]
+}
+
+func (w *intelConvertWorker) Work(ctx context.Context, _ *river.Job[IntelConvertArgs]) error {
+	scanned, acted, err := RunIntelConvertRound(ctx, intelConvertRunBudget)
+	if err != nil {
+		return err
+	}
+	log.Printf("[IntelConvert] 本轮扫描 %d 载体，处置 %d", scanned, acted)
+	return nil
+}
+
 // NotifyDeliverArgs 对一条情报做订阅投递评估（全部启用规则）。
 type NotifyDeliverArgs struct {
 	IntelID int64 `json:"intel_id" river:"unique"`
@@ -134,6 +158,10 @@ func (w *intelIngestWorker) Work(ctx context.Context, _ *river.Job[IntelIngestAr
 	// 都要排——EPSS 每天都在变。入队失败不影响归并结果，定时器还会兜底。
 	if err := EnqueueIntelSignal(ctx); err != nil {
 		log.Printf("[IntelQueue] 信号对齐入队失败: %v", err)
+	}
+	// 情报转换轮（载体 → 模板/归档）：开关关闭时空转，入队失败不影响归并。
+	if err := EnqueueIntelConvert(ctx); err != nil {
+		log.Printf("[IntelQueue] 情报转换入队失败: %v", err)
 	}
 	if sum.Created+sum.Merged > 0 {
 		// 新实体 → 关注匹配与（按触发范围的）研判。入队失败不影响归并结果。
@@ -366,16 +394,18 @@ type IntelQueueWorkers struct {
 	Ingest, Report, Audit, Watch, Deliver int
 	// Signal 固定 1：信号同步是写重的批量 UPDATE，串行即可，不参与夹紧。
 	Signal int
+	// Convert 固定 1：情报转模板是 LLM 调用（贵且串行可控），不参与夹紧放大。
+	Convert int
 }
 
 // DefaultIntelQueueWorkers 返回契约默认并发。
 func DefaultIntelQueueWorkers() IntelQueueWorkers {
-	return IntelQueueWorkers{Ingest: 2, Report: 2, Audit: 2, Watch: 2, Deliver: 4, Signal: 1}
+	return IntelQueueWorkers{Ingest: 2, Report: 2, Audit: 2, Watch: 2, Deliver: 4, Signal: 1, Convert: 1}
 }
 
 // Total 是六个队列的并发合计（纳入并发预算）。
 func (w IntelQueueWorkers) Total() int {
-	return w.Ingest + w.Report + w.Audit + w.Watch + w.Deliver + w.Signal
+	return w.Ingest + w.Report + w.Audit + w.Watch + w.Deliver + w.Signal + w.Convert
 }
 
 // IntelQueue 是情报模块六个队列共用的 River 客户端。
@@ -440,6 +470,7 @@ func NewIntelQueue(ctx context.Context, pool *pgxpool.Pool, w IntelQueueWorkers,
 		river.AddWorker(workers, &pocAuditWorker{})
 		river.AddWorker(workers, &watchMatchWorker{})
 		river.AddWorker(workers, &notifyDeliverWorker{})
+		river.AddWorker(workers, &intelConvertWorker{})
 		cfg.Workers = workers
 		cfg.Queues = map[string]river.QueueConfig{
 			IntelIngestQueueName:   {MaxWorkers: positiveOr(w.Ingest, 2)},
@@ -448,6 +479,7 @@ func NewIntelQueue(ctx context.Context, pool *pgxpool.Pool, w IntelQueueWorkers,
 			PocAuditQueueName:      {MaxWorkers: positiveOr(w.Audit, 2)},
 			WatchMatchQueueName:    {MaxWorkers: positiveOr(w.Watch, 2)},
 			NotifyDeliverQueueName: {MaxWorkers: positiveOr(w.Deliver, 4)},
+			IntelConvertQueueName:  {MaxWorkers: positiveOr(w.Convert, 1)},
 		}
 	}
 	client, err := river.NewClient(driver, cfg)
@@ -538,6 +570,11 @@ func EnqueuePocAudit(ctx context.Context, pocID int64, withL2 bool) error {
 		return nil
 	}
 	return DefaultIntelQueue().insert(ctx, PocAuditArgs{PocID: pocID, WithL2: withL2}, PocAuditQueueName)
+}
+
+// EnqueueIntelConvert 排一轮情报载体 → 模板的分级处置（开关关闭时空转）。
+func EnqueueIntelConvert(ctx context.Context) error {
+	return DefaultIntelQueue().insert(ctx, IntelConvertArgs{}, IntelConvertQueueName)
 }
 
 // EnqueueNotifyDeliver 排一条情报的订阅投递评估（关注命中后调用；按情报去重）。

@@ -68,3 +68,92 @@ export const publishApi = {
       { params: { limit } }
     ),
 }
+
+// ---------------------------------------------------------------------------
+// 情报转换（载体 → neutron 模板 / 归档）：模板工坊「情报转换」页
+// ---------------------------------------------------------------------------
+
+export type IntelConvertStatus =
+  | 'candidate'
+  | 'converted'
+  | 'pending_review'
+  | 'imported'
+  | 'archived'
+  | 'published'
+  | 'skipped'
+  | 'failed'
+
+export interface IntelConvertRow {
+  id: number
+  intel_id: number
+  poc_id: number
+  vpid: string
+  cve: string
+  source_kind: string
+  severity: string
+  maturity_at_convert: string
+  disposition: 'convert' | 'archive'
+  status: IntelConvertStatus
+  template_id: string
+  origin_hash: string
+  archive_path: string
+  skip_reason: string
+  draft_content: string
+  error: string
+  created_at: string
+  updated_at: string
+}
+
+export interface IntelConvertConfig {
+  enabled: boolean
+  severities: string[]
+  exploitable_only: boolean
+  auto_publish_t4: boolean
+  ai_enabled: boolean
+}
+
+export const intelConvertApi = {
+  list: (params: { status?: string; severity?: string; q?: string; page?: number; page_size?: number }) =>
+    api.get<unknown, {
+      code: number
+      message: string
+      data: { items: IntelConvertRow[]; counts: Record<string, number> }
+      total: number
+      page: number
+      size: number
+    }>('/workshop/intel-convert/candidates', { params }),
+
+  runRound: () =>
+    api.post<unknown, { code: number; message: string; data: { scanned: number; acted: number } }>(
+      '/workshop/intel-convert/round'
+    ),
+
+  import: (ids: number[]) =>
+    api.post<unknown, { code: number; message: string; data: { updated: number } }>(
+      '/workshop/intel-convert/import',
+      { ids }
+    ),
+
+  skip: (ids: number[], reason = '') =>
+    api.post<unknown, { code: number; message: string; data: { updated: number } }>(
+      '/workshop/intel-convert/skip',
+      { ids, reason }
+    ),
+
+  publishArchive: (ids: number[]) =>
+    api.post<unknown, { code: number; message: string; data: { updated: number } }>(
+      '/workshop/intel-convert/publish',
+      { ids }
+    ),
+
+  config: () =>
+    api.get<unknown, { code: number; message: string; data: IntelConvertConfig }>(
+      '/workshop/intel-convert/config'
+    ),
+
+  saveConfig: (cfg: IntelConvertConfig) =>
+    api.put<unknown, { code: number; message: string; data: IntelConvertConfig }>(
+      '/workshop/intel-convert/config',
+      cfg
+    ),
+}

@@ -445,7 +445,16 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   `api/collection_overview_handler.go`、编排 `service/collection_overview_service.go`（仓储经
   `CollectionOverviewStore` 接口注入，单测用假实现不连库）、SQL 只在 `repo/collection_overview_repo.go`；
   路由契约 `docs/contracts/project-detail.md`。
-- MCP 采集目标与巡航工具组（2026-12-28，信息收集模块重设计 D 环节；契约
+- 情报载体 → 模板工坊分级处置（✅ 2026-12-30）：转换服务 `service/intel_template_convert.go`
+  （`RunIntelConvertRound` 分级处置：高危好利用转 neutron 模板 T3+/T4 自动入 pocs、
+  T2 待审；其余归档模板仓 archive/；script 走 AI（LLM 流水线判定用途）生成草稿，
+  产物带 ai-generated 标识不自称 verified）、台账 `repo/intel_convert_repo.go`
+  （migration_intel_template_converts.sql，进必需表清单）、队列 `intel_convert`
+  （intel_queue 第 7 worker，归并收尾联动）、归档发布作业 `intel_archive_publish`
+  （poc_publish 队列第四种）、API `api/workshop_convert_handler.go`
+  （`/api/workshop/intel-convert/*`，契约 intel-module §C.14）、前端
+  `pages/workshop/IntelConvertPage.tsx`（工坊「情报转换」页签）。
+- 指纹候选与 fingers 快照热更新（2026-12-28，信息收集模块重设计 D 环节；契约
   [docs/contracts/collection-mcp.md](docs/contracts/collection-mcp.md)）：工具定义
   `service/mcp_tools_collection.go`（`list_collection_targets` / `collect_seeds` /
   `set_seed_enabled` / `list_cruises` / `upsert_cruise`，挂 `toolRegistry`——治理域之后的第 4 组，

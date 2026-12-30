@@ -822,6 +822,18 @@ func registerInfraRoutes(protected *gin.RouterGroup, nodeHub *api.NodeHub) {
 		// 按建议一键处理（批量批准「发布」档＋驳回「放弃」档，同写操作日志）。
 		protected.POST("/dict-learning/publish/apply-advice", middleware.RequirePermission("dictionary:write"), dictPubHandler.ApplyAdvice)
 
+		// 模板工坊「情报转换」（2026-12-30）：情报载体分级处置（高危好利用转
+		// neutron 模板 / 其余归档 archive/）。读 fingerprint:read，动作
+		// fingerprint:write，配置 settings:write；动作全部写 operation_logs。
+		convertHandler := api.NewWorkshopConvertHandler()
+		protected.GET("/workshop/intel-convert/candidates", middleware.RequirePermission("fingerprint:read"), convertHandler.ListCandidates)
+		protected.GET("/workshop/intel-convert/config", middleware.RequirePermission("fingerprint:read"), convertHandler.GetConfig)
+		protected.POST("/workshop/intel-convert/round", middleware.RequirePermission("fingerprint:write"), convertHandler.RunRound)
+		protected.POST("/workshop/intel-convert/import", middleware.RequirePermission("fingerprint:write"), convertHandler.ImportPending)
+		protected.POST("/workshop/intel-convert/skip", middleware.RequirePermission("fingerprint:write"), convertHandler.Skip)
+		protected.POST("/workshop/intel-convert/publish", middleware.RequirePermission("fingerprint:write"), convertHandler.PublishArchive)
+		protected.PUT("/workshop/intel-convert/config", middleware.RequirePermission("settings:write"), convertHandler.SaveConfig)
+
 		// 模板仓同步（模板工坊「模板仓」页签）：状态视图 / 手动强制同步 / 间隔热调。
 		syncHandler := api.NewTemplateSyncHandler()
 		protected.GET("/template-sync/status", middleware.RequirePermission("settings:read"), syncHandler.Status)

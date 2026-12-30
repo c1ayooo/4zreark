@@ -41,6 +41,7 @@ const (
 	LLMUsagePurposeSentinelEval      = "sentinel_eval"
 	LLMUsagePurposeSentinelAudit     = "sentinel_audit" // 仓级 AI 审计（计划/Sink/链路/质疑者共用，按会话归集到 session.stats）
 	LLMUsagePurposeCollectionGate    = "collection_gate"
+	LLMUsagePurposeIntelConvert      = "intel_convert" // 情报载体 AI 转模板（intel_template_convert.go）
 	LLMUsagePurposeChat              = "chat"
 )
 

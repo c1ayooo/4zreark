@@ -1156,6 +1156,38 @@ ScanQueue 共用 pgxpool）。新队列名与 job kind 固定：
 | `intel.publish.ref` | `main` | 目标分支 |
 | `intel.match.throttle_seconds` | `60` | 手动 watch match 节流（距最近一次匹配跑完不足该秒数时返回 `throttled`） |
 
+### C.14 情报载体 → 模板工坊分级处置（✅ 2026-12-30 实现，用户拍板）
+
+威胁情报载体（T2+）自动分流：**高危好利用**（severity 达标 ∧ 载体可直接驱动利用
+∧ verify_form 非 local/logic）转成 neutron 模板——T3+/T4 自动入 `pocs` 库
+（origin='intel'）进扫描链、T2 进工坊待审人工确认；**其余**（含全部 script 载体）
+原文归档模板仓 `archive/<CVE|VP>/`（不进扫描链）。脚本类由 **AI（LLM，流水线判定
+用途）读语义生成模板草稿**（机械翻译脚本只会产出不能用的垃圾，用户拍板走 AI），
+产物带 `ai-generated` 标识且不自称 verified——能否打由验证链说了算。T4 实体产物
+自动入 `poc_publish` 队列（受 `poc_publish.enabled` 总闸）。
+
+- 表 `vuln_intel_template_converts`（migration_intel_template_converts.sql），
+  UNIQUE(poc_id, origin_hash) 幂等；状态机
+  `candidate → converted → imported → published` /
+  `candidate → pending_review → imported`（T2 待审）/
+  `candidate → archived → published`（归档）/ 任意 → skipped|failed。
+- 服务 `service/intel_template_convert.go`（`RunIntelConvertRound` 水线增量幂等；
+  分流纯函数 `isConvertEligible`；报文对文本规则 → matcher 的确定性翻译
+  `matchRulesToMatchers`——kernel describeMatcher 的 status 符号连接 / word·regex
+  大写 AND·OR 连接两种形态都要吃）；仓储 `repo/intel_convert_repo.go`。
+- 队列 `intel_convert`（intel_queue 第 7 worker，预算并入 Intel 项；归并/信号收尾
+  联动入队＋手动）；归档发布作业 `intel_archive_publish` 挂 `poc_publish` 队列
+  （第四种作业，与载体/指纹/词表发布串行共用工作克隆）。
+- API `/api/workshop/intel-convert/*`：candidates/round/import/skip/publish/config——
+  读 `fingerprint:read`、动作 `fingerprint:write`、配置 `settings:write`，动作写
+  operation_logs。前端 `pages/workshop/IntelConvertPage.tsx`（工坊第五页签
+  「情报转换」，配置卡在页面顶部而非发布配置页）。
+- 配置键（vuln_intel_settings）：`intel.convert.enabled`（默认 false，Audit 级）、
+  `intel.convert.severities`（默认 critical,high）、`intel.convert.exploitable_only`
+  （默认 true）、`intel.convert.ai_enabled`（默认 true，LLM 走流水线判定用途，
+  用量记 `llm_usage` purpose=intel_convert）、`intel.convert.auto_publish_t4`
+  （默认 true）。
+
 ### C.13 MCP scope 与情报工具组（✅ 2026-12-28 对话模块接入，本文登记）
 
 对话模块（AGENTS §3.3「对话与 AI 工具循环」）把内置助手接到平台 MCP 工具注册表上：外部 Agent

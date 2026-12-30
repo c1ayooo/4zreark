@@ -61,6 +61,7 @@ var requiredTables = []string{
 	"vuln_intel",
 	"vuln_intel_aliases", "vuln_intel_pocs", "vuln_intel_poc_snapshots",
 	"vuln_intel_http_pairs", "vuln_intel_poc_audits", "vuln_intel_exposure_queries",
+	"vuln_intel_template_converts",
 	// 关注 / 订阅 / 投递域（migration_watch_*.sql / migration_user_watch.sql /
 	// migration_sub_rules.sql / migration_notify_deliveries.sql）
 	"watch_product_groups", "watch_product_words", "user_watch_settings",

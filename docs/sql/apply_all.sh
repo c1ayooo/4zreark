@@ -212,6 +212,7 @@ REQUIRED_TABLES=(
     vuln_intel
     vuln_intel_aliases vuln_intel_pocs vuln_intel_poc_snapshots
     vuln_intel_http_pairs vuln_intel_poc_audits vuln_intel_exposure_queries
+    vuln_intel_template_converts
     watch_product_groups watch_product_words user_watch_settings
     user_watch_groups watch_hits sub_rules notify_deliveries
     notify_configs notifications notify_cooldowns
