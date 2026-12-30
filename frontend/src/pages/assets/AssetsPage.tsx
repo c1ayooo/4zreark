@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { cn } from '@/lib/utils'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { Button, Checkbox, Dropdown, Input, Modal, Pagination, Select, Table, Tabs, Tag, Tooltip } from 'antd'
@@ -1275,6 +1276,24 @@ export default function AssetsPage() {
             </Button>
           </Dropdown>
         </div>
+      </div>
+
+      {/* 资产统计卡（原来藏在 Tooltip 里，现在直接展示） */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        {[
+          { label: '原始记录', value: stats?.record_count, tone: 'text-sky-600' },
+          { label: '归并站点', value: stats?.sites, tone: 'text-emerald-600' },
+          { label: '域名', value: stats?.domains, tone: 'text-indigo-600' },
+          { label: '可访问', value: stats?.verified_sites, tone: 'text-cyan-600' },
+          { label: '失联', value: stats?.lost_count, tone: 'text-rose-600' },
+        ].map((c) => (
+          <div key={c.label} className="rounded-xl border border-border bg-card px-3.5 py-3 shadow-sm">
+            <div className="text-xs text-muted-foreground">{c.label}</div>
+            <div className={cn('mt-1.5 font-mono text-2xl font-semibold tabular-nums', c.tone)}>
+              {(c.value ?? 0).toLocaleString()}
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* 视图域 tab：仅作导航条（内容区隐藏），工具区/表格仍由下方统一承载 */}

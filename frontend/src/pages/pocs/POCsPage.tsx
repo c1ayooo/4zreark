@@ -472,6 +472,23 @@ export default function POCsPage() {
 
   return (
     <div className="space-y-6">
+      {/* 模板统计卡（客户端聚合，无需后端端点） */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {[
+          { label: '模板总数', value: pocs.length, tone: 'text-sky-600' },
+          { label: '有 CVE', value: pocs.filter((p) => (p.cveId?.length ?? 0) > 0).length, tone: 'text-rose-600' },
+          { label: '启用', value: pocs.filter((p) => p.enabled).length, tone: 'text-emerald-600' },
+          { label: '已选', value: selectedIds.length, tone: 'text-amber-600' },
+        ].map((c) => (
+          <div key={c.label} className="rounded-xl border border-border bg-card px-3.5 py-3 shadow-sm">
+            <div className="text-xs text-muted-foreground">{c.label}</div>
+            <div className={cn('mt-1.5 font-mono text-2xl font-semibold tabular-nums', c.tone)}>
+              {c.value.toLocaleString()}
+            </div>
+          </div>
+        ))}
+      </div>
+
       {/* Hidden file input for single file import */}
       <input
         type="file"
