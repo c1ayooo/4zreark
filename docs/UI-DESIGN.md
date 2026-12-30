@@ -2046,7 +2046,7 @@ theme={{
 | --- | --- | --- | --- |
 | 指纹反哺 | `/workshop/fingerprints` | OPS | 统计卡（候选待审 / learned 规则 / 已发布 / 失败）＋候选待审表（名称建议 / 表达式 / 站点数·未命中 / 样例站点 / 确认·驳回、「立即分析」手动触发，平台每 6 小时自动一轮）＋确认弹窗（可改名，确认即 `source=learned` 立即参与匹配）＋learned 规则表（发布按钮·发布状态徽标·启停）＋指纹发布日志（最近 30 条）。规则库的浏览 / 编辑 / 新建 / 同步仍留指纹库页 |
 | PoC 发布 | `/workshop/pocs` | OPS | 统计卡（成功 / 失败 / 排队中）＋入口说明卡（发布动作留在威胁情报实体行与哨兵发现）＋发布日志表（`poc_publish_log`：时间 / 标题 / 模板 / 状态 / Commit / 路径 / 错误，行点击开详情抽屉） |
-| 词表发布 | `/workshop/dicts` | OPS | 自字典页「路径发布」页签整体平移（`DictPathPublishPanel` 原样）：候选生成 / 批准 / 驳回 / 发布到模板仓＋状态与分类筛选＋发布日志 |
+| 词表发布 | `/workshop/dicts` | OPS | 自字典页「路径发布」页签整体平移并扩双 kind（✅ 2026-12-30，`DictPublishPanel`）：「路径词表 / 子域词表」段切换——路径（dicts/dirscan/，独立站点数）与子域（dicts/subdomain/，独立根域数＝标签出现在多少个不同根域，七类 env/api/admin/app/ops/data/misc）；候选生成 / 批准 / 驳回 / 发布到模板仓＋状态与分类筛选＋发布日志（含两类，按模板仓路径标注词表类型） |
 | 发布配置 | `/workshop/config` | ADMIN | 发布开关（`publish` 模块开关，危险能力默认关，开启前确认并写审计）＋令牌与仓址表单（`PublishConfigForm` 共用组件：掩码回显 / 验证 / 清除 / 新令牌覆盖 / 发布仓 GH 用户自动带出 / 分支） |
 
 **旧入口处置**（同一 API 不出现两套写逻辑）：
@@ -2060,5 +2060,7 @@ theme={{
   与归档同构；2026-12-30 修复 de3a60c 引入的两路由同路径重复注册启动 panic）、哨兵发现发布。
 
 **数据**：`fingerprint_publish_log` / `poc_publish_log`（迁移 `migration_poc_publish_log.sql`，本节同日补齐）
-/ `dict_publish_log` 三份日志表口径不变；前端查询键 `['fingerprint-publish-log']` / `['poc-publish-log']` /
-`['dict-publish-log']`。
+/ `dict_publish_log` 三份日志表口径不变；`dict_path_candidates` 加 `kind` 列（唯一键 (kind,value)，子域候选的
+「站点数」列显示独立根域数，事实源新表 `dict_learning_roots`——学习侧顺带记录标签×根域），迁移
+`migration_dict_subdomain_publish.sql`；子域回灌字典 `subdomain-learned-<分类>`（type=subdomain）。
+前端查询键 `['fingerprint-publish-log']` / `['poc-publish-log']` / `['dict-publish-log']`。

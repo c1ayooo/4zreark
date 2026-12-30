@@ -282,11 +282,18 @@ func (c *RemoteClient) PostAssets(ctx context.Context, taskID string, records []
 		map[string]interface{}{"records": records, "routes": routes}, nil)
 }
 
-// PostDictLearning 上报节点侧观察到的字典学习热词（子域首标签/归一路径），
-// 平台侧统一计频与晋升，学习闭环覆盖分布式部署。
-func (c *RemoteClient) PostDictLearning(ctx context.Context, taskID string, subLabels, paths []string) error {
+// PostDictLearning 上报节点侧观察到的字典学习观测（子域标签×根域/归一路径），
+// 平台侧统一计频与晋升，学习闭环覆盖分布式部署。sub_obs 是 2026-12-30 新增的
+// 可选字段（标签×根域对），旧控制面忽略它、新控制面兼容只有 sub_labels 的旧节点。
+func (c *RemoteClient) PostDictLearning(ctx context.Context, taskID string, subs []DictSubObs, paths []string) error {
+	labels := make([]string, 0, len(subs))
+	obs := make([]map[string]string, 0, len(subs))
+	for _, o := range subs {
+		labels = append(labels, o.Label)
+		obs = append(obs, map[string]string{"label": o.Label, "root": o.RootDomain})
+	}
 	return c.call(ctx, http.MethodPost, "/api/node/tasks/"+taskID+"/dict-learning",
-		map[string]interface{}{"sub_labels": subLabels, "paths": paths}, nil)
+		map[string]interface{}{"sub_labels": labels, "sub_obs": obs, "paths": paths}, nil)
 }
 
 func (c *RemoteClient) UpdateCDN(ctx context.Context, taskID, domain, provider string) error {

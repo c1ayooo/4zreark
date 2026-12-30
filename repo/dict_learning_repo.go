@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 )
@@ -47,6 +48,18 @@ type DictLearningRepo interface {
 	PromotedEntries(ctx context.Context, kind string, max int) ([]*DictLearningEntry, error)
 	// CountByKind 按类型统计（未剔除）。
 	CountByKind(ctx context.Context, kind string) (int64, error)
+	// RecordRoots 记录一批热词的根域观测（子域词表反哺的独立根域数事实源；
+	// 幂等 upsert，重复观测只刷新 updated_at 与归属）。roots 与 values 按下标
+	// 对齐，空串项跳过——同一批观测可能来自多个根域（任务跨资产组）。
+	RecordRoots(ctx context.Context, kind string, values, roots []string, projectID int64) error
+	// RootStats 按热词聚合独立根域数与样例根域（候选生成的评分输入）。
+	RootStats(ctx context.Context, kind string, values []string) (map[string]*DictRootStats, error)
+}
+
+// DictRootStats 一个热词的根域聚合事实（子域候选生成的输入）。
+type DictRootStats struct {
+	RootCount int
+	Samples   []byte // jsonb：[{host:根域,project_id}] 至多 10 条
 }
 
 type dictLearningRepo struct{ r *Repo }
@@ -71,7 +84,19 @@ create table if not exists dict_learning (
 	last_project_id bigint not null default 0,
 	unique (kind, value)
 );
-create index if not exists idx_dict_learning_kind_hits on dict_learning (kind, hits desc);`)
+create index if not exists idx_dict_learning_kind_hits on dict_learning (kind, hits desc);
+
+create table if not exists dict_learning_roots (
+	id              bigserial primary key,
+	kind            text not null default 'subdomain',
+	value           text not null,
+	root_domain     text not null,
+	last_project_id bigint not null default 0,
+	created_at      timestamptz not null default now(),
+	updated_at      timestamptz not null default now(),
+	unique (kind, value, root_domain)
+);
+create index if not exists dict_learning_roots_value_idx on dict_learning_roots (kind, value);`)
 		if err != nil {
 			dictLearningSchemaOnce = sync.Once{}
 		}
@@ -260,4 +285,73 @@ func (d *dictLearningRepo) CountByKind(ctx context.Context, kind string) (int64,
 	err := d.r.pool.QueryRow(ctx,
 		`select count(*) from dict_learning where kind = $1 and not denied`, kind).Scan(&n)
 	return n, err
+}
+
+func (d *dictLearningRepo) RecordRoots(ctx context.Context, kind string, values, roots []string, projectID int64) error {
+	if d.r == nil || len(values) == 0 {
+		return nil
+	}
+	if err := d.ensureSchema(ctx); err != nil {
+		return err
+	}
+	// 同一批观测可能来自多个根域（任务跨资产组），按根域分组逐批 upsert。
+	byRoot := map[string][]string{}
+	for i, v := range values {
+		if v == "" || i >= len(roots) || strings.TrimSpace(roots[i]) == "" {
+			continue
+		}
+		root := strings.ToLower(strings.TrimSpace(roots[i]))
+		byRoot[root] = append(byRoot[root], v)
+	}
+	for root, vs := range byRoot {
+		if _, err := d.r.pool.Exec(ctx, `
+insert into dict_learning_roots (kind, value, root_domain, last_project_id)
+select $1, v, $3, $4 from unnest($2::text[]) v
+on conflict (kind, value, root_domain) do update set
+	last_project_id = excluded.last_project_id,
+	updated_at = now()`, kind, vs, root, projectID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *dictLearningRepo) RootStats(ctx context.Context, kind string, values []string) (map[string]*DictRootStats, error) {
+	if d.r == nil || len(values) == 0 {
+		return map[string]*DictRootStats{}, nil
+	}
+	if err := d.ensureSchema(ctx); err != nil {
+		return nil, err
+	}
+	// 样例根域 LATERAL LIMIT 10：通用词（api/www 之类）的 distinct 根域可能很大，
+	// jsonb_agg 之前先截断。
+	rows, err := d.r.pool.Query(ctx, `
+with want as (select unnest($1::text[]) as value),
+agg as (
+    select r.value,
+           count(*) as rc,
+           (select coalesce(jsonb_agg(jsonb_build_object('host', t.root_domain, 'project_id', t.last_project_id)), '[]'::jsonb)
+              from (select root_domain, last_project_id from dict_learning_roots rr
+                     where rr.kind = r.kind and rr.value = r.value
+                     order by updated_at desc limit 10) t) as samples
+      from dict_learning_roots r
+      join want w on w.value = r.value
+     where r.kind = $2
+     group by r.value, r.kind)
+select w.value, coalesce(a.rc, 0), coalesce(a.samples, '[]'::jsonb)
+  from want w left join agg a on a.value = w.value`, values, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*DictRootStats{}
+	for rows.Next() {
+		var value string
+		var st DictRootStats
+		if err := rows.Scan(&value, &st.RootCount, &st.Samples); err != nil {
+			return nil, err
+		}
+		out[value] = &st
+	}
+	return out, rows.Err()
 }

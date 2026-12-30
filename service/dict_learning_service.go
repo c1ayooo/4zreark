@@ -61,9 +61,29 @@ func SaveDictLearningConfig(ctx context.Context, cfg DictLearningConfig) error {
 	return repo.Default().Settings().Set(ctx, dictLearningSettingsKey, cfg)
 }
 
+// DictSubObs 一条子域标签观测：标签 ＋ 观测到它的根域（根域可为空——旧 worker
+// 上报没有该维度）。同一标签可带多个根域（任务跨资产组），逐对展开记录。
+type DictSubObs struct {
+	Label      string
+	RootDomain string
+}
+
 // RecordDictObservations 把一个任务观察到的子域首标签与路径批量计频并按阈值晋升。
 // 学习开关关闭时静默跳过；失败只记日志——学习是旁路，不能影响任务主流程。
+// 旧入口（节点网关兼容旧 worker 上报）：不带根域观测，子域反哺的独立根域数靠
+// 其它任务补齐。
 func RecordDictObservations(ctx context.Context, projectID int64, subLabels, paths []string) {
+	subs := make([]DictSubObs, 0, len(subLabels))
+	for _, l := range subLabels {
+		subs = append(subs, DictSubObs{Label: l})
+	}
+	RecordDictObservationsWithRoots(ctx, projectID, subs, paths)
+}
+
+// RecordDictObservationsWithRoots 同上，另记每条观测的 (标签, 根域)——
+// 子域词表发布候选「独立根域数」的事实源。计频口径不变：批内标签去重，
+// hits = 观察到该标签的任务数；根域观测按对全记。
+func RecordDictObservationsWithRoots(ctx context.Context, projectID int64, subs []DictSubObs, paths []string) {
 	if repo.Default() == nil {
 		return
 	}
@@ -76,11 +96,34 @@ func RecordDictObservations(ctx context.Context, projectID int64, subLabels, pat
 		return
 	}
 	lr := repo.Default().DictLearning()
-	if len(subLabels) > 0 {
-		if n, err := lr.RecordBatch(ctx, repo.DictKindSubdomain, subLabels, projectID, cfg.SubdomainMinHits); err != nil {
+	if len(subs) > 0 {
+		seen := map[string]bool{}
+		labels := make([]string, 0, len(subs))
+		obsVals := make([]string, 0, len(subs))
+		obsRoots := make([]string, 0, len(subs))
+		for _, o := range subs {
+			if o.Label == "" {
+				continue
+			}
+			if !seen[o.Label] {
+				seen[o.Label] = true
+				labels = append(labels, o.Label)
+			}
+			if strings.TrimSpace(o.RootDomain) != "" {
+				obsVals = append(obsVals, o.Label)
+				obsRoots = append(obsRoots, o.RootDomain)
+			}
+		}
+		if n, err := lr.RecordBatch(ctx, repo.DictKindSubdomain, labels, projectID, cfg.SubdomainMinHits); err != nil {
 			log.Printf("[DictLearning] 子域热词计频失败: %v", err)
 		} else if n > 0 {
 			log.Printf("[DictLearning] %d 个子域热词晋升进词表（阈值 %d 个任务）", n, cfg.SubdomainMinHits)
+		}
+		// 根域观测失败只记日志：计频已落库，下一轮任务会补齐。
+		if len(obsVals) > 0 {
+			if err := lr.RecordRoots(ctx, repo.DictKindSubdomain, obsVals, obsRoots, projectID); err != nil {
+				log.Printf("[DictLearning] 子域根域观测记录失败: %v", err)
+			}
 		}
 	}
 	if len(paths) > 0 {

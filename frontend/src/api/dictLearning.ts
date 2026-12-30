@@ -54,14 +54,19 @@ export interface DictPathSampleHost {
   [key: string]: unknown
 }
 
+/** 词表类型：path（目录路径，dicts/dirscan/）与 subdomain（子域首标签，dicts/subdomain/） */
+export type DictWordKind = 'path' | 'subdomain'
+
 export interface DictPathCandidate {
   id: number
+  /** path | subdomain（后端缺省回 path） */
+  kind?: DictWordKind
   value: string
-  /** admin / api / actuator / config / backup / upload / dev / misc */
+  /** 路径：admin/api/actuator/config/backup/upload/dev/misc；子域：env/api/admin/app/ops/data/misc */
   category: string
   /** dict_learning 任务命中数 */
   hits: number
-  /** site_routes 独立站点数 */
+  /** 路径=site_routes 独立站点数；子域=dict_learning_roots 独立根域数 */
   host_count: number
   /** 置信度 0-100 */
   score: number
@@ -94,19 +99,30 @@ export interface DictPublishLogEntry {
   created_at: string
 }
 
+/** 子域标签语义分类文案（后端 DictSubdomainCategory 的七类） */
+export const dictSubdomainCategoryLabels: Record<string, string> = {
+  env: '环境',
+  api: 'API',
+  admin: '管理面',
+  app: '应用',
+  ops: '运维工具',
+  data: '数据组件',
+  misc: '未分类',
+}
+
 export const dictPublishApi = {
-  listCandidates: (params: { status?: string; category?: string; page?: number; page_size?: number }) =>
+  listCandidates: (params: { kind?: DictWordKind; status?: string; category?: string; page?: number; page_size?: number }) =>
     api.get<unknown, DictPathCandidatePage>('/dict-learning/publish/candidates', { params }),
-  generate: () =>
-    api.post<unknown, ApiResponse<{ promoted: number; upserted: number }>>('/dict-learning/publish/generate'),
+  generate: (kind: DictWordKind = 'path') =>
+    api.post<unknown, ApiResponse<{ promoted: number; upserted: number }>>('/dict-learning/publish/generate', { kind }),
   approve: (ids: number[]) =>
     api.post<unknown, ApiResponse<{ updated: number }>>('/dict-learning/publish/candidates/approve', { ids }),
   reject: (ids: number[]) =>
     api.post<unknown, ApiResponse<{ updated: number }>>('/dict-learning/publish/candidates/reject', { ids }),
-  enqueue: (category = '') =>
-    api.post<unknown, ApiResponse<null>>('/dict-learning/publish/enqueue', { category }),
+  enqueue: (kind: DictWordKind = 'path', category = '') =>
+    api.post<unknown, ApiResponse<null>>('/dict-learning/publish/enqueue', { kind, category }),
   logs: (limit = 100) =>
     api.get<unknown, ApiResponse<{ items: DictPublishLogEntry[] }>>('/dict-learning/publish/log', { params: { limit } }),
-  counts: () =>
-    api.get<unknown, ApiResponse<{ counts: Record<string, number> }>>('/dict-learning/publish/stats'),
+  counts: (kind: DictWordKind = 'path') =>
+    api.get<unknown, ApiResponse<{ counts: Record<string, number> }>>('/dict-learning/publish/stats', { params: { kind } }),
 }

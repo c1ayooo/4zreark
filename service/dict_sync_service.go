@@ -125,20 +125,23 @@ func (s *DictSyncService) Sync(ctx context.Context) (*DictSyncSummary, error) {
 	}
 	log.Printf("[DictSync] 完成: %d 个文件, 重写 %d 个词表, 新增 %d 条", summary.Files, summary.Rewrote, summary.Inserted)
 
-	// 模板仓学得词表回灌（dicts/dirscan/*.txt）：路径发布链的最后一环——
-	// 人工审批推到 4zrecon-template，经模板同步整树换入 data/recon/tree/ 后，
-	// 在这里以 builtin 字典身份进 dictionaries/dict_entries，任务物化链
-	// （DirDictID → DirWordlist）与字典页零改动生效。
-	s.syncTemplateDicts(ctx, store, summary)
+	// 模板仓学得词表回灌（dicts/dirscan/*.txt 与 dicts/subdomain/*.txt）：发布链的
+	// 最后一环——人工审批推到 4zrecon-template，经模板同步整树换入 data/recon/tree/
+	// 后，在这里以 builtin 字典身份进 dictionaries/dict_entries，任务物化链
+	// （DirDictID/SubdomainDictID → 词表）与字典页零改动生效。
+	s.syncTemplateDicts(ctx, store, summary, "dirscan", "directory", "dirscan-learned-")
+	s.syncTemplateDicts(ctx, store, summary, "subdomain", "subdomain", "subdomain-learned-")
 	return summary, nil
 }
 
-// syncTemplateDicts 同步模板仓树里的学得词表（tree/dicts/dirscan/*.txt →
+// syncTemplateDicts 同步模板仓树里的学得词表（tree/dicts/<dir>/*.txt →
 // dictionaries）。目录不存在（模板仓没有 dicts/ 或同步未跑）时静默跳过；
-// 内容以 sha 指纹判变化，没变化只跳过条目重写。
-func (s *DictSyncService) syncTemplateDicts(ctx context.Context, store repo.DictRepo, summary *DictSyncSummary) {
-	dir := filepath.Join(kernel.DefaultTemplateRoot(), "tree", "dicts", "dirscan")
-	entries, err := os.ReadDir(dir)
+// 内容以 sha 指纹判变化，没变化只跳过条目重写。dirscan/subdomain 两个目录
+// 分别对应路径与子域词表发布链，回灌字典名带前缀区分（dirscan-learned-<分类> /
+// subdomain-learned-<分类>），Type 按 kind 给（任务字典下拉按类型过滤）。
+func (s *DictSyncService) syncTemplateDicts(ctx context.Context, store repo.DictRepo, summary *DictSyncSummary, dir, dictType, namePrefix string) {
+	root := filepath.Join(kernel.DefaultTemplateRoot(), "tree", "dicts", dir)
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return // 首次发布前没有该目录，静默即可
 	}
@@ -149,10 +152,10 @@ func (s *DictSyncService) syncTemplateDicts(ctx context.Context, store repo.Dict
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		full := filepath.Join(dir, e.Name())
+		full := filepath.Join(root, e.Name())
 		content, err := os.ReadFile(full)
 		if err != nil {
-			log.Printf("[DictSync] 读取模板词表 %s 失败: %v", e.Name(), err)
+			log.Printf("[DictSync] 读取模板词表 %s/%s 失败: %v", dir, e.Name(), err)
 			continue
 		}
 		values := parseDictValues(string(content))
@@ -161,22 +164,22 @@ func (s *DictSyncService) syncTemplateDicts(ctx context.Context, store repo.Dict
 		}
 		sum := sha256.Sum256(content)
 		stem := strings.TrimSuffix(e.Name(), ".txt")
-		marker := fmt.Sprintf("template:dirscan/%s@%s", stem, hex.EncodeToString(sum[:])[:12])
+		marker := fmt.Sprintf("template:%s/%s@%s", dir, stem, hex.EncodeToString(sum[:])[:12])
 		d := &models.Dictionary{
-			Name:        "dirscan-learned-" + stem,
-			Type:        "directory",
-			Description: "模板仓学得词表（路径候选人工审批后回灌，4zrecon-template dicts/dirscan）",
+			Name:        namePrefix + stem,
+			Type:        dictType,
+			Description: "模板仓学得词表（人工审批后回灌，4zrecon-template dicts/" + dir + "）",
 			LineCount:   len(values),
 		}
 		inserted, rew, err := store.UpsertBuiltin(ctx, d, marker, 50000, values)
 		if err != nil {
-			log.Printf("[DictSync] 同步模板词表 %s 失败: %v", e.Name(), err)
+			log.Printf("[DictSync] 同步模板词表 %s/%s 失败: %v", dir, e.Name(), err)
 			continue
 		}
 		summary.Inserted += int(inserted)
 		if rew {
 			summary.Rewrote++
-			log.Printf("[DictSync] 模板词表 %s: %d 条已入库", d.Name, len(values))
+			log.Printf("[DictSync] 模板词表 %s%s: %d 条已入库", namePrefix, stem, len(values))
 		}
 	}
 }

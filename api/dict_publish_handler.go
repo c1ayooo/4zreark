@@ -1,6 +1,8 @@
 package api
 
-// 路径发布候选治理接口（2026-12-28）：列表 / 生成 / 审批 / 入队发布 / 日志。
+// 词表发布候选治理接口（2026-12-28 路径；2026-12-30 扩子域）：列表 / 生成 /
+// 审批 / 入队发布 / 日志。kind 查询参数选词表类型（path 默认 / subdomain），
+// 只加参数不改既有形状——不带 kind 的旧调用方行为不变。
 // 形态对齐指纹候选（api/fingerprint_candidate_handler.go）；权限在 router
 // 装配处：读 dictionary:read，写 dictionary:write。发布是对外推送动作，
 // 入队即写 operation_logs（硬规则 4/6）。
@@ -22,11 +24,11 @@ func NewDictPublishHandler() *DictPublishHandler {
 	return &DictPublishHandler{svc: service.NewDictPublishCandidateService()}
 }
 
-// ListCandidates 候选列表。GET /api/dict-learning/publish/candidates?status=&category=&page=&page_size=
+// ListCandidates 候选列表。GET /api/dict-learning/publish/candidates?kind=&status=&category=&page=&page_size=
 func (h *DictPublishHandler) ListCandidates(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "10"))
-	items, total, err := h.svc.List(c.Request.Context(), c.Query("status"), c.Query("category"), page, pageSize)
+	items, total, err := h.svc.List(c.Request.Context(), c.Query("kind"), c.Query("status"), c.Query("category"), page, pageSize)
 	if err != nil {
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		return
@@ -34,6 +36,7 @@ func (h *DictPublishHandler) ListCandidates(c *gin.Context) {
 	// sample_hosts 的 jsonb 原文在仓储层不展开，这里转成结构化数组给前端。
 	type candDTO struct {
 		ID           int64            `json:"id"`
+		Kind         string           `json:"kind"`
 		Value        string           `json:"value"`
 		Category     string           `json:"category"`
 		Hits         int              `json:"hits"`
@@ -48,7 +51,7 @@ func (h *DictPublishHandler) ListCandidates(c *gin.Context) {
 	out := make([]candDTO, 0, len(items))
 	for _, it := range items {
 		dto := candDTO{
-			ID: it.ID, Value: it.Value, Category: it.Category, Hits: it.Hits,
+			ID: it.ID, Kind: it.Kind, Value: it.Value, Category: it.Category, Hits: it.Hits,
 			HostCount: it.HostCount, Score: it.Score, Status: it.Status,
 			SampleHosts:  dictPublishSampleHosts(it.SampleHostsRaw),
 			PublishLogID: it.PublishLogID,
@@ -64,8 +67,13 @@ func (h *DictPublishHandler) ListCandidates(c *gin.Context) {
 }
 
 // Generate 生成/刷新候选。POST /api/dict-learning/publish/generate
+// body 可选 {"kind": "subdomain"}——空按 path（与旧行为一致）。
 func (h *DictPublishHandler) Generate(c *gin.Context) {
-	summary, err := h.svc.Generate(c.Request.Context())
+	var body struct {
+		Kind string `json:"kind"`
+	}
+	_ = c.ShouldBindJSON(&body) // body 可选
+	summary, err := h.svc.Generate(c.Request.Context(), body.Kind)
 	if err != nil {
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		return
@@ -116,13 +124,14 @@ func (h *DictPublishHandler) Reject(c *gin.Context) {
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "已驳回，路径不再进扫描热词", gin.H{"updated": n})
+	utils.SuccessWithMessage(c, "已驳回，该词不再进扫描热词", gin.H{"updated": n})
 }
 
 // Enqueue 入队发布。POST /api/dict-learning/publish/enqueue
-// body 可选 {"category": ""}——空发布全部已批准分类。
+// body 可选 {"kind": "subdomain", "category": ""}——空 kind 按 path、空 category 发布全部已批准分类。
 func (h *DictPublishHandler) Enqueue(c *gin.Context) {
 	var body struct {
+		Kind     string `json:"kind"`
 		Category string `json:"category"`
 	}
 	_ = c.ShouldBindJSON(&body) // body 可选
@@ -131,12 +140,12 @@ func (h *DictPublishHandler) Enqueue(c *gin.Context) {
 		utils.Error(c, utils.ErrCodeDatabaseError, "发布队列未就绪（应用重启后重试）")
 		return
 	}
-	if err := q.EnqueueDictPublish(c.Request.Context(), body.Category); err != nil {
+	if err := q.EnqueueDictPublish(c.Request.Context(), body.Kind, body.Category); err != nil {
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		return
 	}
 	uid, name := publishActor(c)
-	_ = repoLogOperation(c, uid, name, "路径词表发布已入队（模板仓 dicts/dirscan/）", "category="+body.Category)
+	_ = repoLogOperation(c, uid, name, "词表发布已入队（模板仓 dicts/，kind="+body.Kind+"）", "kind="+body.Kind+",category="+body.Category)
 	utils.SuccessWithMessage(c, "已入队，发布结果见发布日志", nil)
 }
 
@@ -168,9 +177,9 @@ func dictPublishSampleHosts(raw string) []map[string]any {
 	return out
 }
 
-// CountsByStatus 按状态计数（页签徽标）。GET /api/dict-learning/publish/stats
+// CountsByStatus 按状态计数（页签徽标）。GET /api/dict-learning/publish/stats?kind=
 func (h *DictPublishHandler) CountsByStatus(c *gin.Context) {
-	counts, err := h.svc.CountsByStatus(c.Request.Context())
+	counts, err := h.svc.CountsByStatus(c.Request.Context(), c.Query("kind"))
 	if err != nil {
 		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
 		return

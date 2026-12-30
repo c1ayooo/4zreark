@@ -1,12 +1,14 @@
 package service
 
-// 路径发布链（2026-12-28）：目录扫描学得路径（dict_learning 晋升热词）→
-// 聚合成候选（语义分类 ＋ 置信度）→ 人工审批 → poc_publish 队列推模板仓
-// dicts/dirscan/<分类>.txt → 模板同步回灌 dictionaries 表。与 learned 指纹
-// 回灌（fingerprint_publish.go）同一套开关、凭据、工作克隆与 git 链
-// （publishToRepo），构成「学得词表」闭环：
+// 词表发布链（2026-12-28 路径；2026-12-30 扩子域）：dict_learning 晋升热词 →
+// 聚合成候选（语义分类 ＋ 置信度）→ 人工审批 → poc_publish 队列推模板仓 →
+// 模板同步回灌 dictionaries 表。两类词表同一套链路、开关、凭据、工作克隆与
+// git 链（publishToRepo），只是 kind / 目标目录 / 分类规则不同：
 //
-//	spray 命中 → dict_learning 计频晋升 → 候选审批 → 模板仓 dicts/ → 同步回灌 → 全平台扫描可用
+//	path      —— dicts/dirscan/<分类>.txt，事实源 site_routes（独立站点数）
+//	subdomain —— dicts/subdomain/<分类>.txt，事实源 dict_learning_roots（独立根域数）
+//
+//	path 命中  → dict_learning 计频晋升 → 候选审批 → 模板仓 dicts/ → 同步回灌 → 全平台扫描可用
 //
 // 闸门对齐指纹链：poc_publish.enabled 默认关（硬规则 4：对外推送默认关闭）、
 // 只能手动触发、动作写 operation_logs（handler 层）。发布只认 approved 候选；
@@ -137,6 +139,99 @@ func DictPathScore(hits, hostCount int, category string) int {
 	return minInt(100, hitsPart+hostsPart+weight)
 }
 
+// ---------------------------------------------------------------------------
+// 子域标签：语义分类与评分（2026-12-30，与路径分类同构）
+// ---------------------------------------------------------------------------
+
+// dictSubdomainCategoryRules 子域标签语义分类：环境词独立成类（env 类词表对
+// 隐藏测试/预发环境价值最高）；顺序即优先级。
+var dictSubdomainCategoryRules = []struct {
+	category string
+	weight   int
+	words    map[string]bool
+}{
+	{"env", 30, wordSet("dev", "test", "testing", "uat", "sit", "staging", "stage", "pre", "preprod",
+		"prod", "production", "online", "demo", "beta", "gray", "canary", "sandbox", "qa", "lab", "rc", "alpha")},
+	{"api", 24, wordSet("api", "apis", "rest", "graphql", "gql", "rpc", "grpc", "gateway", "gw",
+		"openapi", "swagger", "api-docs", "service", "services", "soa", "micro")},
+	{"admin", 30, wordSet("admin", "administrator", "manage", "manager", "console", "dashboard",
+		"portal", "sso", "cas", "auth", "login", "vpn", "jump", "jumpserver", "bastion",
+		"ops", "opscenter", "internal", "intranet", "corp", "boss", "backend")},
+	{"app", 18, wordSet("app", "apps", "m", "mobile", "h5", "wap", "mini", "miniapp", "weixin", "wx",
+		"mp", "xcx", "pad", "ios", "android", "download", "dl")},
+	{"ops", 26, wordSet("git", "gitlab", "gitea", "svn", "jenkins", "ci", "cd", "harbor", "nexus",
+		"registry", "prometheus", "grafana", "kibana", "elastic", "es", "monitor", "zabbix",
+		"nagios", "ntp", "ansible", "salt", "puppet", "terraform", "vault", "rancher", "k8s", "kubernetes")},
+	{"data", 22, wordSet("db", "database", "mysql", "pg", "postgres", "postgresql", "redis", "mongo",
+		"mongodb", "kafka", "mq", "rabbitmq", "rocketmq", "clickhouse", "cassandra", "neo4j",
+		"hadoop", "spark", "flink", "hive", "hbase", "bigdata", "data", "dw", "etl", "bi",
+		"superset", "metabase", "minio", "nas", "ceph")},
+}
+
+func wordSet(words ...string) map[string]bool {
+	m := make(map[string]bool, len(words))
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
+
+// DictSubdomainCategory 子域标签语义分类：env/api/admin/app/ops/data/misc。
+// 标签已是 ExtractSubdomainLabel 的小写形态；支持 env-api 之类的连字符复合词
+// 按段匹配（任一段命中即归类，首段优先）。
+func DictSubdomainCategory(label string) string {
+	label = strings.ToLower(strings.TrimSpace(label))
+	if label == "" {
+		return "misc"
+	}
+	segments := strings.Split(label, "-")
+	for _, rule := range dictSubdomainCategoryRules {
+		for _, seg := range segments {
+			if rule.words[seg] {
+				return rule.category
+			}
+		}
+	}
+	return "misc"
+}
+
+// DictSubdomainScore 置信度 0-100：任务数（30）＋ 独立根域数（40）＋ 分类权重（30）。
+// 独立根域数是子域词表的核心价值信号——api 出现在 20 个根域下比 1 个根域下
+// 更值得进公共词表；单根域高频可能只是该站点的私有命名。
+func DictSubdomainScore(hits, rootCount int, category string) int {
+	hitsPart := 30 * minInt(hits, 10) / 10
+	rootsPart := 40 * minInt(rootCount, 20) / 20
+	weight := 10 // misc 兜底
+	for _, rule := range dictSubdomainCategoryRules {
+		if rule.category == category {
+			weight = rule.weight
+			break
+		}
+	}
+	return minInt(100, hitsPart+rootsPart+weight)
+}
+
+// buildSubdomainWordlistFile 组子域词表文件内容：小写 → 去重 → 排序 →
+// 纯标签一行一个（无注释行，子域爆破器不识别注释；空串/非法标签丢弃——
+// 词表要的是可拼接的爆破词位置，不是完整域名）。
+func buildSubdomainWordlistFile(cands []*repo.DictPathCandidate) string {
+	seen := map[string]bool{}
+	lines := make([]string, 0, len(cands))
+	for _, c := range cands {
+		v := strings.ToLower(strings.TrimSpace(c.Value))
+		if v == "" || !dictLabelRe.MatchString(v) {
+			continue
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		lines = append(lines, v)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n") + "\n"
+}
+
 // buildDictWordlistFile 组词表文件内容：归一化 → 去重 → 排序 → 纯路径一行一个。
 // 词表不写注释行（spray 词表不识别注释，# 会当路径爆破）。
 func buildDictWordlistFile(cands []*repo.DictPathCandidate) string {
@@ -177,14 +272,17 @@ type DictPublishGenerateSummary struct {
 	Upserted int `json:"upserted"` // 写入/刷新的候选行数
 }
 
-// Generate 聚合晋升热词生成/刷新候选。纯增量幂等：重复跑只刷新统计，
-// 不动任何已有审批状态。
-func (s *DictPublishCandidateService) Generate(ctx context.Context) (*DictPublishGenerateSummary, error) {
+// Generate 聚合晋升热词生成/刷新候选。kind 选词表类型（path/subdomain）。
+// 纯增量幂等：重复跑只刷新统计，不动任何已有审批状态。
+func (s *DictPublishCandidateService) Generate(ctx context.Context, kind string) (*DictPublishGenerateSummary, error) {
+	if kind != repo.DictKindSubdomain {
+		kind = repo.DictKindPath
+	}
 	r := repo.Default()
 	if r == nil {
 		return nil, fmt.Errorf("数据层未初始化")
 	}
-	entries, err := r.DictLearning().PromotedEntries(ctx, repo.DictKindPath, 2000)
+	entries, err := r.DictLearning().PromotedEntries(ctx, kind, 2000)
 	if err != nil {
 		return nil, fmt.Errorf("读取晋升热词失败: %w", err)
 	}
@@ -192,29 +290,57 @@ func (s *DictPublishCandidateService) Generate(ctx context.Context) (*DictPublis
 	if len(entries) == 0 {
 		return summary, nil
 	}
-	paths := make([]string, len(entries))
+	values := make([]string, len(entries))
 	for i, e := range entries {
-		paths[i] = e.Value
+		values[i] = e.Value
 	}
-	stats, err := r.DictPathCandidates().PathStats(ctx, paths)
-	if err != nil {
-		return nil, fmt.Errorf("聚合站点命中失败: %w", err)
-	}
-	cands := make([]*repo.DictPathCandidate, 0, len(entries))
-	for _, e := range entries {
-		st := stats[e.Value]
-		if st == nil {
-			st = &repo.DictPathStats{}
+
+	var cands []*repo.DictPathCandidate
+	if kind == repo.DictKindSubdomain {
+		// 子域：独立根域数来自 dict_learning_roots（学习侧顺带记录的 (标签, 根域) 观测）。
+		stats, err := r.DictLearning().RootStats(ctx, kind, values)
+		if err != nil {
+			return nil, fmt.Errorf("聚合根域分布失败: %w", err)
 		}
-		category := DictPathCategory(e.Value)
-		cands = append(cands, &repo.DictPathCandidate{
-			Value:       e.Value,
-			Category:    category,
-			Hits:        e.Hits,
-			HostCount:   st.HostCount,
-			Score:       DictPathScore(e.Hits, st.HostCount, category),
-			SampleHosts: st.Samples,
-		})
+		cands = make([]*repo.DictPathCandidate, 0, len(entries))
+		for _, e := range entries {
+			st := stats[e.Value]
+			if st == nil {
+				st = &repo.DictRootStats{}
+			}
+			category := DictSubdomainCategory(e.Value)
+			cands = append(cands, &repo.DictPathCandidate{
+				Kind:        kind,
+				Value:       e.Value,
+				Category:    category,
+				Hits:        e.Hits,
+				HostCount:   st.RootCount, // 子域语义：独立根域数
+				Score:       DictSubdomainScore(e.Hits, st.RootCount, category),
+				SampleHosts: st.Samples,
+			})
+		}
+	} else {
+		stats, err := r.DictPathCandidates().PathStats(ctx, values)
+		if err != nil {
+			return nil, fmt.Errorf("聚合站点命中失败: %w", err)
+		}
+		cands = make([]*repo.DictPathCandidate, 0, len(entries))
+		for _, e := range entries {
+			st := stats[e.Value]
+			if st == nil {
+				st = &repo.DictPathStats{}
+			}
+			category := DictPathCategory(e.Value)
+			cands = append(cands, &repo.DictPathCandidate{
+				Kind:        kind,
+				Value:       e.Value,
+				Category:    category,
+				Hits:        e.Hits,
+				HostCount:   st.HostCount,
+				Score:       DictPathScore(e.Hits, st.HostCount, category),
+				SampleHosts: st.Samples,
+			})
+		}
 	}
 	upserted, err := r.DictPathCandidates().UpsertBatch(ctx, cands)
 	if err != nil {
@@ -224,13 +350,16 @@ func (s *DictPublishCandidateService) Generate(ctx context.Context) (*DictPublis
 	return summary, nil
 }
 
-// List 候选分页列表。
-func (s *DictPublishCandidateService) List(ctx context.Context, status, category string, page, pageSize int) ([]*repo.DictPathCandidate, int64, error) {
+// List 候选分页列表（kind 选词表类型）。
+func (s *DictPublishCandidateService) List(ctx context.Context, kind, status, category string, page, pageSize int) ([]*repo.DictPathCandidate, int64, error) {
+	if kind != repo.DictKindSubdomain {
+		kind = repo.DictKindPath
+	}
 	r := repo.Default()
 	if r == nil {
 		return nil, 0, fmt.Errorf("数据层未初始化")
 	}
-	return r.DictPathCandidates().List(ctx, status, category, pageSize, (page-1)*pageSize)
+	return r.DictPathCandidates().List(ctx, kind, status, category, pageSize, (page-1)*pageSize)
 }
 
 // Approve 批量批准。
@@ -238,8 +367,8 @@ func (s *DictPublishCandidateService) Approve(ctx context.Context, ids []int64) 
 	return s.setStatus(ctx, ids, "approved")
 }
 
-// Reject 批量驳回：候选置 rejected，同时回写 dict_learning.denied=true
-// ——驳回的路径不再进扫描热词；管理员可在学习面板手动恢复。
+// Reject 批量驳回：候选置 rejected，同时按 kind 回写 dict_learning.denied=true
+// ——驳回的词不再进扫描热词；管理员可在学习面板手动恢复。
 func (s *DictPublishCandidateService) Reject(ctx context.Context, ids []int64) (int, error) {
 	return s.setStatus(ctx, ids, "rejected")
 }
@@ -254,21 +383,36 @@ func (s *DictPublishCandidateService) setStatus(ctx context.Context, ids []int64
 		return 0, err
 	}
 	if status == "rejected" && len(values) > 0 {
-		if _, err := r.DictLearning().SetDeniedByValue(ctx, repo.DictKindPath, values, true); err != nil {
-			// 候选已驳回、热词拉黑失败：不掩盖审批结论，只记告警。
-			log.Printf("[DictPublish] 驳回回写 dict_learning.denied 失败: %v", err)
+		// 一次审批可能混到两种 kind（虽然前端按页签切换，防御性按 kind 分组）；
+		// 各拉黑各的 dict_learning 行。
+		denied := map[string][]string{}
+		for _, v := range values {
+			k := v.Kind
+			if k != repo.DictKindSubdomain {
+				k = repo.DictKindPath
+			}
+			denied[k] = append(denied[k], v.Value)
+		}
+		for k, vs := range denied {
+			if _, err := r.DictLearning().SetDeniedByValue(ctx, k, vs, true); err != nil {
+				// 候选已驳回、热词拉黑失败：不掩盖审批结论，只记告警。
+				log.Printf("[DictPublish] 驳回回写 dict_learning.denied 失败（kind=%s）: %v", k, err)
+			}
 		}
 	}
 	return len(values), nil
 }
 
-// CountsByStatus 按状态计数（UI 徽标）。
-func (s *DictPublishCandidateService) CountsByStatus(ctx context.Context) (map[string]int64, error) {
+// CountsByStatus 按类别统计各状态计数（UI 徽标）。
+func (s *DictPublishCandidateService) CountsByStatus(ctx context.Context, kind string) (map[string]int64, error) {
+	if kind != repo.DictKindSubdomain {
+		kind = repo.DictKindPath
+	}
 	r := repo.Default()
 	if r == nil {
 		return nil, fmt.Errorf("数据层未初始化")
 	}
-	return r.DictPathCandidates().CountsByStatus(ctx)
+	return r.DictPathCandidates().CountsByStatus(ctx, kind)
 }
 
 // Logs 最近发布记录。
@@ -287,9 +431,19 @@ func (s *DictPublishCandidateService) Logs(ctx context.Context, limit int) ([]*r
 // DictPublishJobKind 发布队列作业类型（与 PoC / 指纹发布共用 poc_publish 队列）。
 const DictPublishJobKind = "dict_publish_paths"
 
-// DictPublishArgs 发布词表的队列载荷。Category 为空表示发布全部已批准分类。
+// DictPublishArgs 发布词表的队列载荷。Category 为空表示发布全部已批准分类；
+// WordKind 选词表类型（path/subdomain，空值按 path——旧入队作业没有该字段）。
 type DictPublishArgs struct {
+	WordKind string `json:"kind,omitempty"`
 	Category string `json:"category"`
+}
+
+// wordKindOf 归一化载荷词表类型。
+func wordKindOf(k string) string {
+	if k == repo.DictKindSubdomain {
+		return repo.DictKindSubdomain
+	}
+	return repo.DictKindPath
 }
 
 // Kind 实现 river.Job 接口。
@@ -303,10 +457,12 @@ type DictPublishResult struct {
 	SkippedReason string   `json:"skipped_reason,omitempty"`
 }
 
-// PublishDictPaths 把已批准候选写进模板仓 dicts/dirscan/<分类>.txt。
-// Category 为空发布全部分类；每个分类一次独立 commit（publishToRepo 单文件
-// 语义），失败中断后续分类（River 重试时已推送的分类因内容一致自动跳过）。
-func (s *IntelPublishService) PublishDictPaths(ctx context.Context, category string) (*DictPublishResult, error) {
+// PublishDictWords 把已批准候选写进模板仓 dicts/{dirscan,subdomain}/<分类>.txt。
+// wordKind 选词表类型；Category 为空发布全部分类；每个分类一次独立 commit
+// （publishToRepo 单文件语义），失败中断后续分类（River 重试时已推送的分类
+// 因内容一致自动跳过）。
+func (s *IntelPublishService) PublishDictWords(ctx context.Context, wordKind, category string) (*DictPublishResult, error) {
+	wordKind = wordKindOf(wordKind)
 	res := &DictPublishResult{}
 	cfg, err := s.publishConfig(ctx)
 	if err != nil {
@@ -321,12 +477,12 @@ func (s *IntelPublishService) PublishDictPaths(ctx context.Context, category str
 	if r == nil {
 		return nil, fmt.Errorf("数据库未就绪")
 	}
-	cands, err := r.DictPathCandidates().ApprovedByCategory(ctx, category)
+	cands, err := r.DictPathCandidates().ApprovedByCategory(ctx, wordKind, category)
 	if err != nil {
 		return nil, err
 	}
 	if len(cands) == 0 {
-		res.SkippedReason = "没有已批准的路径候选（先在字典页生成并审批）"
+		res.SkippedReason = "没有已批准的词表候选（先在模板工坊生成并审批）"
 		s.recordDictPublish(ctx, category, "", 0, "skipped", "", res.SkippedReason)
 		return res, nil
 	}
@@ -344,9 +500,17 @@ func (s *IntelPublishService) PublishDictPaths(ctx context.Context, category str
 
 	for _, cat := range cats {
 		group := groups[cat]
-		content := buildDictWordlistFile(group)
-		relPath := "dicts/dirscan/" + cat + ".txt"
-		message := "dicts: dirscan " + cat + "（4zreark learned 人工审批）"
+		var content string
+		var relPath, message string
+		if wordKind == repo.DictKindSubdomain {
+			content = buildSubdomainWordlistFile(group)
+			relPath = "dicts/subdomain/" + cat + ".txt"
+			message = "dicts: subdomain " + cat + "（4zreark learned 人工审批）"
+		} else {
+			content = buildDictWordlistFile(group)
+			relPath = "dicts/dirscan/" + cat + ".txt"
+			message = "dicts: dirscan " + cat + "（4zreark learned 人工审批）"
+		}
 		ids := make([]int64, len(group))
 		for i, c := range group {
 			ids[i] = c.ID
@@ -415,7 +579,7 @@ type dictPublishWorker struct {
 
 // Work 实现 river.Worker：跳过是结论不是失败，取消作业避免退避循环。
 func (w *dictPublishWorker) Work(ctx context.Context, job *river.Job[DictPublishArgs]) error {
-	res, err := w.pub.PublishDictPaths(ctx, job.Args.Category)
+	res, err := w.pub.PublishDictWords(ctx, job.Args.WordKind, job.Args.Category)
 	if err != nil {
 		return err
 	}
@@ -425,9 +589,9 @@ func (w *dictPublishWorker) Work(ctx context.Context, job *river.Job[DictPublish
 	return nil
 }
 
-// EnqueueDictPublish 入队一次词表发布（手动触发入口）。
-func (q *PocPublishQueue) EnqueueDictPublish(ctx context.Context, category string) error {
-	_, err := q.client.Insert(ctx, DictPublishArgs{Category: category}, &river.InsertOpts{
+// EnqueueDictPublish 入队一次词表发布（手动触发入口；wordKind 空 = path）。
+func (q *PocPublishQueue) EnqueueDictPublish(ctx context.Context, wordKind, category string) error {
+	_, err := q.client.Insert(ctx, DictPublishArgs{WordKind: wordKindOf(wordKind), Category: category}, &river.InsertOpts{
 		Queue: PocPublishQueueName,
 	})
 	return err

@@ -68,9 +68,9 @@ type resultFlusher interface {
 type assetStore interface {
 	Ingest(ctx context.Context, task *models.Task, records []repo.RawRecord) error
 	SaveRoutes(ctx context.Context, task *models.Task, routes []CrawledEndpoint) error
-	// ReportLearning 上报字典学习观测（子域首标签/归一路径）；本地直接计频，
+	// ReportLearning 上报字典学习观测（子域标签×根域/归一路径）；本地直接计频，
 	// 远程 POST 给平台，让 worker 节点的观测也能进学习闭环。
-	ReportLearning(ctx context.Context, task *models.Task, subLabels, paths []string) error
+	ReportLearning(ctx context.Context, task *models.Task, subs []DictSubObs, paths []string) error
 }
 
 type localAssetStore struct{}
@@ -138,8 +138,8 @@ func (localAssetStore) SaveRoutes(ctx context.Context, task *models.Task, routes
 	return nil
 }
 
-func (localAssetStore) ReportLearning(ctx context.Context, task *models.Task, subLabels, paths []string) error {
-	RecordDictObservations(ctx, task.ProjectID, subLabels, paths)
+func (localAssetStore) ReportLearning(ctx context.Context, task *models.Task, subs []DictSubObs, paths []string) error {
+	RecordDictObservationsWithRoots(ctx, task.ProjectID, subs, paths)
 	return nil
 }
 
@@ -159,11 +159,11 @@ func (s remoteAssetStore) SaveRoutes(ctx context.Context, task *models.Task, rou
 	return s.client.PostAssets(ctx, task.ID.Hex(), nil, routes)
 }
 
-func (s remoteAssetStore) ReportLearning(ctx context.Context, task *models.Task, subLabels, paths []string) error {
-	if len(subLabels) == 0 && len(paths) == 0 {
+func (s remoteAssetStore) ReportLearning(ctx context.Context, task *models.Task, subs []DictSubObs, paths []string) error {
+	if len(subs) == 0 && len(paths) == 0 {
 		return nil
 	}
-	return s.client.PostDictLearning(ctx, task.ID.Hex(), subLabels, paths)
+	return s.client.PostDictLearning(ctx, task.ID.Hex(), subs, paths)
 }
 
 // runningTask 正在运行的任务信息
@@ -1306,20 +1306,20 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 
 	e.logAction(task, string(task.Type), "info", fmt.Sprintf("开始执行：%d 个目标", len(task.Targets)))
 	run := &streamRun{
-		e:             e,
-		ctx:           ctx,
-		cancel:        cancel,
-		task:          task,
-		config:        config,
-		taskScope:     scope.New(task.Targets),
-		cdnInfo:       make(map[string]string),
-		crawledRoutes: make([]CrawledEndpoint, 0, 256),
-		assetRecords:  make([]repo.RawRecord, 0, 256),
-		learningSubs:  make(map[string]struct{}, 64),
-		learningPaths: make(map[string]struct{}, 64),
-		resultBatch:   make([]*models.ScanResult, 0, 64),
-		lastFlushAt:   time.Now(),
-		prevStatus:    map[string]string{},
+		e:                e,
+		ctx:              ctx,
+		cancel:           cancel,
+		task:             task,
+		config:           config,
+		taskScope:        scope.New(task.Targets),
+		cdnInfo:          make(map[string]string),
+		crawledRoutes:    make([]CrawledEndpoint, 0, 256),
+		assetRecords:     make([]repo.RawRecord, 0, 256),
+		learningSubRoots: make(map[string]map[string]bool, 64),
+		learningPaths:    make(map[string]struct{}, 64),
+		resultBatch:      make([]*models.ScanResult, 0, 64),
+		lastFlushAt:      time.Now(),
+		prevStatus:       map[string]string{},
 	}
 
 	progressCallback := func(report *pipeline.ProgressReport) {
@@ -1760,8 +1760,10 @@ type streamRun struct {
 	crawledRoutes []CrawledEndpoint
 	assetRecords  []repo.RawRecord
 
-	learningSubs  map[string]struct{}
-	learningPaths map[string]struct{}
+	// learningSubRoots 标签 → 本任务观测到的根域集合（子域词表反哺的独立根域
+	// 数事实源；批内按标签去重计频，根域按对全记）。
+	learningSubRoots map[string]map[string]bool
+	learningPaths    map[string]struct{}
 
 	resultBatch []*models.ScanResult
 
@@ -1816,13 +1818,23 @@ func (s *streamRun) flushLogs() {
 }
 
 func (s *streamRun) flushLearning(force bool) {
-	total := len(s.learningSubs) + len(s.learningPaths)
+	obs := 0
+	for _, roots := range s.learningSubRoots {
+		obs += maxInt(len(roots), 1)
+	}
+	total := obs + len(s.learningPaths)
 	if total == 0 || (!force && total < 100) {
 		return
 	}
-	subs := make([]string, 0, len(s.learningSubs))
-	for v := range s.learningSubs {
-		subs = append(subs, v)
+	subs := make([]DictSubObs, 0, obs)
+	for lbl, roots := range s.learningSubRoots {
+		if len(roots) == 0 {
+			subs = append(subs, DictSubObs{Label: lbl})
+			continue
+		}
+		for root := range roots {
+			subs = append(subs, DictSubObs{Label: lbl, RootDomain: root})
+		}
 	}
 	paths := make([]string, 0, len(s.learningPaths))
 	for v := range s.learningPaths {
@@ -1832,12 +1844,12 @@ func (s *streamRun) flushLearning(force bool) {
 		// 失败保留观测待下一批重试；连续失败时丢弃防内存无限累积。
 		log.Printf("[TaskExecutor] 字典学习上报失败（保留重试）: %v", err)
 		if total > 20000 {
-			s.learningSubs = make(map[string]struct{})
+			s.learningSubRoots = make(map[string]map[string]bool)
 			s.learningPaths = make(map[string]struct{})
 		}
 		return
 	}
-	s.learningSubs = make(map[string]struct{})
+	s.learningSubRoots = make(map[string]map[string]bool)
 	s.learningPaths = make(map[string]struct{})
 }
 
@@ -1901,9 +1913,15 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 		if s.subdomainCount%25 == 0 {
 			s.pushLog("subdomain", "info", fmt.Sprintf("子域名收集：累计发现 %d 个子域名", s.subdomainCount))
 		}
-		// 字典学习：相对根域的首标签（爆破词位置），任务内去重后计频。
+		// 字典学习：相对根域的首标签（爆破词位置），任务内去重后计频，
+		// 根域按 (标签, 根域) 对全记（子域词表反哺的独立根域数事实源）。
 		if lbl := ExtractSubdomainLabel(r.Host, r.RootDomain); lbl != "" {
-			s.learningSubs[lbl] = struct{}{}
+			if s.learningSubRoots[lbl] == nil {
+				s.learningSubRoots[lbl] = map[string]bool{}
+			}
+			if root := strings.ToLower(strings.TrimSpace(r.RootDomain)); root != "" {
+				s.learningSubRoots[lbl][root] = true
+			}
 		}
 		if r.URL != "" && s.taskScope.AllowsURL(r.URL) {
 			s.crawledRoutes = append(s.crawledRoutes, CrawledEndpoint{URL: r.URL, Method: "GET", StatusCode: r.StatusCode})

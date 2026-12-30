@@ -20,15 +20,15 @@ func newIngestTestRun(t *testing.T, targets ...string) *streamRun {
 	}
 	ctx := context.Background()
 	return &streamRun{
-		e:             NewTaskExecutor(0),
-		ctx:           ctx,
-		task:          task,
-		taskScope:     scope.NewWithDeny(targets, nil),
-		scanPipe:      pipeline.NewStreamingPipeline(ctx, task, &pipeline.PipelineConfig{}),
-		cdnInfo:       map[string]string{},
-		learningSubs:  map[string]struct{}{},
-		learningPaths: map[string]struct{}{},
-		prevStatus:    map[string]string{},
+		e:                NewTaskExecutor(0),
+		ctx:              ctx,
+		task:             task,
+		taskScope:        scope.NewWithDeny(targets, nil),
+		scanPipe:         pipeline.NewStreamingPipeline(ctx, task, &pipeline.PipelineConfig{}),
+		cdnInfo:          map[string]string{},
+		learningSubRoots: map[string]map[string]bool{},
+		learningPaths:    map[string]struct{}{},
+		prevStatus:       map[string]string{},
 	}
 }
 

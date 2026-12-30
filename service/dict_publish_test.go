@@ -89,3 +89,56 @@ func TestBuildDictWordlistFile(t *testing.T) {
 		t.Errorf("词表应以换行结尾")
 	}
 }
+
+// 子域标签语义分类：环境词 / 复合词段匹配 / misc 兜底。
+func TestDictSubdomainCategory(t *testing.T) {
+	cases := []struct {
+		label string
+		want  string
+	}{{"dev", "env"}, {"staging", "env"}, {"pre-api", "env"}, // 复合词任一段命中，env 优先
+		{"uat", "env"}, {"api", "api"}, {"api-gateway", "api"}, {"swagger", "api"},
+		{"admin", "admin"}, {"sso-login", "admin"}, {"git", "ops"}, {"jenkins", "ops"},
+		{"grafana", "ops"}, {"redis", "data"}, {"kafka", "data"}, {"app", "app"},
+		{"h5", "app"}, {"shop", "misc"}, {"www", "misc"}, {"", "misc"}, {"a-b-c", "misc"},
+	}
+	for _, tc := range cases {
+		if got := DictSubdomainCategory(tc.label); got != tc.want {
+			t.Errorf("DictSubdomainCategory(%q) = %q, want %q", tc.label, got, tc.want)
+		}
+	}
+}
+
+// 子域置信度：独立根域数权重高于任务数；misc 权重兜底。
+func TestDictSubdomainScore(t *testing.T) {
+	single := DictSubdomainScore(3, 1, "misc")
+	spread := DictSubdomainScore(3, 20, "misc")
+	if spread <= single {
+		t.Errorf("同任务数下，20 根域得分（%d）应高于 1 根域（%d）", spread, single)
+	}
+	envHigh := DictSubdomainScore(3, 5, "env")
+	envMisc := DictSubdomainScore(3, 5, "misc")
+	if envHigh <= envMisc {
+		t.Errorf("同观测下，env 类得分（%d）应高于 misc（%d）", envHigh, envMisc)
+	}
+	if got := DictSubdomainScore(100, 100, "env"); got != 100 {
+		t.Errorf("封顶应为 100，得到 %d", got)
+	}
+}
+
+// 子域词表内容：纯标签一行一个、去重排序、非法标签丢弃（对比路径词表的前导 /）。
+func TestBuildSubdomainWordlistFile(t *testing.T) {
+	cands := []*repo.DictPathCandidate{
+		{Value: "api"}, {Value: "API"}, // 大小写归一去重
+		{Value: "dev-test"}, {Value: "  shop  "}, // 空白修剪
+		{Value: ""}, {Value: "a_b"}, // 下划线非法（dictLabelRe 不收）
+		{Value: "zz-last"},
+	}
+	content := buildSubdomainWordlistFile(cands)
+	want := "api\ndev-test\nshop\nzz-last\n"
+	if content != want {
+		t.Errorf("词表内容不符：\n%q\nwant:\n%q", content, want)
+	}
+	if strings.Contains(content, "/") {
+		t.Errorf("子域词表不应含路径分隔符: %q", content)
+	}
+}

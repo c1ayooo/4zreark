@@ -436,17 +436,39 @@ func (h *NodeGatewayHandler) PostDictLearning(c *gin.Context) {
 	}
 
 	var body struct {
-		SubLabels []string `json:"sub_labels"`
-		Paths     []string `json:"paths"`
+		SubLabels []string            `json:"sub_labels"`
+		SubObs    []map[string]string `json:"sub_obs"`
+		Paths     []string            `json:"paths"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		utils.BadRequest(c, "参数错误: "+err.Error())
 		return
 	}
 
+	// 新节点带 sub_obs（标签×根域对，子域词表反哺的独立根域数事实源）；
+	// 旧节点只有 sub_labels，回落兼容。
+	subs := make([]service.DictSubObs, 0, len(body.SubObs))
+	seen := map[string]bool{}
+	for _, o := range body.SubObs {
+		lbl := strings.TrimSpace(o["label"])
+		if lbl == "" || seen[lbl] && o["root"] == "" {
+			continue
+		}
+		seen[lbl] = true
+		subs = append(subs, service.DictSubObs{Label: lbl, RootDomain: strings.TrimSpace(o["root"])})
+	}
+	if len(subs) == 0 {
+		for _, l := range body.SubLabels {
+			if l == "" {
+				continue
+			}
+			subs = append(subs, service.DictSubObs{Label: l})
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	service.RecordDictObservations(ctx, task.ProjectID, body.SubLabels, body.Paths)
+	service.RecordDictObservationsWithRoots(ctx, task.ProjectID, subs, body.Paths)
 	utils.Success(c, gin.H{"sub_labels": len(body.SubLabels), "paths": len(body.Paths)})
 }
 

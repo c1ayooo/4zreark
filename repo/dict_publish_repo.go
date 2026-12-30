@@ -11,9 +11,12 @@ import (
 	"time"
 )
 
-// DictPathCandidate 一条路径发布候选。
+// DictPathCandidate 一条词表发布候选。kind 区分两类词表——path（目录路径，
+// dicts/dirscan/<分类>.txt）与 subdomain（子域首标签，dicts/subdomain/<分类>.txt）；
+// 子域候选复用本表与同一状态机，HostCount 字段在子域语义下是独立根域数。
 type DictPathCandidate struct {
 	ID             int64      `json:"id"`
+	Kind           string     `json:"kind"`
 	Value          string     `json:"value"`
 	Category       string     `json:"category"`
 	Hits           int        `json:"hits"`
@@ -34,23 +37,30 @@ type DictPathStats struct {
 	Samples   []byte // jsonb：[{host,project_id}] 至多 10 条
 }
 
-// DictPathCandidateRepo 路径发布候选仓储。
+// DictStatusedValue SetStatus 返回的行值与类别（rejected 时服务层按 kind 回写
+// dict_learning.denied，path/subdomain 各拉黑各的）。
+type DictStatusedValue struct {
+	Value string
+	Kind  string
+}
+
+// DictPathCandidateRepo 词表发布候选仓储（path 与 subdomain 两种 kind 共用）。
 type DictPathCandidateRepo interface {
-	// UpsertBatch 批量写入/刷新候选统计。已存在（按 value 唯一）的行只刷统计，
+	// UpsertBatch 批量写入/刷新候选统计。已存在（按 (kind,value) 唯一）的行只刷统计，
 	// 不动 status/decided_at——审批结论不被重新生成覆盖。
 	UpsertBatch(ctx context.Context, cands []*DictPathCandidate) (int64, error)
-	// List 分页列出候选；status/category 为空时不过滤，按 score 倒序。
-	List(ctx context.Context, status, category string, limit, offset int) ([]*DictPathCandidate, int64, error)
-	// SetStatus 批量改状态（approved/rejected），写 decided_at，返回涉及路径值
+	// List 分页列出候选；kind/status/category 为空时不过滤，按 score 倒序。
+	List(ctx context.Context, kind, status, category string, limit, offset int) ([]*DictPathCandidate, int64, error)
+	// SetStatus 批量改状态（approved/rejected），写 decided_at，返回涉及值与类别
 	// （rejected 时服务层据此回写 dict_learning.denied）。
-	SetStatus(ctx context.Context, ids []int64, status string) ([]string, error)
+	SetStatus(ctx context.Context, ids []int64, status string) ([]DictStatusedValue, error)
 	// ApprovedByCategory 已批准候选；category 为空返回全部分类，按分类分组、
 	// 组内 score 倒序（发布写文件的顺序）。
-	ApprovedByCategory(ctx context.Context, category string) ([]*DictPathCandidate, error)
+	ApprovedByCategory(ctx context.Context, kind, category string) ([]*DictPathCandidate, error)
 	// MarkPublished 候选标记已发布并挂发布日志 id。
 	MarkPublished(ctx context.Context, ids []int64, publishLogID int64) error
-	// CountsByStatus 按状态计数（UI 徽标）。
-	CountsByStatus(ctx context.Context) (map[string]int64, error)
+	// CountsByStatus 按类别与状态计数（UI 徽标）。
+	CountsByStatus(ctx context.Context, kind string) (map[string]int64, error)
 	// PathStats 按 path 批量聚合 site_routes 独立站点数与样例站点。
 	PathStats(ctx context.Context, paths []string) (map[string]*DictPathStats, error)
 }
@@ -65,12 +75,18 @@ func (r *dictPathCandidateRepo) UpsertBatch(ctx context.Context, cands []*DictPa
 		return 0, nil
 	}
 	values := make([]string, len(cands))
+	kinds := make([]string, len(cands))
 	categories := make([]string, len(cands))
 	hits := make([]int, len(cands))
 	hostCounts := make([]int, len(cands))
 	scores := make([]int, len(cands))
 	samples := make([]string, len(cands))
 	for i, c := range cands {
+		kind := c.Kind
+		if kind == "" {
+			kind = "path" // 兼容未带 kind 的旧调用方
+		}
+		kinds[i] = kind
 		values[i] = c.Value
 		categories[i] = c.Category
 		hits[i] = c.Hits
@@ -81,25 +97,25 @@ func (r *dictPathCandidateRepo) UpsertBatch(ctx context.Context, cands []*DictPa
 		samples[i] = string(c.SampleHosts)
 	}
 	tag, err := r.r.pool.Exec(ctx, `
-insert into dict_path_candidates (value, category, hits, host_count, score, sample_hosts)
-select v, c, h, hc, sc, smp::jsonb
-  from unnest($1::text[], $2::text[], $3::int[], $4::int[], $5::int[], $6::text[])
-       as t(v, c, h, hc, sc, smp)
-on conflict (value) do update set
+insert into dict_path_candidates (kind, value, category, hits, host_count, score, sample_hosts)
+select k, v, c, h, hc, sc, smp::jsonb
+  from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::text[])
+       as t(k, v, c, h, hc, sc, smp)
+on conflict (kind, value) do update set
 	category = excluded.category,
 	hits = excluded.hits,
 	host_count = excluded.host_count,
 	score = excluded.score,
 	sample_hosts = excluded.sample_hosts,
 	updated_at = now()`,
-		values, categories, hits, hostCounts, scores, samples)
+		kinds, values, categories, hits, hostCounts, scores, samples)
 	if err != nil {
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
 }
 
-func (r *dictPathCandidateRepo) List(ctx context.Context, status, category string, limit, offset int) ([]*DictPathCandidate, int64, error) {
+func (r *dictPathCandidateRepo) List(ctx context.Context, kind, status, category string, limit, offset int) ([]*DictPathCandidate, int64, error) {
 	if r.r == nil {
 		return nil, 0, errUninitialized()
 	}
@@ -111,17 +127,17 @@ func (r *dictPathCandidateRepo) List(ctx context.Context, status, category strin
 	}
 	var total int64
 	if err := r.r.pool.QueryRow(ctx,
-		`select count(*) from dict_path_candidates where ($1 = '' or status = $1) and ($2 = '' or category = $2)`,
-		status, category).Scan(&total); err != nil {
+		`select count(*) from dict_path_candidates where ($1 = '' or kind = $1) and ($2 = '' or status = $2) and ($3 = '' or category = $3)`,
+		kind, status, category).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := r.r.pool.Query(ctx, `
-select id, value, category, hits, host_count, score, status, coalesce(sample_hosts::text, '[]'),
+select id, kind, value, category, hits, host_count, score, status, coalesce(sample_hosts::text, '[]'),
        decided_at, coalesce(publish_log_id, 0), created_at, updated_at
   from dict_path_candidates
- where ($1 = '' or status = $1) and ($2 = '' or category = $2)
+ where ($1 = '' or kind = $1) and ($2 = '' or status = $2) and ($3 = '' or category = $3)
  order by score desc, updated_at desc, id desc
- limit $3 offset $4`, status, category, limit, offset)
+ limit $4 offset $5`, kind, status, category, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -129,7 +145,7 @@ select id, value, category, hits, host_count, score, status, coalesce(sample_hos
 	out := []*DictPathCandidate{}
 	for rows.Next() {
 		var c DictPathCandidate
-		if err := rows.Scan(&c.ID, &c.Value, &c.Category, &c.Hits, &c.HostCount, &c.Score,
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Value, &c.Category, &c.Hits, &c.HostCount, &c.Score,
 			&c.Status, &c.SampleHostsRaw, &c.DecidedAt, &c.PublishLogID, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
@@ -138,22 +154,22 @@ select id, value, category, hits, host_count, score, status, coalesce(sample_hos
 	return out, total, rows.Err()
 }
 
-func (r *dictPathCandidateRepo) SetStatus(ctx context.Context, ids []int64, status string) ([]string, error) {
+func (r *dictPathCandidateRepo) SetStatus(ctx context.Context, ids []int64, status string) ([]DictStatusedValue, error) {
 	if r.r == nil {
 		return nil, errUninitialized()
 	}
 	rows, err := r.r.pool.Query(ctx, `
 update dict_path_candidates set status = $2, decided_at = now()
  where id = any($1::bigint[]) and status <> 'published'
-returning value`, ids, status)
+returning value, kind`, ids, status)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	values := []string{}
+	values := []DictStatusedValue{}
 	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
+		var v DictStatusedValue
+		if err := rows.Scan(&v.Value, &v.Kind); err != nil {
 			return nil, err
 		}
 		values = append(values, v)
@@ -161,15 +177,15 @@ returning value`, ids, status)
 	return values, rows.Err()
 }
 
-func (r *dictPathCandidateRepo) ApprovedByCategory(ctx context.Context, category string) ([]*DictPathCandidate, error) {
+func (r *dictPathCandidateRepo) ApprovedByCategory(ctx context.Context, kind, category string) ([]*DictPathCandidate, error) {
 	if r.r == nil {
 		return nil, errUninitialized()
 	}
 	rows, err := r.r.pool.Query(ctx, `
-select id, value, category, hits, host_count, score
+select id, kind, value, category, hits, host_count, score
   from dict_path_candidates
- where status = 'approved' and ($1 = '' or category = $1)
- order by category, score desc, value`, category)
+ where status = 'approved' and kind = $1 and ($2 = '' or category = $2)
+ order by category, score desc, value`, kind, category)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +193,7 @@ select id, value, category, hits, host_count, score
 	out := []*DictPathCandidate{}
 	for rows.Next() {
 		var c DictPathCandidate
-		if err := rows.Scan(&c.ID, &c.Value, &c.Category, &c.Hits, &c.HostCount, &c.Score); err != nil {
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Value, &c.Category, &c.Hits, &c.HostCount, &c.Score); err != nil {
 			return nil, err
 		}
 		out = append(out, &c)
@@ -201,11 +217,11 @@ update dict_path_candidates set status = 'published', publish_log_id = $2
 	return nil
 }
 
-func (r *dictPathCandidateRepo) CountsByStatus(ctx context.Context) (map[string]int64, error) {
+func (r *dictPathCandidateRepo) CountsByStatus(ctx context.Context, kind string) (map[string]int64, error) {
 	if r.r == nil {
 		return nil, errUninitialized()
 	}
-	rows, err := r.r.pool.Query(ctx, `select status, count(*) from dict_path_candidates group by status`)
+	rows, err := r.r.pool.Query(ctx, `select status, count(*) from dict_path_candidates where kind = $1 group by status`, kind)
 	if err != nil {
 		return nil, err
 	}

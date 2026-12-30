@@ -386,7 +386,7 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   发布编排 `service/fingerprint_publish.go`、接口 `api/publish_config_handler.go`
   （`/api/publish/config*`、`/api/governance/fingerprint-publish*`）、DSL→regexps 翻译器
   `internal/recon/fingerprint/publish.go`、fingers YAML 视图与整树校验 `internal/kernel/fingerspublish.go`、
-  发布日志表 `fingerprint_publish_log` 与 `poc_publish_log`（迁移 `migration_poc_publish_log.sql`）；前端集中在模板工坊（2026-12-30，`pages/workshop/` 四页签，共用 `components/publish/PublishConfigForm.tsx`——候选待审、发布动作与三份日志的唯一管理面，旧入口已移除、上下文里的发布按钮保留，UI-DESIGN §6.28）。
+  发布日志表 `fingerprint_publish_log` 与 `poc_publish_log`（迁移 `migration_poc_publish_log.sql`）；前端集中在模板工坊（2026-12-30，`pages/workshop/` 四页签，共用 `components/publish/PublishConfigForm.tsx`——候选待审、发布动作与三份日志的唯一管理面，旧入口已移除、上下文里的发布按钮保留，UI-DESIGN §6.28）。词表发布含路径与子域两种 kind（✅ 2026-12-30 子域闭环：`ExtractSubdomainLabel` 首标签计频晋升不变，新增 `dict_learning_roots` 记录标签×根域观测，候选评分＝任务数×独立根域数×分类（env/api/admin/app/ops/data/misc），发布 `dicts/subdomain/<分类>.txt`，回灌 `subdomain-learned-<分类>`（type=subdomain，子域任务字典下拉直接可选）；`dict_path_candidates` 加 `kind` 列复用一张候选表（唯一键 (kind,value)），迁移 `migration_dict_subdomain_publish.sql`）。
 - 指纹候选与 fingers 快照热更新：候选服务 `service/fingerprint_candidate_service.go`、
   候选仓储 `repo/fingerprint_candidate_repo.go`、接口 `api/fingerprint_candidate_handler.go`
   （挂 `/api/governance/fingerprint-candidates*`），前端在模板工坊「指纹反哺」页签候选段；
