@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, RefreshCw, Send, Sparkles, XCircle } from 'lucide-react'
-import { Alert, Button, Popconfirm, Segmented, Table, Tag, Tooltip } from 'antd'
+import { CheckCircle2, RefreshCw, Send, XCircle } from 'lucide-react'
+import { Alert, Button, Popconfirm, Segmented, Select, Table, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 
 import {
@@ -171,7 +171,13 @@ export default function DictPublishPanel() {
       title: isSub ? '标签' : '路径',
       dataIndex: 'value',
       key: 'value',
-      render: (v: string) => <span className="break-all font-mono text-sm">{v}</span>,
+      width: 260,
+      ellipsis: true,
+      render: (v: string) => (
+        <Tooltip title={v}>
+          <span className="block truncate font-mono text-sm">{v}</span>
+        </Tooltip>
+      ),
     },
     {
       title: '分类',
@@ -245,17 +251,11 @@ export default function DictPublishPanel() {
   const data = candidates.data?.data ?? []
   const total = candidates.data?.total ?? 0
   const c = counts.data?.data?.counts ?? {}
-  const statusPills: [ '' | DictPathCandidateStatus, string, number ][] = [
-    ['pending', '待审', c.pending ?? 0],
-    ['approved', '已批准', c.approved ?? 0],
-    ['published', '已发布', c.published ?? 0],
-    ['rejected', '已驳回', c.rejected ?? 0],
-    ['', '全部', Object.values(c).reduce((a, b) => a + b, 0)],
-  ]
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      {/* 顶部：kind 切换 ＋ 动作工具栏（页面只留操作与数据，说明收进 tooltip） */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Segmented
           value={kind}
           onChange={(v) => {
@@ -270,124 +270,89 @@ export default function DictPublishPanel() {
             { value: 'subdomain', label: '子域词表' },
           ]}
         />
-        <span className="text-xs text-muted-foreground">
-          {isSub ? '子域扫描首标签 · 价值看独立根域数' : '目录扫描反复命中路径 · 价值看独立站点数'}
-        </span>
-      </div>
-
-      <div className="rounded-md border bg-muted/20 p-4">
-        <div className="flex items-start gap-2">
-          <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-          {isSub ? (
-            <div className="text-sm text-muted-foreground">
-              子域扫描发现的标签按<b>任务数 × 独立根域数 × 分类</b>计算置信度——<code className="font-mono">api</code> 出现在
-              20 个根域下比 1 个根域下更值得进公共词表。批准后可推送到模板仓
-              （4zrecon-template <code className="font-mono">dicts/subdomain/&lt;分类&gt;.txt</code>），模板同步回灌后以
-              「subdomain-learned-<b>分类</b>」字典（类型 subdomain）出现在字典页，子域任务字典下拉可直接选用。
-              发布需管理员先在「发布配置」开启并配置发布令牌。
-            </div>
-          ) : (
-            <div className="text-sm text-muted-foreground">
-              目录扫描反复命中的路径按<b>任务数 × 独立站点数 × 分类</b>计算置信度。批准后可推送到模板仓
-              （4zrecon-template <code className="font-mono">dicts/dirscan/&lt;分类&gt;.txt</code>），模板同步回灌后以
-              「dirscan-learned-<b>分类</b>」字典出现在「词表」页签，目录扫描可直接选用。发布需管理员先在
-              「发布配置」开启并配置发布令牌。
-            </div>
-          )}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button
-            size="small"
-            type="primary"
-            icon={<RefreshCw className="h-3.5 w-3.5" />}
-            loading={generate.isPending}
-            onClick={() => generate.mutate()}
-          >
-            生成 / 刷新候选
-          </Button>
-          <Button
-            size="small"
-            icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-            disabled={selected.length === 0 || decide.isPending}
-            loading={decide.isPending && decide.variables?.action === 'approve'}
-            onClick={() => batchDecide('approve')}
-          >
-            批准{selected.length > 0 ? ` ${selected.length} 条` : ''}
-          </Button>
-          <Button
-            size="small"
-            danger
-            icon={<XCircle className="h-3.5 w-3.5" />}
-            disabled={selected.length === 0 || decide.isPending}
-            loading={decide.isPending && decide.variables?.action === 'reject'}
-            onClick={() => batchDecide('reject')}
-          >
-            驳回{selected.length > 0 ? ` ${selected.length} 条` : ''}
-          </Button>
+        <div className="flex items-center gap-2">
+          <Tooltip title="把 dict_learning 晋升热词聚合成候选并刷新统计与发布建议">
+            <Button size="small" icon={<RefreshCw className="h-3.5 w-3.5" />} loading={generate.isPending} onClick={() => generate.mutate()}>
+              生成候选
+            </Button>
+          </Tooltip>
           <Tooltip title="批准全部「发布」档待审候选、驳回全部「放弃」档候选（同时拉黑扫描热词）；「待酌」档留人工">
-            <Button
-              size="small"
-              icon={<Zap className="h-3.5 w-3.5" />}
-              loading={applyAdvice.isPending}
-              onClick={doApplyAdvice}
-            >
+            <Button size="small" icon={<Zap className="h-3.5 w-3.5" />} loading={applyAdvice.isPending} onClick={doApplyAdvice}>
               按建议处理
             </Button>
           </Tooltip>
+          {selected.length > 0 && (
+            <>
+              <Button
+                size="small"
+                icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                disabled={decide.isPending}
+                onClick={() => batchDecide('approve')}
+              >
+                批准选中 {selected.length}
+              </Button>
+              <Button
+                size="small"
+                danger
+                icon={<XCircle className="h-3.5 w-3.5" />}
+                disabled={decide.isPending}
+                onClick={() => batchDecide('reject')}
+              >
+                驳回选中 {selected.length}
+              </Button>
+            </>
+          )}
           <Popconfirm
             title={isSub ? '发布全部已批准子域分类？' : '发布全部已批准路径分类？'}
-            description={isSub ? '按分类逐个写入模板仓 dicts/subdomain/，每个分类一个 commit。' : '按分类逐个写入模板仓 dicts/dirscan/，每个分类一个 commit。'}
+            description={isSub
+              ? '按分类逐个写入 4zrecon-template dicts/subdomain/<分类>.txt，每个分类一个 commit（需发布开关已开启）。'
+              : '按分类逐个写入 4zrecon-template dicts/dirscan/<分类>.txt，每个分类一个 commit（需发布开关已开启）。'}
             onConfirm={publish}
           >
             <Button size="small" type="primary" ghost icon={<Send className="h-3.5 w-3.5" />} loading={enqueue.isPending}>
               发布到模板仓
             </Button>
           </Popconfirm>
+          <Button size="small" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => invalidate()} />
         </div>
+      </div>
+
+      {/* 筛选条：状态档（带计数）＋分类下拉 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented
+          value={status || 'all'}
+          onChange={(v) => {
+            setStatus(v === 'all' ? '' : (v as DictPathCandidateStatus))
+            setPage(1)
+            setSelected([])
+          }}
+          options={[
+            { value: 'pending', label: `待审 ${c.pending ?? 0}` },
+            { value: 'approved', label: `已批准 ${c.approved ?? 0}` },
+            { value: 'published', label: `已发布 ${c.published ?? 0}` },
+            { value: 'rejected', label: `已驳回 ${c.rejected ?? 0}` },
+            { value: 'all', label: `全部 ${Object.values(c).reduce((a, b) => a + b, 0)}` },
+          ]}
+        />
+        <Select
+          size="small"
+          style={{ minWidth: 120 }}
+          value={category || 'all'}
+          onChange={(v) => { setCategory(v === 'all' ? '' : v); setPage(1) }}
+          options={[
+            { value: 'all', label: '全部分类' },
+            ...allCategories.map((cat) => ({ value: cat, label: categoryLabels[cat] ?? cat })),
+          ]}
+        />
+        <span className="ml-auto text-sm text-muted-foreground">
+          {isSub ? '子域首标签 · 价值看独立根域数' : '目录命中路径 · 价值看独立站点数'} · 共 {total} 条
+        </span>
       </div>
 
       {candidates.isError && <ErrorPanel error={candidates.error} onRetry={() => candidates.refetch()} />}
       {counts.data && (c.pending ?? 0) > 0 && status !== 'pending' && (
-        <Alert type="info" showIcon message={`有 ${c.pending} 条待审候选，可在上方筛选处理。`} />
+        <Alert type="info" showIcon message={`有 ${c.pending} 条待审候选，切到「待审」处理。`} />
       )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        {statusPills.map(([v, label, n]) => (
-          <button
-            key={v || 'all'}
-            className={
-              'rounded-full border px-3 py-1 text-sm ' +
-              (status === v ? 'border-primary bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted')
-            }
-            onClick={() => { setStatus(v); setPage(1); setSelected([]) }}
-          >
-            {label}{n > 0 ? ` ${n}` : ''}
-          </button>
-        ))}
-        <span className="mx-1 h-4 w-px bg-border" />
-        <button
-          className={
-            'rounded-full border px-3 py-1 text-sm ' +
-            (category === '' ? 'border-primary bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted')
-          }
-          onClick={() => { setCategory(''); setPage(1) }}
-        >
-          全部分类
-        </button>
-        {allCategories.map((cat) => (
-          <button
-            key={cat}
-            className={
-              'rounded-full border px-3 py-1 text-sm ' +
-              (category === cat ? 'border-primary bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted')
-            }
-            onClick={() => { setCategory(cat); setPage(1) }}
-          >
-            {categoryLabels[cat] ?? cat}
-          </button>
-        ))}
-        <span className="ml-auto text-sm text-muted-foreground">共 {total} 条</span>
-      </div>
 
       <div className="rounded-md border">
         <Table<DictPathCandidate>
@@ -405,8 +370,8 @@ export default function DictPublishPanel() {
             emptyText: (
               <EmptyState
                 title={isSub
-                  ? '还没有子域候选。跑几轮子域采集后点「生成 / 刷新候选」，把晋升热词聚合成可审批的词表条目。'
-                  : '还没有候选。点「生成 / 刷新候选」，把自动学习晋升的路径聚合成可审批的词表条目。'}
+                  ? '还没有子域候选。跑几轮子域采集后点「生成候选」。'
+                  : '还没有候选。点「生成候选」，把自动学习晋升的热词聚合成可审批条目。'}
                 className="border-0"
               />
             ),
