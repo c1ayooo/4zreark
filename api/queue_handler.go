@@ -3,6 +3,7 @@ package api
 import (
 	"strconv"
 
+	"github.com/c1ayooo/4zreark/repo"
 	"github.com/c1ayooo/4zreark/service"
 	"github.com/c1ayooo/4zreark/service/queue"
 	"github.com/c1ayooo/4zreark/utils"
@@ -228,4 +229,25 @@ func (h *QueueHandler) GetWorkerStatus(c *gin.Context) {
 	}
 
 	utils.Success(c, status)
+}
+
+// GetRiverJobs 获取 River 队列作业（跨所有队列，处理中＋等待中）。
+// task_jobs 只有扫描任务；哨兵/情报/发布等 River 队列的真实作业
+// 在 river_job 表——这张表由 River 迁移创建、所有客户端共享。
+func (h *QueueHandler) GetRiverJobs(c *gin.Context) {
+	state := c.DefaultQuery("state", "")
+	states := []string{"running", "available"}
+	switch state {
+	case "processing":
+		states = []string{"running"}
+	case "pending":
+		states = []string{"available", "retryable", "pending"}
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+	jobs, err := repo.Default().Jobs().ListRiverJobs(c.Request.Context(), states, limit)
+	if err != nil {
+		utils.InternalError(c, "获取 River 作业失败: "+err.Error())
+		return
+	}
+	utils.Success(c, jobs)
 }

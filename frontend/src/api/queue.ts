@@ -143,6 +143,14 @@ export const queueApi = {
   },
 
   // 获取处理中任务
+  getRiverJobs: async (state?: string): Promise<ApiResponse<RiverJobSnapshot[]>> => {
+    try {
+      return await api.get('/queue/tasks/river', { params: state ? { state } : undefined })
+    } catch (err) {
+      return handleQueueError(err, [])
+    }
+  },
+
   getProcessingTasks: async (): Promise<ApiResponse<QueueTask[]>> => {
     try {
       return await api.get('/queue/tasks/processing')
@@ -183,4 +191,17 @@ export const queueApi = {
   // 应用队列容量请求；返回生效值（可能被连接池预算钳制）与中文说明
   setCapacity: (queues: Record<string, number>): Promise<ApiResponse<QueueCapacityApplyResult>> =>
     api.put('/queue/capacity', { queues }),
+}
+
+// River 作业快照（跨所有 River 队列，含哨兵/情报/发布等）
+export interface RiverJobSnapshot {
+  id: number
+  queue: string
+  kind: string
+  state: string
+  attempt: number
+  max_attempt: number
+  error?: string
+  created_at: string
+  scheduled_at?: string
 }

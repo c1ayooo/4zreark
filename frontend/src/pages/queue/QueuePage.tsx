@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { queueApi, QueueCapacityStatus, QueueCapacityView, QueueTask } from '@/api/queue'
+import { queueApi, type RiverJobSnapshot, QueueCapacityStatus, QueueCapacityView, QueueTask } from '@/api/queue'
 import { Button, Card, InputNumber, Progress, Table, Tabs, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { useToast } from '@/components/ui/use-toast'
@@ -59,13 +59,29 @@ export default function QueuePage() {
     refetchInterval: 5000, // 每5秒刷新
   })
 
-  // 获取处理中任务
+  // 获取处理中任务（task_jobs：仅扫描任务）
   const { data: processingData } = useQuery({
     queryKey: ['queue-processing'],
     queryFn: queueApi.getProcessingTasks,
     refetchInterval: 3000,
     enabled: activeTab === 'processing',
   })
+
+  // River 作业（跨所有队列：哨兵/情报/发布/审计等）——真实队列内容
+  const { data: riverProcessing } = useQuery({
+    queryKey: ['queue-river', 'processing'],
+    queryFn: () => queueApi.getRiverJobs('processing'),
+    refetchInterval: 3000,
+    enabled: activeTab === 'processing',
+  })
+  const { data: riverPending } = useQuery({
+    queryKey: ['queue-river', 'pending'],
+    queryFn: () => queueApi.getRiverJobs('pending'),
+    refetchInterval: 5000,
+    enabled: activeTab === 'pending',
+  })
+  const riverProcessingList: RiverJobSnapshot[] = riverProcessing?.data || []
+  const riverPendingList: RiverJobSnapshot[] = riverPending?.data || []
 
   // 获取待处理任务
   const { data: pendingData, isLoading: pendingLoading } = useQuery({
@@ -338,11 +354,31 @@ export default function QueuePage() {
               </>
             ),
             children: (
-              <TaskTable
-                tasks={processing}
-                loading={false}
-                emptyText="当前没有正在处理的任务"
-              />
+              <div className="space-y-4">
+                <TaskTable
+                  tasks={processing}
+                  loading={false}
+                  emptyText="当前没有正在处理的扫描任务"
+                />
+                {riverProcessingList.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-muted-foreground">
+                      River 队列作业（哨兵 / 情报 / 发布 / 审计等，跨所有客户端）
+                    </div>
+                    <div className="space-y-1">
+                      {riverProcessingList.map((j) => (
+                        <div key={j.id} className="flex items-center gap-2 rounded border border-border px-2.5 py-1.5 text-xs">
+                          <span className="font-mono text-muted-foreground">#{j.id}</span>
+                          <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">{j.queue}</span>
+                          <span className="font-mono text-foreground">{j.kind}</span>
+                          <span className="text-muted-foreground">attempt {j.attempt}/{j.max_attempt}</span>
+                          {j.error ? <span className="truncate text-rose-500">{j.error}</span> : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             ),
           },
           {
@@ -358,7 +394,9 @@ export default function QueuePage() {
               </>
             ),
             children: (
-              <TaskTable
+              <div className="space-y-4">
+                <div>
+                <TaskTable
                 tasks={pending}
                 loading={pendingLoading}
                 emptyText="队列为空"
@@ -373,6 +411,26 @@ export default function QueuePage() {
                   onChange: (p) => setPendingPage(p),
                 }}
               />
+                </div>
+                {riverPendingList.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-muted-foreground">
+                      River 队列作业（哨兵 / 情报 / 发布 / 审计等，等待可用的 worker）
+                    </div>
+                    <div className="space-y-1 max-h-80 overflow-y-auto">
+                      {riverPendingList.map((j) => (
+                        <div key={j.id} className="flex items-center gap-2 rounded border border-border px-2.5 py-1.5 text-xs">
+                          <span className="font-mono text-muted-foreground">#{j.id}</span>
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">{j.queue}</span>
+                          <span className="font-mono text-foreground">{j.kind}</span>
+                          <span className="text-muted-foreground">attempt {j.attempt}/{j.max_attempt}</span>
+                          {j.error ? <span className="truncate text-rose-500">{j.error}</span> : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             ),
           },
           {

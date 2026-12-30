@@ -60,6 +60,7 @@ type EnqueueJobInput struct {
 
 // JobRepo 是 task_jobs 的唯一数据入口。
 type JobRepo interface {
+	ListRiverJobs(ctx context.Context, states []string, limit int) ([]RiverJobSnapshot, error)
 	Enqueue(ctx context.Context, in EnqueueJobInput) (int64, error)
 	// ClaimScan 是旧 task_jobs 扫描队列的领取入口。新扫描作业走 River，
 	// 这里只为历史兼容/测试保留。
@@ -385,6 +386,53 @@ func (r *jobRepo) ActiveWorkers(ctx context.Context, kind string) ([]map[string]
 			"since":       since,
 			"lease_until": timeFromPG(until),
 		})
+	}
+	return out, rows.Err()
+}
+
+// RiverJobSnapshot 是 river_job 表的单行只读快照（队列页展示用）。
+type RiverJobSnapshot struct {
+	ID        int64      `json:"id"`
+	Queue     string     `json:"queue"`
+	Kind      string     `json:"kind"`
+	State     string     `json:"state"`
+	Attempt   int64      `json:"attempt"`
+	MaxAttempt int64     `json:"max_attempt"`
+	Error     string     `json:"error,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	ScheduledAt *time.Time `json:"scheduled_at,omitempty"`
+}
+
+// ListRiverJobs 查询 river_job 表中指定状态的作业（跨所有队列）。
+// states 空则默认查 running + available。这张表由 River 迁移创建、
+// 所有 River 客户端共享，是「处理中/等待中」的真实数据源（task_jobs
+// 只有扫描任务，不含哨兵/情报/发布队列）。
+func (r *jobRepo) ListRiverJobs(ctx context.Context, states []string, limit int) ([]RiverJobSnapshot, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	if len(states) == 0 {
+		states = []string{"running", "available"}
+	}
+	rows, err := r.r.pool.Query(ctx,
+		`select id, queue, kind, state, attempt, max_attempt,
+		        coalesce(last_error, ''), created_at, scheduled_at
+		   from river_job
+		  where state = any($1)
+		  order by case state when 'running' then 0 else 1 end, id desc
+		  limit $2`, states, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]RiverJobSnapshot, 0, 32)
+	for rows.Next() {
+		var j RiverJobSnapshot
+		if err := rows.Scan(&j.ID, &j.Queue, &j.Kind, &j.State, &j.Attempt,
+			&j.MaxAttempt, &j.Error, &j.CreatedAt, &j.ScheduledAt); err != nil {
+			return nil, err
+		}
+		out = append(out, j)
 	}
 	return out, rows.Err()
 }
