@@ -1436,10 +1436,16 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 		// 定时落库：与满批阈值并列的第二个触发条件（见 lastFlushAt 注释）。
 		// 检查放在结果循环内——上游每产出一条都会走到这里，静默期（爆破/枚举
 		// 无产出）循环阻塞在 range 上，但彼时缓冲也没有新数据，无需落库。
+		// 全部内存缓冲在此统一按时落库：资产 / 结果页 / 字典学习 / 服务结论。
 		if time.Since(run.lastFlushAt) >= 10*time.Second {
 			run.lastFlushAt = time.Now()
 			run.flushAssets(true)
 			run.flushResults(true)
+			run.flushLearning(true)
+			if len(run.svcFindings) > 0 {
+				e.saveEndpointServices(task, run.svcFindings)
+				run.svcFindings = run.svcFindings[:0]
+			}
 		}
 
 		run.resultCount++
@@ -1466,6 +1472,11 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 	run.flushResults(true)
 	run.flushLearning(true)
 	run.flushLogs()
+	// 服务识别结论并进资产维度（saveEndpointServices 自带独立超时与日志；
+	// 站点不存在的结论 repo 层静默跳过，不建站点）
+	if len(run.svcFindings) > 0 {
+		e.saveEndpointServices(task, run.svcFindings)
+	}
 
 	// 批量更新子域名的 CDN 信息：一条 UPDATE ... FROM unnest 写完整个映射，
 	// 逐条循环在大任务（数千子域）下是数千次 DB 往返。
@@ -1765,6 +1776,12 @@ type streamRun struct {
 	learningSubRoots map[string]map[string]bool
 	learningPaths    map[string]struct{}
 
+	// svcFindings 流水线产出的非 HTTP 服务识别结论（AssetOther banner）：
+	// 任务收尾统一并进资产域 site_endpoints（服务/产品/版本），喂「服务」维度。
+	// 此前只有测绘任务走 saveEndpointServices，常规流水线只落结果页，
+	// 服务维度对流水线任务恒为空（2026-12-30 用户报告）。
+	svcFindings []svcFinding
+
 	resultBatch []*models.ScanResult
 
 	// lastFlushAt 上次定时落库时刻：小产出任务（如只发现个位数子域）整阶段凑不齐
@@ -1817,6 +1834,8 @@ func (s *streamRun) flushLogs() {
 	}
 }
 
+// flushLearning 字典学习计频落库：满 100 条或 10 秒定时触发（force），
+// 学习词表不再压到任务收尾。
 func (s *streamRun) flushLearning(force bool) {
 	obs := 0
 	for _, roots := range s.learningSubRoots {
@@ -1901,6 +1920,17 @@ func (s *streamRun) flushResults(force bool) {
 		}
 	}
 	s.resultBatch = s.resultBatch[:0]
+}
+
+// svcFindingFromAssetOther 把流水线的非 HTTP 服务结论（banner 识别）折算成
+// 服务维度落库形态；端口非法（非数字 / 越界）返回错误由调用方跳过。
+func svcFindingFromAssetOther(r pipeline.AssetOther) (svcFinding, error) {
+	port, err := strconv.Atoi(strings.TrimSpace(r.Port))
+	if err != nil || port <= 0 || port > 65535 {
+		return svcFinding{}, fmt.Errorf("端口非法: %q", r.Port)
+	}
+	tls := port == 443 || port == 8443
+	return svcFinding{Host: r.Host, Port: port, Protocol: r.Service, TLS: tls, Version: r.Version}, nil
 }
 
 // handleResult 把一条流水线结果归并为「结果页记录 + 资产域记录 + 计数」，
@@ -2049,6 +2079,9 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 	case pipeline.AssetOther:
 		// 非 HTTP 服务指纹（SSH/FTP/MySQL 等 banner）：此前没有消费方，
 		// 识别结果被整体丢弃。落结果页供端口/服务视图查看。
+		if f, ferr := svcFindingFromAssetOther(r); ferr == nil {
+			s.svcFindings = append(s.svcFindings, f)
+		}
 		scanResult = &models.ScanResult{
 			TaskID:      s.task.ID,
 			WorkspaceID: s.task.WorkspaceID,

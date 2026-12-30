@@ -208,3 +208,59 @@ func TestFileLeakScanOriginStillWorks(t *testing.T) {
 		t.Fatalf("ScanOrigin 应命中 .git/HEAD，实际: %+v", hits)
 	}
 }
+
+// WAF 拦截页（阿里 WAF 对 .bak/.git 等统一回 405 全页 HTML）不得算命中——
+// 非 2xx 一律跳过，内容特征再像也不补（2026-12-30 蜗牛整站误报回归）。
+func TestFileLeakRejectsNon2xxWafBlockPage(t *testing.T) {
+	blockPage := "<html><head><title>405 Forbidden</title></head><body><center>nginx/1.24</center>" +
+		strings.Repeat("error detail padding ", 12) + "</body></html>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/zl000q0.noexists", "/zl111q1.noexists":
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("not found page"))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			w.Write([]byte(blockPage))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	s := NewFileLeakScanner()
+	probes := append(append([]fileLeakProbe{}, fileLeakProbes...), dynamicBackupProbes("https://example.com/")...)
+	hits := s.scanOriginProbes(context.Background(), srv.URL, probes)
+	if len(hits) != 0 {
+		t.Fatalf("405 WAF 页不应产生任何命中，实际: %+v", hits)
+	}
+}
+
+// 反向护栏：同样内容以 200 直出时仍要命中——状态码闸只拦非 2xx，不误伤真泄露。
+func TestFileLeakStillHitsOn200DirectServe(t *testing.T) {
+	bak := "<!DOCTYPE html>\n<html><body><?php echo $v; ?>" + strings.Repeat("x", 100) + "</body></html>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/zl000q0.noexists", "/zl111q1.noexists":
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("not found page"))
+		case "/example.bak":
+			w.Write([]byte(bak))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("not found page"))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	s := NewFileLeakScanner()
+	probes := append(append([]fileLeakProbe{}, fileLeakProbes...), dynamicBackupProbes("https://example.com/")...)
+	hits := s.scanOriginProbes(context.Background(), srv.URL, probes)
+	found := false
+	for _, h := range hits {
+		if h.Path == "/example.bak" && h.StatusCode == 200 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("200 直出的 .bak 仍应命中，实际: %+v", hits)
+	}
+}

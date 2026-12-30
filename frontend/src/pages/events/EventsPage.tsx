@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -48,6 +48,25 @@ export default function EventsPage() {
   }
 
   const items = data?.data?.items ?? []
+  // 全局计数：曾用当前页 items 当「事件总数」（分页后恒为每页行数，2026-12-30 修）
+  const eventsTotal = data?.data?.total ?? 0
+  // 按类型计数：page_size=1 只取 total（两条显式查询，hook 规则不允许辅助函数里调 useQuery）
+  const countQuery = (t: string) =>
+    assetEventApi.changes({ event_type: t || undefined, limit: 1 })
+  const { data: attrData } = useQuery({
+    queryKey: ['asset-events-count', 'attribute_change'],
+    queryFn: () => countQuery('attribute_change'),
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  })
+  const { data: contentData } = useQuery({
+    queryKey: ['asset-events-count', 'content_change'],
+    queryFn: () => countQuery('content_change'),
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  })
+  const attrTotal = attrData?.data?.total ?? 0
+  const contentTotal = contentData?.data?.total ?? 0
 
   const diff = (before: Record<string, unknown>, after: Record<string, unknown>) => {
     const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])
@@ -163,12 +182,12 @@ export default function EventsPage() {
         </Button>
       </div>
 
-      {/* 事件统计卡 */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      {/* 事件统计卡：全局计数（总数/属性变化/内容变化） */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
         {[
-          { label: '事件总数', value: items.length, tone: 'text-sky-600' },
-          { label: '变更类型', value: new Set(items.map((e: any) => e.event_type)).size, tone: 'text-indigo-600' },
-          { label: '涉及仓库', value: new Set(items.map((e: any) => e.repo_id).filter(Boolean)).size, tone: 'text-cyan-600' },
+          { label: '事件总数', value: eventsTotal, tone: 'text-sky-600' },
+          { label: '属性变化', value: attrTotal, tone: 'text-indigo-600' },
+          { label: '内容变化', value: contentTotal, tone: 'text-cyan-600' },
         ].map((c) => (
           <div key={c.label} className="rounded-xl border border-border bg-card px-3.5 py-3 shadow-sm">
             <div className="text-xs text-muted-foreground">{c.label}</div>

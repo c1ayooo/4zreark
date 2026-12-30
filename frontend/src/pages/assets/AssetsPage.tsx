@@ -1490,16 +1490,21 @@ export default function AssetsPage() {
         </div>
       )}
 
-      <ClusterView
-        view={view === 'icons' ? 'icons' : 'technologies'}
-        iconItems={iconClusters.data?.data.items ?? []}
-        iconTotal={iconClusters.data?.data.total ?? 0}
-        iconLoading={iconClusters.isLoading}
-        techItems={techClusters.data?.data.items ?? []}
-        techTotal={techClusters.data?.data.total ?? 0}
-        techLoading={techClusters.isLoading}
-        drillDown={drillDown}
-      />
+      {/* 聚类面板只在「聚类与治理」段渲染：曾无条件渲染，而聚类查询 enabled
+          只在 view=icons/technologies——资产检索段上永远显示「共 0 种技术 /
+          还没有技术栈数据」，数据明明存在（2026-12-30 用户误报技术栈为空的根因）。 */}
+      {clusterView && (
+        <ClusterView
+          view={view === 'icons' ? 'icons' : 'technologies'}
+          iconItems={iconClusters.data?.data.items ?? []}
+          iconTotal={iconClusters.data?.data.total ?? 0}
+          iconLoading={iconClusters.isLoading}
+          techItems={techClusters.data?.data.items ?? []}
+          techTotal={techClusters.data?.data.total ?? 0}
+          techLoading={techClusters.isLoading}
+          drillDown={drillDown}
+        />
+      )}
 
       {/* 六个补充维度页签（ARL-Next 12 维视图）：自带筛选与三态，project_id 直传当前所选资产组 */}
       {dim && (

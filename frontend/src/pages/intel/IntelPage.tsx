@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {keepPreviousData, useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import { intelApi, IntelItem } from '@/api/intel'
+import { intelApi, intelStatsApi, IntelItem } from '@/api/intel'
 import { Button, Card, Input, Modal, Pagination, Select, Skeleton, Switch, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
 import { useToast } from '@/components/ui/use-toast'
@@ -67,6 +67,14 @@ export default function IntelPage() {
   const { data: stats } = useQuery({
     queryKey: ['intel-stats'],
     queryFn: () => intelApi.stats(),
+  })
+
+  // KPI 用全局 overview（含 KEV 在野数）：曾用当前页 items 当全局统计，
+  // 45.6 万实体显示成每页行数（2026-12-30 统计卡审计抓到）
+  const { data: kpis } = useQuery({
+    queryKey: ['intel-overview-kpis'],
+    queryFn: () => intelStatsApi.overviewKpis(),
+    staleTime: 60_000,
   })
 
   const { data: enrichment } = useQuery({
@@ -317,12 +325,12 @@ export default function IntelPage() {
   return (
     <div className="space-y-6">
       <StatsCardGrid
-        loading={isLoading}
+        loading={isLoading || !stats}
         items={[
-          { label: '实体数', value: (data?.items ?? []).length, tone: 'text-sky-600' },
-          { label: '严重', value: (data?.items ?? []).filter((e: any) => e.severity === 'critical').length, tone: 'text-rose-600' },
-          { label: '高危', value: (data?.items ?? []).filter((e: any) => e.severity === 'high').length, tone: 'text-orange-600' },
-          { label: 'KEV', value: (data?.items ?? []).filter((e: any) => e.kev).length, tone: 'text-red-600' },
+          { label: '实体数', value: stats?.total ?? 0, tone: 'text-sky-600' },
+          { label: '严重', value: severityCounts['critical'] ?? 0, tone: 'text-rose-600' },
+          { label: '高危', value: severityCounts['high'] ?? 0, tone: 'text-orange-600' },
+          { label: 'KEV', value: kpis?.kev ?? 0, tone: 'text-red-600' },
         ]}
       />
       <div className="flex items-center justify-between">

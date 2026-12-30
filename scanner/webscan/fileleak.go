@@ -451,6 +451,13 @@ func (s *FileLeakScanner) scanOriginProbes(ctx context.Context, origin string, p
 		if !ok {
 			continue
 		}
+		// 状态码闸（三道闸之外再加一道）：真实泄露的文件是 2xx 直出。
+		// 403/405/501 这类非 2xx 多为 WAF 拦截页——阿里 WAF 对 .bak/.git 等
+		// 可疑路径统一回 405 全页 HTML（长度远超 64 且含 <html>），会骗过
+		// textDumpMagic 的内容特征，造成整站备份探测全误报（2026-12-30 蜗牛实测）。
+		if status < 200 || status >= 300 {
+			continue
+		}
 		evidence, hit := p.match(status, body)
 		if !hit {
 			continue
