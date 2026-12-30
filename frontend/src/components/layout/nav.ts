@@ -139,6 +139,13 @@ export const NAV_MODULES: NavModule[] = [
         tabs: [{ path: '/sentinel/commits', label: '提交', roles: ROLE_ALL }],
       },
       {
+        // 审计任务（仓级 AI 审计，契约 sentinel-audit.md）：与仓库/提交/发现并列的
+        // 第 5 工作区；会话列表 + 详情工作台，写操作后端 sentinel:write 兜底。
+        label: '审计任务',
+        path: '/sentinel/audit',
+        tabs: [{ path: '/sentinel/audit', label: '审计任务', roles: ROLE_ALL }],
+      },
+      {
         label: '发现',
         path: '/sentinel/high-risk',
         tabs: [{ path: '/sentinel/high-risk', label: '发现', roles: ROLE_ALL }],

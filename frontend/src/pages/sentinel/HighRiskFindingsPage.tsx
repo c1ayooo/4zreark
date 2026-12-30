@@ -12,16 +12,19 @@
  *   GET /api/sentinel/findings?min_severity=high&…  → 列表（含产物摘要）
  */
 import { useEffect, useMemo, useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { Table, Tooltip } from 'antd'
+import { Button, Table, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { CheckCircle2, Flame, ListChecks, ShieldCheck } from 'lucide-react'
 import { sentinelApi, type SentinelArtifactStatus, type SentinelFinding } from '@/api/sentinel'
 import SegmentedControl from '@/components/intel/SegmentedControl'
+import { useToast } from '@/components/ui/use-toast'
+import { useConfirm } from '@/components/common/confirm-provider'
 import PocVerifyCard from './audit/PocVerifyCard'
 import JudgmentBasisCard from './audit/JudgmentBasisCard'
 import FindingArtifactsCard from './audit/FindingArtifactsCard'
+import { FindingChainCard } from './audit/FindingChainCard'
 import ArtifactsPanel from './ArtifactsPanel'
 import { PageHeader, SeverityTag, VulnClassTag, FindingGradeTag, FindingStatusTag, extractCves, IntelSearchChip, fmtNumber, fmtTime } from './audit/shared'
 
@@ -157,6 +160,29 @@ function FindingsListTab() {
   })
   const items = findingsQuery.data?.list ?? []
   const total = findingsQuery.data?.total ?? 0
+
+  // 差分复现（Tier 3a，pocsmith 沙箱）：此前仅 MCP 可触发，这里补 UI 通道。
+  // 需要 verified kind=poc + repro-plan 产物；前置不满足时后端 400，toast 展示原因。
+  const { toast } = useToast()
+  const confirm = useConfirm()
+  const qc = useQueryClient()
+  const repro = useMutation({
+    mutationFn: (findingId: number) => sentinelApi.reproFinding(findingId),
+    onSuccess: () => {
+      toast({ title: '差分复现已入队（pocsmith 串行执行）' })
+      qc.invalidateQueries({ queryKey: ['sentinel', 'findings'] })
+      qc.invalidateQueries({ queryKey: ['sentinel', 'poc-verify'] })
+    },
+    onError: (e: Error) => toast({ title: '差分复现入队失败', description: e.message, variant: 'destructive' }),
+  })
+
+  const triggerRepro = async (row: SentinelFinding) => {
+    const ok = await confirm({
+      title: `对发现 #${row.id} 发起差分复现？`,
+      description: '需要 verified 的 python-poc 与 repro-plan 产物；在 pocsmith 沙箱做 vuln/fix 差分验证。',
+    })
+    if (ok) repro.mutate(row.id)
+  }
 
   const cards = useMemo(
     () => [
@@ -298,7 +324,13 @@ function FindingsListTab() {
           expandedRowRender: (r) => (
             <div className="space-y-3 py-1">
               <JudgmentBasisCard commitId={r.commit_id} finding={r} />
+              <FindingChainCard findingId={r.id} />
               <FindingArtifactsCard findingId={r.id} />
+              <div className="flex items-center justify-end gap-2">
+                <Button size="small" onClick={() => void triggerRepro(r)} loading={repro.isPending && repro.variables === r.id}>
+                  差分复现
+                </Button>
+              </div>
               <PocVerifyCard findingId={r.id} />
             </div>
           ),

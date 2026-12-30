@@ -39,6 +39,9 @@ const SentinelHighRiskFindingsPage = lazy(() => import('@/pages/sentinel/HighRis
 const SentinelReposPage = lazy(() => import('@/pages/sentinel/ReposPage'))
 const SentinelCommitsPage = lazy(() => import('@/pages/sentinel/audit/CommitsPage'))
 const SentinelCommitDetailPage = lazy(() => import('@/pages/sentinel/CommitDetailPage'))
+// 审计任务工作区（仓级 AI 审计，UI-DESIGN §6.25）：会话列表 + 详情双栏工作台
+const SentinelAuditSessionsPage = lazy(() => import('@/pages/sentinel/audit/AuditSessionsPage'))
+const SentinelAuditSessionDetailPage = lazy(() => import('@/pages/sentinel/audit/AuditSessionDetailPage'))
 const QueuePage = lazy(() => import('@/pages/queue/QueuePage'))
 // P1 新页（UI-DESIGN §6.6–§6.8）：策略 / 巡航（原「计划与调度」，2026-12-28 改称）挂信息收集
 // 「调度」工作区，MCP 中心挂系统「接入」工作区。
@@ -226,6 +229,9 @@ function App() {
               <Route path="/sentinel/commits" element={<RoleRoute roles={ROLE_ALL}><SentinelCommitsPage /></RoleRoute>} />
               <Route path="/sentinel/commits/:id" element={<RoleRoute roles={ROLE_ALL}><SentinelCommitDetailPage /></RoleRoute>} />
               <Route path="/sentinel/high-risk" element={<RoleRoute roles={ROLE_ALL}><SentinelHighRiskFindingsPage /></RoleRoute>} />
+              {/* 代码审计·审计任务（仓级 AI 审计）：会话列表 + 详情工作台（ALL 可见，写操作后端 sentinel:write 兜底） */}
+              <Route path="/sentinel/audit" element={<RoleRoute roles={ROLE_ALL}><SentinelAuditSessionsPage /></RoleRoute>} />
+              <Route path="/sentinel/audit/:id" element={<RoleRoute roles={ROLE_ALL}><SentinelAuditSessionDetailPage /></RoleRoute>} />
               {/* 原分析结果/分析产物并入提交列表与发现页：旧深链重定向 */}
               <Route path="/sentinel/audit/results" element={<Navigate to="/sentinel/commits" replace />} />
               <Route path="/sentinel/audit/artifacts" element={<Navigate to="/sentinel/high-risk?tab=artifacts" replace />} />
@@ -263,7 +269,7 @@ function App() {
               <Route path="/sentinel/chat" element={<SentinelChatRedirect />} />
               <Route path="/sentinel/skills" element={<RoleRoute roles={ROLE_OPS}><SentinelSkillsPage /></RoleRoute>} />
               {/* 原分析任务并入仓库工作区：旧深链重定向 */}
-              <Route path="/sentinel/audit/tasks" element={<Navigate to="/sentinel/repos" replace />} />
+              <Route path="/sentinel/audit/tasks" element={<Navigate to="/sentinel/audit" replace />} />
 
               {/* —— 角色档 ADMIN：系统模块全部 —— */}
               <Route path="/nodes" element={<RoleRoute roles={ROLE_ADMIN}><NodesPage /></RoleRoute>} />

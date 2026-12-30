@@ -381,45 +381,13 @@ func (j *SentinelJudge) Judge(ctx context.Context, commitID int64, skillIDs ...s
 	}
 
 	if verdict.IsSecurityFix {
-		grade := gradeForVerdict(verdict.IsSecurityFix, verdict.VulnClass, verdict.Severity)
-		findingID, err := j.store.CreateFinding(ctx, &repo.CommitFinding{
-			CommitID:   commit.ID,
-			JudgmentID: &judgment.ID,
-			VulnClass:  verdict.VulnClass,
-			Severity:   verdict.Severity,
-			Status:     "open",
-			Title:      verdict.Title,
-			Detail:     verdict.Reasoning,
-			Grade:      grade,
-		})
-		if err != nil {
-			log.Printf("[Sentinel] 写入发现失败 commit=%d: %v", commit.ID, err)
-		}
-		// 命中即富化（异步，不阻塞判定 worker）：
-		//   - POC 库命中检索并挂载 draft 产物（复用既有模板）；
-		//   - repro-guide 复现指南确定性拼装；
-		//   - S 级自动草拟 nuclei 候选落 draft——人工 verified 才可发布/复现，
-		//     铁律不自动越过；确认（confirmed）时所有等级都会补齐 nuclei。
-		if err == nil {
+		findingID, ferr := finalizeSecurityFinding(ctx, j.store, commit, &judgment.ID, verdict,
+			finalizeFindingOpts{Emit: emit})
+		if ferr != nil {
+			log.Printf("[Sentinel] 命中后处理失败 commit=%d: %v", commit.ID, ferr)
+		} else {
 			createdFindingID = findingID
-			emit("info", "judge_finding", fmt.Sprintf("已生成发现 #%d（%s 级），富化与产物流水线排队中", findingID, grade),
-				map[string]interface{}{"finding_id": findingID, "grade": grade})
-			// 自动 nuclei 草拟：S 级始终；web 类漏洞按 sentinel.auto_artifacts.
-			// nuclei_web 开关扩展（内存破坏类没有 HTTP 验证面，不适合 nuclei）。
-			autoNuclei := grade == "S" ||
-				(autoArtifactOn(func(c *config.SentinelAutoArtifactsConfig) *bool { return c.NucleiWeb }) &&
-					isWebVulnClass(verdict.VulnClass))
-			enrichFindingAsync(findingID, autoNuclei)
-			// Tier 2 高危产物流水线：深审 → python-poc → exploit-guide。
-			// 持久化在 river 队列（重启不丢、存量可回填），worker 在主进程串行消费。
-			if verdict.Severity == "high" || verdict.Severity == "critical" || grade == "S" {
-				if err := EnqueueArtifactsOrDefault(ctx, findingID, commit.ID); err != nil {
-					log.Printf("[Sentinel] 产物流水线入队失败 finding=%d: %v", findingID, err)
-				}
-			}
 		}
-		// 命中即通知：级别随 severity，渠道侧可用 MinLevel 过滤降级噪音。
-		notifyJudgeHit(commit, verdict, judgment.ID)
 	}
 
 	emit("info", "judge_done", fmt.Sprintf("判定完成: %s（%s/%s）",
@@ -441,6 +409,61 @@ func (j *SentinelJudge) Judge(ctx context.Context, commitID int64, skillIDs ...s
 
 	j.recordUsage(ctx, eval, out)
 	return judgment, nil
+}
+
+// finalizeFindingOpts 控制「判定命中 → 发现」共享后处理的可选行为。
+type finalizeFindingOpts struct {
+	// Emit 命中事件回调（nil = 不发事件；MCP 外部回写维持安静路径）。
+	Emit func(level, kind, message string, payload map[string]interface{})
+}
+
+// finalizeSecurityFinding 是「判定命中 → 发现」的共享后处理：建发现 → grade →
+// 异步富化（POC 库命中 / repro-guide / 自动 nuclei 草拟）→ 高危产物流水线入队 →
+// 通知。内部 Judge、MCP sentinel_submit_judgment、仓级审计链路（ai_confirmed）
+// 三处共用，保证外部回写与内部判定的下游行为一致（契约 sentinel-audit §5）。
+// 人工 verified 闸门与机器验证（verified_at）都不在这里触碰：产物仍落 draft，
+// 铁律不自动越过。
+func finalizeSecurityFinding(ctx context.Context, store *repo.Sentinel, commit *repo.GitCommit,
+	judgmentID *int64, verdict *JudgeVerdict, opts finalizeFindingOpts) (int64, error) {
+	grade := gradeForVerdict(true, verdict.VulnClass, verdict.Severity)
+	findingID, err := store.CreateFinding(ctx, &repo.CommitFinding{
+		CommitID:   commit.ID,
+		JudgmentID: judgmentID,
+		VulnClass:  verdict.VulnClass,
+		Severity:   verdict.Severity,
+		Status:     "open",
+		Title:      verdict.Title,
+		Detail:     verdict.Reasoning,
+		Grade:      grade,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("写入发现失败: %w", err)
+	}
+	if opts.Emit != nil {
+		opts.Emit("info", "judge_finding", fmt.Sprintf("已生成发现 #%d（%s 级），富化与产物流水线排队中", findingID, grade),
+			map[string]interface{}{"finding_id": findingID, "grade": grade})
+	}
+	// 命中即富化（异步，不阻塞调用方）：
+	//   - POC 库命中检索并挂载 draft 产物（复用既有模板）；
+	//   - repro-guide 复现指南确定性拼装；
+	//   - S 级自动草拟 nuclei 候选落 draft——人工 verified 才可发布/复现。
+	autoNuclei := grade == "S" ||
+		(autoArtifactOn(func(c *config.SentinelAutoArtifactsConfig) *bool { return c.NucleiWeb }) &&
+			isWebVulnClass(verdict.VulnClass))
+	enrichFindingAsync(findingID, autoNuclei)
+	// Tier 2 高危产物流水线：深审 → python-poc → exploit-guide。
+	if verdict.Severity == "high" || verdict.Severity == "critical" || grade == "S" {
+		if err := EnqueueArtifactsOrDefault(ctx, findingID, commit.ID); err != nil {
+			log.Printf("[Sentinel] 产物流水线入队失败 finding=%d: %v", findingID, err)
+		}
+	}
+	// 命中即通知：级别随 severity，渠道侧可用 MinLevel 过滤降级噪音。
+	judgmentIDForNotify := int64(0)
+	if judgmentID != nil {
+		judgmentIDForNotify = *judgmentID
+	}
+	notifyJudgeHit(commit, verdict, judgmentIDForNotify)
+	return findingID, nil
 }
 
 // decodeJudgeVerdict 是判定图的 decode 回调：解析 + 枚举校验。

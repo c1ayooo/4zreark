@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Progress, Skeleton, Tag } from 'antd'
-import { ArrowLeft, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, Code2, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { sentinelApi, type SentinelFindingStatus } from '@/api/sentinel'
 import { formatDate } from '@/lib/utils'
@@ -9,6 +9,8 @@ import { useToast } from '@/components/ui/use-toast'
 import { FindingStatusSelect, extractCves, IntelSearchChip } from './audit/shared'
 import PocVerifyCard from './audit/PocVerifyCard'
 import JudgmentSkills from './audit/JudgmentSkills'
+import { FindingChainCard } from './audit/FindingChainCard'
+import { CommitFileBrowser } from './audit/CommitFileBrowser'
 
 const severityColor: Record<string, string> = {
   critical: 'magenta',
@@ -52,16 +54,27 @@ export default function SentinelCommitDetailPage() {
   const { toast } = useToast()
 
   const detailQuery = useQuery({
-    queryKey: ['sentinel-commit', id],
+    // queryKey 与 CommitsPage 抽屉同前缀（['sentinel','commit',id]）：判定/状态流转后
+    // 一处失效两处刷新，不再各自为政（双缓存缺陷的修复）。
+    queryKey: ['sentinel', 'commit', id],
     queryFn: () => sentinelApi.commitDetail(id),
     enabled: Number.isFinite(id) && id > 0,
   })
+
+  // 多判定比较：同一提交允许并存多个模型的判定（UNIQUE(commit_id, model)），
+  // 有分歧时并排看结论差异。
+  const judgmentsQuery = useQuery({
+    queryKey: ['sentinel', 'commit-judgments', id],
+    queryFn: () => sentinelApi.commitJudgments(id),
+    enabled: Number.isFinite(id) && id > 0,
+  })
+  const judgments = judgmentsQuery.data?.items ?? []
 
   const judgeMutation = useMutation({
     mutationFn: () => sentinelApi.judgeCommit(id),
     onSuccess: () => {
       toast({ title: '已加入判定队列，稍后刷新查看结论' })
-      queryClient.invalidateQueries({ queryKey: ['sentinel-commit', id] })
+      queryClient.invalidateQueries({ queryKey: ['sentinel', 'commit', id] })
     },
     onError: (err) => toast({ title: getErrorMessage(err), variant: 'destructive' }),
   })
@@ -71,7 +84,7 @@ export default function SentinelCommitDetailPage() {
       sentinelApi.patchFinding(findingId, status),
     onSuccess: (f) => {
       toast({ title: `发现 #${f.id} 状态已更新` })
-      queryClient.invalidateQueries({ queryKey: ['sentinel-commit', id] })
+      queryClient.invalidateQueries({ queryKey: ['sentinel', 'commit', id] })
     },
     onError: (err) => toast({ title: getErrorMessage(err), variant: 'destructive' }),
   })
@@ -192,6 +205,34 @@ export default function SentinelCommitDetailPage() {
         )}
       </Card>
 
+      {(judgments.length > 1) && (
+        <Card className="border-border/60" title={`全部判定（${judgments.length} 个模型，可比较分歧）`}>
+          <div className="space-y-2">
+            {judgments.map((j) => (
+              <div
+                key={j.id}
+                className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 ${
+                  j.id === judgment?.id ? 'border-primary bg-primary/5' : 'border-border/40'
+                }`}
+              >
+                <span className="font-mono text-xs">{j.model}</span>
+                {j.is_security_fix ? (
+                  <Tag color="red">安全修复</Tag>
+                ) : (
+                  <Tag bordered={false}>非安全修复</Tag>
+                )}
+                <Tag color="blue" className="font-mono">{j.vuln_class}</Tag>
+                <Tag color={severityColor[j.severity] ?? 'default'}>{j.severity}</Tag>
+                <span className="text-xs text-muted-foreground">
+                  置信 {Math.round((j.confidence ?? 0) * 100)}%
+                </span>
+                <span className="min-w-0 flex-1 truncate text-xs">{j.title || j.reasoning}</span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {(data?.findings?.length ?? 0) > 0 && (
         <Card className="border-border/60" title={`发现（${data!.findings.length}）`}>
           <div className="space-y-3">
@@ -218,6 +259,7 @@ export default function SentinelCommitDetailPage() {
                   </div>
                   <div className="mt-2 font-mono text-sm">{finding.title}</div>
                   <p className="mt-1 text-sm leading-6 text-muted-foreground">{finding.detail}</p>
+                  <FindingChainCard findingId={finding.id} />
                   {cves.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                       {cves.map((c) => (
@@ -239,6 +281,21 @@ export default function SentinelCommitDetailPage() {
       <Card className="border-border/60" title="原始 diff">
         <DiffPanel diff={commit?.diff} />
       </Card>
+
+      {/* 代码浏览器：目标提交（mirror@sha）的文件树 + 全文查看，证据定位的落点 */}
+      {commit?.repo_id && commit?.sha && (
+        <Card
+          className="border-border/60"
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <Code2 className="h-4 w-4" />
+              代码浏览器（@{commit.sha.slice(0, 10)}）
+            </span>
+          }
+        >
+          <CommitFileBrowser repoId={commit.repo_id} sha={commit.sha} />
+        </Card>
+      )}
     </div>
   )
 }

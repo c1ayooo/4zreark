@@ -1111,6 +1111,29 @@ func registerSentinelRoutes(protected *gin.RouterGroup) {
 		sentinelGroup.GET("/runs", middleware.RequirePermission("sentinel:read"), sentinelHandler.ListRuns)
 		sentinelGroup.GET("/runs/:id/events", middleware.RequirePermission("sentinel:read"), sentinelHandler.ListRunEvents)
 
+		// 仓级 AI 审计（审计任务工作区，契约 sentinel-audit.md §3）：
+		// 会话 → 单元 → 链路三层；文件树/文件读取供详情页代码查看与 MCP 复用。
+		// 静态段（judgments）需注册在 /commits/:id 语义冲突之外——gin 静态优先，
+		// /commits/:id/judgments 是独立子路径，无顺序问题。
+		sentinelAuditHandler := api.NewSentinelAuditHandler()
+		sentinelGroup.POST("/audit/sessions", middleware.RequirePermission("sentinel:write"), sentinelAuditHandler.CreateSession)
+		sentinelGroup.GET("/audit/sessions", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.ListSessions)
+		sentinelGroup.GET("/audit/sessions/:id", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.GetSession)
+		sentinelGroup.GET("/audit/sessions/:id/units", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.ListSessionUnits)
+		sentinelGroup.GET("/audit/sessions/:id/chains", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.ListSessionChains)
+		sentinelGroup.GET("/audit/sessions/:id/events", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.ListSessionEvents)
+		sentinelGroup.POST("/audit/sessions/:id/approve", middleware.RequirePermission("sentinel:write"), sentinelAuditHandler.ApproveSession)
+		sentinelGroup.POST("/audit/sessions/:id/pause", middleware.RequirePermission("sentinel:write"), sentinelAuditHandler.TransitionSession("pause"))
+		sentinelGroup.POST("/audit/sessions/:id/resume", middleware.RequirePermission("sentinel:write"), sentinelAuditHandler.TransitionSession("resume"))
+		sentinelGroup.POST("/audit/sessions/:id/cancel", middleware.RequirePermission("sentinel:write"), sentinelAuditHandler.TransitionSession("cancel"))
+		sentinelGroup.POST("/audit/sessions/:id/chains/:chainId/requeue", middleware.RequirePermission("sentinel:write"), sentinelAuditHandler.RequeueChain)
+		sentinelGroup.POST("/audit/sessions/:id/chains/:chainId/recheck", middleware.RequirePermission("sentinel:write"), sentinelAuditHandler.RecheckChain)
+		sentinelGroup.GET("/repos/:id/tree", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.RepoTree)
+		sentinelGroup.GET("/repos/:id/file", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.RepoFile)
+		sentinelGroup.GET("/commits/:id/judgments", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.ListCommitJudgments)
+		// 静态段在 /findings/:id 之后注册无冲突（路径多一段 audit-chains）
+		sentinelGroup.GET("/findings/:id/audit-chains", middleware.RequirePermission("sentinel:read"), sentinelAuditHandler.FindingAuditChains)
+
 		// 对话工作台：会话持久化 + SSE 流式回答 + 附件解析 + 技能库。
 		// 权限码与路径冻结不变（对话模块方案 §2.6）：本组沿用 sentinel:read/write，
 		// 界面已整体切到 /api/chat/*（同批 handler 方法、同一服务实现），旧路径只

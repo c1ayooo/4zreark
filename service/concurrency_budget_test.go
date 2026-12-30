@@ -11,7 +11,8 @@ func TestConcurrencyBudgetNoClamp(t *testing.T) {
 	cfg.Node.MaxTasks = 5
 	cfg.Collection.GateWorkers = 4
 	cfg.Scanner.WorkerCount = 10
-	cfg.Postgres.MaxConns = 50
+	// 总额 52 = scan5+gate4+collect4+judge8+artifacts1+repro2+audit2+task10+probe2+intel13+publish1
+	cfg.Postgres.MaxConns = 52
 
 	b := ComputeConcurrencyBudget(cfg)
 	if b.Total > b.MaxConns {
@@ -56,14 +57,18 @@ func TestConcurrencyBudgetCountsIntelQueues(t *testing.T) {
 	if b.Intel != DefaultIntelQueueWorkers().Total() || b.Publish != 1 {
 		t.Fatalf("情报队列 / 发布队列应计入预算: intel=%d publish=%d", b.Intel, b.Publish)
 	}
-	sum := b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe + b.Intel + b.Publish
+	sum := b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.Audit + b.TaskQueue + b.Probe + b.Intel + b.Publish
 	if b.Total != sum {
 		t.Fatalf("Total 应包含情报队列: total=%d sum=%d", b.Total, sum)
+	}
+	if b.Audit != 2 {
+		t.Fatalf("仓级审计队列应计入预算（默认 2）: audit=%d", b.Audit)
 	}
 }
 
 func TestConcurrencyBudgetClampsIntelAfterGate(t *testing.T) {
-	// 压减顺序：Gate → 情报队列 → 通用队列 → 探测，scan 不动（契约 §C.11）。
+	// 压减顺序：Gate → 情报队列 → 仓级审计 → 通用队列 → 探测，scan 不动。
+	// 总额 52、max_conns=40 → 压 12：gate -3、intel -7（到地板 6）、audit -1、task -1。
 	cfg := &config.Config{}
 	cfg.Node.MaxTasks = 5
 	cfg.Collection.GateWorkers = 4
@@ -79,8 +84,12 @@ func TestConcurrencyBudgetClampsIntelAfterGate(t *testing.T) {
 	if b.Intel >= DefaultIntelQueueWorkers().Total() {
 		t.Fatalf("Gate 压完应轮到情报队列: intel=%d", b.Intel)
 	}
-	if b.TaskQueue != 10 || b.Probe != 2 {
-		t.Fatalf("情报队列压完之前不应动通用队列与探测: task=%d probe=%d", b.TaskQueue, b.Probe)
+	// 情报队列未压到地板之前，不得动审计与通用队列
+	if b.Intel > intelBudgetFloor && (b.Audit != 2 || b.TaskQueue != 10) {
+		t.Fatalf("情报队列未到地板不应动审计/通用: intel=%d audit=%d task=%d", b.Intel, b.Audit, b.TaskQueue)
+	}
+	if b.Intel == intelBudgetFloor && b.Audit > 1 && b.TaskQueue < 10 {
+		t.Fatalf("情报到地板后应先压审计再压通用: audit=%d task=%d", b.Audit, b.TaskQueue)
 	}
 	if b.Scan != 5 {
 		t.Fatalf("扫描队列不应被夹紧: scan=%d", b.Scan)

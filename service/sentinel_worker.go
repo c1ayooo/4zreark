@@ -193,6 +193,11 @@ func NewSentinelQueue(ctx context.Context, pool *pgxpool.Pool, cfg config.Sentin
 		}))
 		river.AddWorker(workers, &sentinelJudgeWorker{judge: judge})
 		river.AddWorker(workers, &sentinelArtifactsWorker{judge: judge})
+		river.AddWorker(workers, &sentinelAuditPlanWorker{})
+		river.AddWorker(workers, &sentinelAuditUnitSinkWorker{})
+		river.AddWorker(workers, &sentinelAuditChainWorker{})
+		river.AddWorker(workers, &sentinelAuditChainConfirmWorker{})
+		river.AddWorker(workers, &sentinelAuditFinalizeWorker{})
 		// repro worker 仅在 pocsmith 进程消费；主进程注册哑实现只为通过
 		// Insert 的 kind 注册校验（sentinel_repro 队列不在本进程 Queues 里，
 		// 永远不会被本进程拉取执行）。
@@ -203,6 +208,9 @@ func NewSentinelQueue(ctx context.Context, pool *pgxpool.Pool, cfg config.Sentin
 			SentinelCollectQueueName:   {MaxWorkers: cfg.CollectWorkers},
 			SentinelJudgeQueueName:     {MaxWorkers: cfg.JudgeWorkers},
 			SentinelArtifactsQueueName: {MaxWorkers: 1}, // LLM 产物流水线串行，控制成本与速率
+			// 仓级审计：短检查点作业（10 分钟超时），并发走 AuditWorkers，
+			// 纳入并发预算（concurrency_budget.go Audit 项）与动态内存闸 sentinelGate。
+			SentinelAuditQueueName: {MaxWorkers: cfg.Audit.AuditWorkers},
 		}
 	}
 
@@ -224,8 +232,9 @@ func (q *SentinelQueue) Start(ctx context.Context) error {
 	}
 	// 动态并发闸 watchdog：按内存水位运行时降档 2→1→0（可慢不可挂）。
 	StartSentinelGateWatchdog(ctx)
-	log.Printf("[Sentinel] River 已启动（queues=%s,%s,%s collect=%d judge=%d artifacts=1）",
-		SentinelCollectQueueName, SentinelJudgeQueueName, SentinelArtifactsQueueName, q.cfg.CollectWorkers, q.cfg.JudgeWorkers)
+	log.Printf("[Sentinel] River 已启动（queues=%s,%s,%s,%s collect=%d judge=%d artifacts=1 audit=%d）",
+		SentinelCollectQueueName, SentinelJudgeQueueName, SentinelArtifactsQueueName, SentinelAuditQueueName,
+		q.cfg.CollectWorkers, q.cfg.JudgeWorkers, q.cfg.Audit.AuditWorkers)
 
 	// 启动回填：产物流水线上线前的存量高危发现（判定命中时流水线还没实现，
 	// 不会自动补跑）在这里一次性入队。入队幂等（river unique + 深审产物缺失

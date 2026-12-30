@@ -381,6 +381,9 @@ func main() {
 	if cfg.Sentinel.Enabled {
 		sentinelSource := service.NewSentinelSource(cfg.Sentinel)
 		sentinelJudge := service.NewSentinelJudge(cfg.Sentinel, cfg.LLM)
+		// 仓级 AI 审计服务（审计任务工作区）：审计 worker 从进程级单例取用，
+		// 必须在队列启动前注册，否则入队作业会因服务未初始化而失败。
+		service.SetDefaultSentinelAuditService(service.NewSentinelAuditService(cfg.Sentinel, cfg.LLM))
 		sentinelQueue, sErr := service.NewSentinelQueue(queueCtx, pg.Pool(), cfg.Sentinel, sentinelSource, sentinelJudge, true)
 		if sErr != nil {
 			log.Printf("[Sentinel] 初始化提交哨兵队列失败（功能降级为不可用）: %v", sErr)
@@ -406,8 +409,8 @@ func main() {
 	for _, w := range budget.Warnings {
 		log.Printf("[Budget] %s", w)
 	}
-	log.Printf("[Budget] scan=%d gate=%d collect=%d judge=%d repro=%d task=%d probe=%d intel=%d publish=%d total=%d max_conns=%d",
-		budget.Scan, budget.Gate, budget.Collect, budget.Judge, budget.Repro,
+	log.Printf("[Budget] scan=%d gate=%d collect=%d judge=%d repro=%d audit=%d task=%d probe=%d intel=%d publish=%d total=%d max_conns=%d",
+		budget.Scan, budget.Gate, budget.Collect, budget.Judge, budget.Repro, budget.Audit,
 		budget.TaskQueue, budget.Probe, budget.Intel, budget.Publish, budget.Total, budget.MaxConns)
 
 	// 信息收集侧 AI Gate（影子）：独立 River 队列，默认 off。
