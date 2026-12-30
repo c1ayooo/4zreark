@@ -13,7 +13,7 @@ import { ListStates, TabTable, TabToolbar } from './shared'
 
 const PAGE_SIZE = 20
 
-export default function DomainsTab({ projectId }: { projectId: number }) {
+export default function DomainsTab({ projectId, polling }: { projectId: number; polling?: boolean }) {
   const [rawQ, setRawQ] = useState('')
   const [page, setPage] = useState(1)
   const q = useDebouncedValue(rawQ, 300)
@@ -23,6 +23,8 @@ export default function DomainsTab({ projectId }: { projectId: number }) {
     queryFn: () =>
       assetApi.list({ project_id: projectId, kind: 'domain', q: q || undefined, page, page_size: PAGE_SIZE }),
     placeholderData: keepPreviousData,
+    // 任务运行中每 5 秒跟随刷新（后端 10 秒定时落库，见 task_executor lastFlushAt），终态即停
+    refetchInterval: polling ? 5000 : false,
   })
   const rows = (query.data?.data.items ?? []) as DomainRow[]
   const total = query.data?.data.total ?? 0

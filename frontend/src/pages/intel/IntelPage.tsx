@@ -19,6 +19,7 @@ import {
   Loader2,
 } from 'lucide-react'
 import { safeExternalURL } from '@/lib/safeUrl'
+import { StatsCardGrid } from '@/components/common/StatsCardGrid'
 
 const SEVERITY_LABEL: Record<string, string> = {
   critical: '严重',
@@ -287,6 +288,15 @@ export default function IntelPage() {
 
   return (
     <div className="space-y-6">
+      <StatsCardGrid
+        loading={isLoading}
+        items={[
+          { label: '实体数', value: (data?.items ?? []).length, tone: 'text-sky-600' },
+          { label: '严重', value: (data?.items ?? []).filter((e: any) => e.severity === 'critical').length, tone: 'text-rose-600' },
+          { label: '高危', value: (data?.items ?? []).filter((e: any) => e.severity === 'high').length, tone: 'text-orange-600' },
+          { label: 'KEV', value: (data?.items ?? []).filter((e: any) => e.kev).length, tone: 'text-red-600' },
+        ]}
+      />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">漏洞情报</h1>
         <div className="flex gap-2">

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { cn } from '@/lib/utils'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
@@ -160,6 +161,22 @@ export default function EventsPage() {
         <Button onClick={() => refetch()}>
           <RefreshCw className="mr-2 h-4 w-4" /> 刷新
         </Button>
+      </div>
+
+      {/* 事件统计卡 */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {[
+          { label: '事件总数', value: items.length, tone: 'text-sky-600' },
+          { label: '变更类型', value: new Set(items.map((e: any) => e.event_type)).size, tone: 'text-indigo-600' },
+          { label: '涉及仓库', value: new Set(items.map((e: any) => e.repo_id).filter(Boolean)).size, tone: 'text-cyan-600' },
+        ].map((c) => (
+          <div key={c.label} className="rounded-xl border border-border bg-card px-3.5 py-3 shadow-sm">
+            <div className="text-xs text-muted-foreground">{c.label}</div>
+            <div className={cn('mt-1.5 font-mono text-2xl font-semibold tabular-nums', c.tone)}>
+              {c.value.toLocaleString()}
+            </div>
+          </div>
+        ))}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

@@ -15,7 +15,7 @@ const PAGE_SIZE = 20
 
 const SCHEME_LABEL: Record<string, string> = { http: 'HTTP', https: 'HTTPS', tcp: 'TCP' }
 
-export default function PortsTab({ projectId }: { projectId: number }) {
+export default function PortsTab({ projectId, polling }: { projectId: number; polling?: boolean }) {
   const [rawQ, setRawQ] = useState('')
   const [page, setPage] = useState(1)
   const q = useDebouncedValue(rawQ, 300)
@@ -23,6 +23,8 @@ export default function PortsTab({ projectId }: { projectId: number }) {
   const query = useQuery({
     queryKey: ['project-detail', 'ports', projectId, q, page],
     queryFn: () => collectionOverviewApi.ports(projectId, { q: q || undefined, page, pageSize: PAGE_SIZE }),
+    // 任务运行中每 5 秒跟随刷新（后端 10 秒定时落库），终态即停
+    refetchInterval: polling ? 5000 : false,
     placeholderData: keepPreviousData,
   })
   const rows = query.data?.items ?? []

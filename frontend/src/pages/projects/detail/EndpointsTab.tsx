@@ -14,7 +14,7 @@ import { ListStates, TabTable, TabToolbar } from './shared'
 
 const PAGE_SIZE = 20
 
-export default function EndpointsTab({ projectId }: { projectId: number }) {
+export default function EndpointsTab({ projectId, polling }: { projectId: number; polling?: boolean }) {
   const [rawQ, setRawQ] = useState('')
   const [page, setPage] = useState(1)
   const q = useDebouncedValue(rawQ, 300)
@@ -31,6 +31,8 @@ export default function EndpointsTab({ projectId }: { projectId: number }) {
         page_size: PAGE_SIZE,
       }),
     placeholderData: keepPreviousData,
+    // 任务运行中每 5 秒跟随刷新（后端 10 秒定时落库），终态即停
+    refetchInterval: polling ? 5000 : false,
   })
   const rows = (query.data?.data.items ?? []) as EndpointRow[]
   const total = query.data?.data.total ?? 0

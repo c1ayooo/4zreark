@@ -119,6 +119,10 @@ export default function ProjectDetailPage() {
   const groupAssetsPath = project?.group_id ? `/assets?scope_tier=group&group_id=${project.group_id}` : ''
   const overview: CollectionOverview | undefined = overviewQuery.data?.data
   const overviewReady = !!overview && !overviewQuery.isError
+  // 有任务/采集阶段在跑：数据页签（资产/子域名/端点/端口）跟随 5 秒轮询，与进度条
+  // 同一个信号源（overview.running 按 tasks 表 running/pending 计数，手动下发的
+  // 信息收集任务也在内），任务终态即停。
+  const collecting = overview?.running ?? false
 
   // 列表页「删除」深链：?delete=1 且项目已加载时自动弹确认框
   useEffect(() => {
@@ -288,13 +292,13 @@ export default function ProjectDetailPage() {
       />
 
       {tab === 'assets' ? (
-        <AssetsTab projectId={project.id} sub={assetsSub} onSubChange={(s) => goto('assets', s)} />
+        <AssetsTab projectId={project.id} sub={assetsSub} onSubChange={(s) => goto('assets', s)} polling={collecting} />
       ) : tab === 'domains' ? (
-        <DomainsTab projectId={project.id} />
+        <DomainsTab projectId={project.id} polling={collecting} />
       ) : tab === 'endpoints' ? (
-        <EndpointsTab projectId={project.id} />
+        <EndpointsTab projectId={project.id} polling={collecting} />
       ) : tab === 'ports' ? (
-        <PortsTab projectId={project.id} />
+        <PortsTab projectId={project.id} polling={collecting} />
       ) : tab === 'vulns' ? (
         <VulnsTab projectId={project.id} />
       ) : tab === 'targets' ? (

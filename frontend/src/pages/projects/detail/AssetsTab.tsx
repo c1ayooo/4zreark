@@ -42,7 +42,7 @@ const priorityVariant = (p: string) => {
 const riskTitle = (s: Site) =>
   [`风险评分 ${s.risk_score}`, ...(s.risk_factors ?? []).map((f) => `${f.points > 0 ? '+' : ''}${f.points} ${f.detail}`)].join('\n')
 
-function SiteTable({ projectId }: { projectId: number }) {
+function SiteTable({ projectId, polling }: { projectId: number; polling?: boolean }) {
   const navigate = useNavigate()
   const [rawQ, setRawQ] = useState('')
   const [page, setPage] = useState(1)
@@ -53,6 +53,8 @@ function SiteTable({ projectId }: { projectId: number }) {
     queryFn: () =>
       assetApi.list({ project_id: projectId, kind: 'site', q: q || undefined, page, page_size: PAGE_SIZE }),
     placeholderData: keepPreviousData,
+    // 任务运行中每 5 秒跟随刷新（后端 10 秒定时落库），终态即停
+    refetchInterval: polling ? 5000 : false,
   })
   const rows = (query.data?.data.items ?? []) as Site[]
   const total = query.data?.data.total ?? 0
@@ -203,10 +205,12 @@ export default function AssetsTab({
   projectId,
   sub,
   onSubChange,
+  polling,
 }: {
   projectId: number
   sub: AssetsSub
   onSubChange: (sub: AssetsSub) => void
+  polling?: boolean
 }) {
   const isSites = sub === 'sites'
   return (
@@ -223,7 +227,7 @@ export default function AssetsTab({
         )}
       </div>
       {sub === 'sites' ? (
-        <SiteTable projectId={projectId} />
+        <SiteTable projectId={projectId} polling={polling} />
       ) : sub === 'service' ? (
         <ServiceDimension projectId={projectId} />
       ) : sub === 'cert' ? (

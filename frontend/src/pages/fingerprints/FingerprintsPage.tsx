@@ -12,6 +12,7 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useToast } from '@/components/ui/use-toast'
 import { formatDate } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth'
+import { StatsCardGrid } from '@/components/common/StatsCardGrid'
 
 const PAGE_SIZE = 50
 
@@ -428,6 +429,14 @@ export default function FingerprintsPage() {
 
   return (
     <div className="space-y-5 p-6">
+      <StatsCardGrid
+        loading={list.isLoading}
+        items={[
+          { label: '规则总数', value: list.data?.data?.length ?? 0, tone: 'text-sky-600' },
+          { label: '启用', value: list.data?.data?.filter((r: any) => r.enabled !== false).length ?? 0, tone: 'text-emerald-600' },
+          { label: '来源数', value: new Set((list.data?.data ?? []).map((r: any) => r.source)).size, tone: 'text-indigo-600' },
+        ]}
+      />
       {/* 工作区页内页签：配置工作区（指纹库 / 字典 / 数据源） */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>

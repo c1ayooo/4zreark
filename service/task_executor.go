@@ -1318,6 +1318,7 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 		learningSubs:  make(map[string]struct{}, 64),
 		learningPaths: make(map[string]struct{}, 64),
 		resultBatch:   make([]*models.ScanResult, 0, 64),
+		lastFlushAt:   time.Now(),
 		prevStatus:    map[string]string{},
 	}
 
@@ -1430,6 +1431,15 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 			e.finishJob(jobID, "")
 			return
 		default:
+		}
+
+		// 定时落库：与满批阈值并列的第二个触发条件（见 lastFlushAt 注释）。
+		// 检查放在结果循环内——上游每产出一条都会走到这里，静默期（爆破/枚举
+		// 无产出）循环阻塞在 range 上，但彼时缓冲也没有新数据，无需落库。
+		if time.Since(run.lastFlushAt) >= 10*time.Second {
+			run.lastFlushAt = time.Now()
+			run.flushAssets(true)
+			run.flushResults(true)
 		}
 
 		run.resultCount++
@@ -1754,6 +1764,12 @@ type streamRun struct {
 	learningPaths map[string]struct{}
 
 	resultBatch []*models.ScanResult
+
+	// lastFlushAt 上次定时落库时刻：小产出任务（如只发现个位数子域）整阶段凑不齐
+	// 满批阈值（资产 20 条 / 结果 50 条），没有时间触发就只能等阶段收尾 force——
+	// 用户在页面上全程看不到已发现的数据。与「满批」并列加「满 10 秒」触发
+	// （2026-12-30 用户拍板），发现到页面可见的最大延迟收敛到一个节拍。
+	lastFlushAt time.Time
 
 	resultCount    int
 	subdomainCount int
