@@ -15,6 +15,19 @@ export interface PublishConfig {
   token_source: 'settings' | 'env' | 'fallback'
 }
 
+/** PoC 载体发布日志（poc_publish_log，GET /queue/publish/log；后端归在队列域，前端归发布域） */
+export interface PocPublishLogEntry {
+  id: number
+  poc_id: number
+  template_id: string
+  title: string
+  status: 'queued' | 'published' | 'skipped' | 'failed'
+  commit?: string
+  path?: string
+  error?: string
+  created_at: string
+}
+
 export interface FpPublishLogEntry {
   id: number
   rule_name: string
@@ -41,6 +54,12 @@ export const publishApi = {
     api.post<unknown, { code: number; message: string }>(
       '/governance/fingerprint-publish',
       { rule_name: ruleName }
+    ),
+
+  pocLog: (limit = 100) =>
+    api.get<unknown, { code: number; message: string; data: { items: PocPublishLogEntry[] } }>(
+      '/queue/publish/log',
+      { params: { limit } }
     ),
 
   log: (limit = 100) =>

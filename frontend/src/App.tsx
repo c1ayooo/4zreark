@@ -68,6 +68,10 @@ const FingerprintsPage = lazy(() => import('@/pages/fingerprints/FingerprintsPag
 const AuditPage = lazy(() => import('@/pages/audit/AuditPage'))
 const SourcesPage = lazy(() => import('@/pages/sources/SourcesPage'))
 const DictionariesPage = lazy(() => import('@/pages/dictionaries/DictionariesPage'))
+const WorkshopFingerprintsPage = lazy(() => import('@/pages/workshop/FingerprintPublishPage'))
+const WorkshopPocPublishPage = lazy(() => import('@/pages/workshop/PocPublishPage'))
+const WorkshopDictPublishPage = lazy(() => import('@/pages/workshop/DictPublishPage'))
+const WorkshopConfigPage = lazy(() => import('@/pages/workshop/PublishConfigPage'))
 // 对话独立模块（侧栏第 2 项，紧跟总览）：会话号进 URL（/chat/:id），刷新不丢
 const ChatPage = lazy(() => import('@/pages/chat/ChatPage'))
 // CommitSentinel 工作台：代码审计页，共用主布局侧栏（AI 对话已退役为 /chat）
@@ -262,6 +266,13 @@ function App() {
               <Route path="/local-documents" element={<QueryRedirect to="/collection?tab=docs" />} />
               <Route path="/fingerprints" element={<RoleRoute roles={ROLE_OPS}><FingerprintsPage /></RoleRoute>} />
               <Route path="/dictionaries" element={<RoleRoute roles={ROLE_OPS}><DictionariesPage /></RoleRoute>} />
+              {/* 模板工坊（2026-12-30）：三个对外发布＋学习审批＋发布配置 */}
+              {/* 工作区落地路径没有独立页面：进来落第一个成员页 */}
+              <Route path="/workshop" element={<Navigate to="/workshop/fingerprints" replace />} />
+              <Route path="/workshop/fingerprints" element={<RoleRoute roles={ROLE_OPS}><WorkshopFingerprintsPage /></RoleRoute>} />
+              <Route path="/workshop/pocs" element={<RoleRoute roles={ROLE_OPS}><WorkshopPocPublishPage /></RoleRoute>} />
+              <Route path="/workshop/dicts" element={<RoleRoute roles={ROLE_OPS}><WorkshopDictPublishPage /></RoleRoute>} />
+              <Route path="/workshop/config" element={<RoleRoute roles={ROLE_ADMIN}><WorkshopConfigPage /></RoleRoute>} />
               <Route path="/sources" element={<RoleRoute roles={ROLE_OPS}><SourcesPage /></RoleRoute>} />
               {/* CommitSentinel 工作台：数据来自 /api/sentinel/*，必须登录（JWT）；仓库/技能库为 OPS。
                   「AI 对话」退役为独立模块 /chat：旧 /sentinel/chat 重定向（?tab=skills 分流技能库） */}

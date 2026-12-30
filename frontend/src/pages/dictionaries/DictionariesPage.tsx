@@ -16,7 +16,6 @@ import EmptyState from '@/components/common/EmptyState'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { formatDate } from '@/lib/utils'
 import DictLearningPanel from './components/DictLearningPanel'
-import DictPathPublishPanel from './components/DictPathPublishPanel'
 
 const pageSize = 20
 
@@ -249,11 +248,6 @@ export default function DictionariesPage() {
             key: 'learning',
             label: '自动学习',
             children: <DictLearningPanel />,
-          },
-          {
-            key: 'path-publish',
-            label: '路径发布',
-            children: <DictPathPublishPanel />,
           },
         ]}
       />

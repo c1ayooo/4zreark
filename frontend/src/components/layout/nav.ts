@@ -1,4 +1,4 @@
-import { FileSearch, LayoutDashboard, MessagesSquare, Radar, Server, ShieldAlert } from 'lucide-react'
+import { FileSearch, Hammer, LayoutDashboard, MessagesSquare, Radar, Server, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 // 导航模型（docs/UI-DESIGN.md §3，2026-12-25 三层定案；2026-12-27 起工作区与成员页面按
@@ -182,6 +182,28 @@ export const NAV_MODULES: NavModule[] = [
         label: '关注与订阅',
         path: '/watch',
         tabs: [{ path: '/watch', label: '关注与订阅', roles: ROLE_ALL }],
+      },
+    ],
+  },
+  {
+    // 模板工坊（2026-12-30）：侧栏第 6 项，三个对外发布（learned 指纹 / PoC 载体 /
+    // 学得词表）+ 被动学习的审批面（指纹候选待审 / 词表路径候选）+ 发布配置收拢成
+    // 一个模块。单个工作区、四个成员页面（页内页签），发布动作仍留在上下文
+    // （情报实体行 / 哨兵发现的「发布」按钮保留），管理面只此一处。
+    id: 'workshop',
+    label: '模板工坊',
+    icon: Hammer,
+    path: '/workshop/fingerprints',
+    workspaces: [
+      {
+        label: '模板工坊',
+        path: '/workshop',
+        tabs: [
+          { path: '/workshop/fingerprints', label: '指纹反哺', roles: ROLE_OPS },
+          { path: '/workshop/pocs', label: 'PoC 发布', roles: ROLE_OPS },
+          { path: '/workshop/dicts', label: '词表发布', roles: ROLE_OPS },
+          { path: '/workshop/config', label: '发布配置', roles: ROLE_ADMIN },
+        ],
       },
     ],
   },

@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Fingerprint, Lightbulb, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
-import { Button, Input, Modal, Segmented, Select, Switch, Table, Tag } from 'antd'
+import { Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Button, Input, Modal, Select, Switch, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
 
-import { fpApi, fpCandidateApi, type FpCandidate, type FpRule } from '@/api/fingerprints'
-import { publishApi, type FpPublishLogEntry } from '@/api/publish'
+import { fpApi, type FpRule } from '@/api/fingerprints'
 import { useConfirm } from '@/components/common/confirm-provider'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
@@ -52,11 +51,6 @@ export default function FingerprintsPage() {
   const [editing, setEditing] = useState<FpRule | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
 
-  // 候选待审视图（被动学习最小闭环）：pending 列表 + 确认（可改名）/ 驳回
-  const [view, setView] = useState<'rules' | 'candidates'>('rules')
-  const [candPage, setCandPage] = useState(1)
-  const [confirming, setConfirming] = useState<FpCandidate | null>(null)
-  const [confirmName, setConfirmName] = useState('')
 
   const list = useQuery({
     queryKey: ['fingerprints', debouncedQ, category, source, enabled, page],
@@ -138,48 +132,6 @@ export default function FingerprintsPage() {
       toast({ title: '同步失败', description: e?.message, variant: 'destructive' }),
   })
 
-  const candidates = useQuery({
-    queryKey: ['fingerprint-candidates', candPage],
-    queryFn: () => fpCandidateApi.list({ status: 'pending', page: candPage, page_size: 20 }),
-    enabled: view === 'candidates',
-  })
-  const invalidateCandidates = () =>
-    queryClient.invalidateQueries({ queryKey: ['fingerprint-candidates'] })
-
-  const runCandidates = useMutation({
-    mutationFn: () => fpCandidateApi.run(),
-    onSuccess: (res) => {
-      toast({
-        title: `候选分析完成：扫描簇 ${res.data?.scanned ?? 0}，新增候选 ${res.data?.created ?? 0}`,
-      })
-      invalidateCandidates()
-    },
-    onError: (e: any) =>
-      toast({ title: '候选分析失败', description: e?.message, variant: 'destructive' }),
-  })
-
-  const confirmCand = useMutation({
-    mutationFn: () => fpCandidateApi.confirm(confirming!.id, confirmName.trim() || undefined),
-    onSuccess: () => {
-      toast({ title: '已确认为 learned 规则，立即参与匹配' })
-      setConfirming(null)
-      setConfirmName('')
-      invalidateCandidates()
-    },
-    onError: (e: any) =>
-      toast({ title: '确认失败', description: e?.message, variant: 'destructive' }),
-  })
-
-  const rejectCand = useMutation({
-    mutationFn: (id: number) => fpCandidateApi.reject(id),
-    onSuccess: () => {
-      toast({ title: '已驳回，该候选不再复现' })
-      invalidateCandidates()
-    },
-    onError: (e: any) =>
-      toast({ title: '驳回失败', description: e?.message, variant: 'destructive' }),
-  })
-
   const openCreate = () => {
     setEditing(null)
     setForm(emptyForm)
@@ -201,39 +153,14 @@ export default function FingerprintsPage() {
   const items = list.data?.data ?? []
   const total = list.data?.total ?? 0
   const counts = sources.data?.data?.counts ?? {}
-
-  // 指纹反哺发布（learned → 模板仓 fingers/）：手动触发 + 状态徽标。
-  // 令牌未配置（发布配置 token_set=false）时按钮置灰，去情报模块设置里配。
-  const pubConfig = useQuery({ queryKey: ['publish-config'], queryFn: () => publishApi.config() })
-  const pubLogs = useQuery({ queryKey: ['fingerprint-publish-log'], queryFn: () => publishApi.log(100) })
-  const pubStatus = useMemo(() => {
-    const m = new Map<string, FpPublishLogEntry>()
-    for (const e of pubLogs.data?.data?.items ?? []) if (!m.has(e.rule_name)) m.set(e.rule_name, e)
-    return m
-  }, [pubLogs.data])
-  const invalidatePub = () => queryClient.invalidateQueries({ queryKey: ['fingerprint-publish-log'] })
-
-  const doPublish = useMutation({
-    mutationFn: (name: string) => publishApi.publishRule(name),
-    onSuccess: () => {
-      toast({ title: '已入队发布，完成后状态徽标会更新' })
-      invalidatePub()
-    },
-    onError: (e: any) =>
-      toast({ title: '发布入队失败', description: e?.message, variant: 'destructive' }),
+  const sourceTotal = Object.values(counts).reduce((a, b) => a + b, 0)
+  // 启用数：page_size=1 只取 total，不拉规则行
+  const enabledCount = useQuery({
+    queryKey: ['fingerprint-enabled-count'],
+    queryFn: () => fpApi.list({ page: 1, page_size: 1, enabled: 'true' }),
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
   })
-
-  const publishBadge = (name: string) => {
-    const e = pubStatus.get(name)
-    if (!e) return null
-    if (e.status === 'published')
-      return <Tag color="green">已发布 {(e.commit || '').slice(0, 7)}</Tag>
-    if (e.status === 'failed')
-      return <Tag color="red">失败</Tag>
-    if (e.status === 'queued')
-      return <Tag color="blue">排队中</Tag>
-    return <Tag>已跳过</Tag>
-  }
 
   const shape = (r: FpRule) => {
     if (r.expression) return '表达式'
@@ -262,12 +189,7 @@ export default function FingerprintsPage() {
       dataIndex: 'source',
       key: 'source',
       width: 120,
-      render: (v: string, r) => (
-        <span className="flex items-center gap-1">
-          <Tag>{v || '—'}</Tag>
-          {v === 'learned' && publishBadge(r.name)}
-        </span>
-      ),
+      render: (v: string) => <Tag>{v || '—'}</Tag>,
     },
     {
       title: '形态',
@@ -303,27 +225,6 @@ export default function FingerprintsPage() {
       width: 100,
       render: (_, r) => (
         <div className="flex items-center gap-1">
-          {r.source === 'learned' && isAdmin && (
-            <span title={pubConfig.data?.data?.token_set ? '发布到模板仓 fingers/' : '先在情报模块设置里配置发布令牌'}>
-              <Button
-                type="text"
-                size="small"
-                title="发布到模板仓"
-                disabled={!pubConfig.data?.data?.token_set}
-                onClick={async () => {
-                  const ok = await confirm({
-                    title: `发布「${r.name}」到模板仓？`,
-                    description:
-                      '该规则将公开提交到 4zrecon-template 的 fingers/ 目录，随模板仓同步对所有部署生效。操作会写入审计日志。',
-                    confirmText: '发布',
-                  })
-                  if (ok) doPublish.mutate(r.name)
-                }}
-              >
-                <Upload className="h-4 w-4" />
-              </Button>
-            </span>
-          )}
           <Button
             type="text"
             size="small"
@@ -348,93 +249,16 @@ export default function FingerprintsPage() {
     },
   ]
 
-  // 候选待审列：只有 pending 行进入列表（confirmed / rejected 在规则库或已消失）
-  const candItems = candidates.data?.data ?? []
-  const candTotal = candidates.data?.total ?? 0
-
-  const candColumns: TableProps<FpCandidate>['columns'] = [
-    {
-      title: '名称建议',
-      dataIndex: 'suggested_name',
-      key: 'suggested_name',
-      ellipsis: true,
-      render: (v: string) =>
-        v ? (
-          <span className="font-medium">{v}</span>
-        ) : (
-          <span className="text-muted-foreground">未识别（确认时需填写）</span>
-        ),
-    },
-    {
-      title: '表达式',
-      dataIndex: 'dsl_expr',
-      key: 'dsl_expr',
-      ellipsis: true,
-      render: (v: string) => <span className="font-mono text-xs">{v}</span>,
-    },
-    {
-      title: '站点数',
-      key: 'site_count',
-      width: 150,
-      render: (_, c) => (
-        <span className="font-mono text-sm tabular-nums">
-          {c.site_count}
-          <span className="ml-1 text-xs text-muted-foreground">未命中 {c.site_count - c.hit_site_count}</span>
-        </span>
-      ),
-    },
-    {
-      title: '样例站点',
-      key: 'samples',
-      ellipsis: true,
-      render: (_, c) => (
-        <span className="text-xs text-muted-foreground">
-          {c.sample_sites.map((s) => s.host).join('、') || '—'}
-        </span>
-      ),
-    },
-    {
-      title: '发现时间',
-      dataIndex: 'created_at',
-      key: 'created_at',
-      width: 160,
-      render: (v: string) => <span className="text-xs text-muted-foreground">{formatDate(v)}</span>,
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      width: 160,
-      render: (_, c) =>
-        isAdmin ? (
-          <div className="flex gap-1">
-            <Button
-              size="small"
-              type="primary"
-              onClick={() => {
-                setConfirming(c)
-                setConfirmName(c.suggested_name)
-              }}
-            >
-              确认
-            </Button>
-            <Button size="small" danger onClick={() => rejectCand.mutate(c.id)}>
-              驳回
-            </Button>
-          </div>
-        ) : (
-          <span className="text-xs text-muted-foreground">—</span>
-        ),
-    },
-  ]
-
   return (
     <div className="space-y-5">
+      {/* 统计口径＝全局：规则总数/来源数来自 sources 聚合，启用数来自 enabled 过滤的
+          total——曾用当前页行数当总数，4337 条规则显示成 50（2026-12-30 用户报） */}
       <StatsCardGrid
-        loading={list.isLoading}
+        loading={list.isLoading || sources.isLoading || enabledCount.isLoading}
         items={[
-          { label: '规则总数', value: list.data?.data?.length ?? 0, tone: 'text-sky-600' },
-          { label: '启用', value: list.data?.data?.filter((r: any) => r.enabled !== false).length ?? 0, tone: 'text-emerald-600' },
-          { label: '来源数', value: new Set((list.data?.data ?? []).map((r: any) => r.source)).size, tone: 'text-indigo-600' },
+          { label: '规则总数', value: sourceTotal, tone: 'text-sky-600' },
+          { label: '启用', value: enabledCount.data?.total ?? 0, tone: 'text-emerald-600' },
+          { label: '来源数', value: Object.keys(counts).length, tone: 'text-indigo-600' },
         ]}
       />
       {/* 工作区页内页签：配置工作区（指纹库 / 字典 / 数据源） */}
@@ -448,14 +272,6 @@ export default function FingerprintsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Segmented
-            value={view}
-            onChange={(v) => setView(v as 'rules' | 'candidates')}
-            options={[
-              { value: 'rules', label: '指纹规则' },
-              { value: 'candidates', label: '候选待审' },
-            ]}
-          />
           {Object.entries(counts).map(([src, n]) => (
             <Tag key={src}>
               {src} {n}
@@ -469,7 +285,7 @@ export default function FingerprintsPage() {
               {sync.isPending ? '同步中…' : '同步内置规则'}
             </Button>
           )}
-          {isAdmin && view === 'rules' && (
+          {isAdmin && (
             <Button type="primary" onClick={openCreate}>
               <Plus className="mr-2 h-4 w-4" /> 新建规则
             </Button>
@@ -477,8 +293,6 @@ export default function FingerprintsPage() {
         </div>
       </div>
 
-      {view === 'rules' && (
-        <>
       <div className="flex flex-wrap items-center gap-2">
         <Input
           className="w-64"
@@ -556,99 +370,6 @@ export default function FingerprintsPage() {
           }}
         />
       </div>
-        </>
-      )}
-
-      {view === 'candidates' && (
-        <div className="space-y-3">
-          <p className="text-sm text-muted-foreground">
-            从已采集的站点图标（icon_mmh3）聚出的未识别应用簇——同图标基本是同一应用。
-            确认后生成来源为 <code>learned</code> 的规则并立即参与匹配；驳回后不再复现。
-            平台每 6 小时自动分析一轮，也可手动触发。
-          </p>
-          <div className="flex items-center gap-2">
-            {isAdmin && (
-              <Button onClick={() => runCandidates.mutate()} disabled={runCandidates.isPending}>
-                <Lightbulb className="mr-2 h-4 w-4" />
-                {runCandidates.isPending ? '分析中…' : '立即分析'}
-              </Button>
-            )}
-            <span className="ml-auto text-sm text-muted-foreground">{candTotal} 条待审</span>
-          </div>
-          <div className="overflow-hidden rounded-md border">
-            <Table<FpCandidate>
-              columns={candColumns}
-              dataSource={candItems}
-              rowKey="id"
-              loading={candidates.isLoading}
-              locale={{
-                emptyText: (
-                  <div className="py-8 text-center text-muted-foreground">
-                    暂无待审候选：跑几轮采集后再分析
-                  </div>
-                ),
-              }}
-              pagination={{
-                current: candPage,
-                pageSize: 20,
-                total: candTotal,
-                showSizeChanger: false,
-                hideOnSinglePage: true,
-                onChange: (p) => setCandPage(p),
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      <Modal
-        open={!!confirming}
-        onCancel={() => setConfirming(null)}
-        width={640}
-        title={`确认指纹候选 · ${confirming?.feature_key ?? ''}`}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setConfirming(null)}>取消</Button>
-            <Button
-              type="primary"
-              onClick={() => confirmCand.mutate()}
-              disabled={confirmCand.isPending || !confirmName.trim()}
-            >
-              {confirmCand.isPending ? '确认中…' : '确认为规则'}
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-sm font-medium">规则名（唯一，来源 learned）</label>
-            <Input
-              value={confirmName}
-              placeholder="从样例标题提取，可修改"
-              onChange={(e) => setConfirmName(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="text-sm font-medium">表达式</label>
-            <p className="rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs">
-              {confirming?.dsl_expr}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <label className="text-sm font-medium">
-              样例站点（{confirming?.site_count ?? 0} 个站点，其中 {confirming?.hit_site_count ?? 0} 个已有指纹命中）
-            </label>
-            <ul className="space-y-1 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-              {(confirming?.sample_sites ?? []).map((s) => (
-                <li key={s.id} className="truncate">
-                  {s.host}
-                  {s.title ? ` · ${s.title}` : ''}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </Modal>
 
       <Modal
         open={open}

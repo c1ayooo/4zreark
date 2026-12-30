@@ -27,8 +27,9 @@
 | `4zrecon-template`（私有数据仓） | fingers / pocs / entries / aliases / dicts（dirscan 学得词表，2026-12-28 起本仓写入与消费，内核校验不感知该目录） | 经 `4zrecon/source` 同步，校验通过后换入 |
 
 已确认的决定（2026-12-23）：全量整合 4zreark 功能；新仓 ＋ 整体移植；"命中我方资产"＝关注词库 ＋ 真实资产。
-导航（2026-12-25 三模块定案，三层模型；2026-12-28 增「对话」，紧跟总览排第 2 项）：侧栏常驻 6 项（总览 / 对话 /
-信息收集 / 代码审计 / 威胁情报 / 系统，单层不折叠），页头 Tab ＝ 当前模块内的工作区（≥2 个才显示），
+导航（2026-12-25 三模块定案，三层模型；2026-12-28 增「对话」，紧跟总览排第 2 项；2026-12-30 增「模板工坊」，
+排威胁情报后、系统前——三个对外发布＋学习审批＋发布配置收拢，UI-DESIGN §6.28）：侧栏常驻 7 项（总览 / 对话 /
+信息收集 / 代码审计 / 威胁情报 / 模板工坊 / 系统，单层不折叠），页头 Tab ＝ 当前模块内的工作区（≥2 个才显示），
 页内页签 ＝ 工作区成员页面；导航层术语「漏洞情报」改「威胁情报」（§3.2 能力编号章节的「漏洞情报」字样不动），
 统一首页 `/` 三视角（UI-DESIGN §3、§6.1；唯一事实源 `frontend/src/components/layout/nav.ts`）。
 
@@ -105,7 +106,7 @@
 | 种子与项目 | 7 类种子（domain / cidr / company / repo / app / dict / cert），项目即授权边界 | `service/project_ops_service.go`、`service/seed_*` |
 | 采集目标页 | **可见性≠操作权限**（2026-12-29：后四个页签全角色可见，写仍按权限码；后端只读接口 `RequireAnyPermission("digital:read","asset:read")`）＋ `/collection`（信息收集「采集」工作区，✅ 2026-12-28）：种子／企业候选／发现候选合并表（只读聚合 `GET /api/collection/targets`，三表 UNION 不落新表，按调用方可读源过滤——种子 `governance:read`、企业候选 `digital:read`、发现候选 `asset:read`，user/viewer 只见发现候选）＋ 企业 / 数字资产 / 本地文档 / 备案查询四页签；旧地址 `/seeds` `/enterprise` `/digital-assets` `/local-documents` 全部重定向并保留 query；种子启停 `PUT /api/seeds/:id`（停用后计划保留但不再展开批次），采集 / 删除 / 候选处理等写动作走各源既有接口，本页不发起对目标的新探测 | `repo/collection_targets_repo.go`、`api/collection_handler.go`、`service/governance_collection_service.go`、`pages/collection/`、`hooks/useSeedWrite.ts` |
 | 发现流水线 | 子域 → 接管 → 端口 → 指纹 → 爬虫 → JS / 接口 / 目录 / 敏感；分阶段采集 S1–S5；**泛解析一票否决**（2026-12-29：随机子域 3 发 ≥2 解析即判泛解析，按根域缓存、解析失败放行；候选转正 / 记录入库 / 根域枚举三口统一拦截，`service/wildcard_guard.go`） | `service/pipeline/`、`scanner/`、`internal/recon/`、`service/collection_*` |
-| 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 快照（c1ayooo/fingers 镜像，双通道：`go:embed` 出厂兜底 ＋ kernel fingers 仓运行期同步热更新 `source='fingers'`，2026-12-25 起）＋ 内置种子与手工规则、**指纹候选被动学习**（`sites.icon_mmh3` 聚类未覆盖图标簇 → `fingerprint_candidates` 待审 → 人工确认转正 `source='learned'`，未确认不参与匹配；每 6 小时自动一轮，指纹库页「候选待审」）、**指纹反哺发布**（learned 规则手动回灌模板仓 `fingers/http/<分类>.yaml`，与 PoC 发布共用 poc_publish 队列/开关/工作克隆；发布令牌独立于 GitHub 凭据两域，secretbox 加密落库、界面只显掩码，三级回退 库内→ZRE_PUBLISH_TOKEN→仓库访问令牌环境变量链（`kernel.GithubToken()`，不经统一解析器）；指纹库页手动触发，全部写审计）、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 快照 + 手工 + learned（人工确认） | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/kernel/fingerssync.go`、`internal/fpscore`、`internal/recon/fingerprint` |
+| 指纹 | 模板仓规则（4zrecon-template `fingers/` regexps → DSL，`source='fingers-template'`，随 commit 同步自动更新）＋ fingers_http 快照（c1ayooo/fingers 镜像，双通道：`go:embed` 出厂兜底 ＋ kernel fingers 仓运行期同步热更新 `source='fingers'`，2026-12-25 起）＋ 内置种子与手工规则、**指纹候选被动学习**（`sites.icon_mmh3` 聚类未覆盖图标簇 → `fingerprint_candidates` 待审 → 人工确认转正 `source='learned'`，未确认不参与匹配；每 6 小时自动一轮，候选待审在模板工坊「指纹反哺」页签，UI-DESIGN §6.28）、**指纹反哺发布**（learned 规则手动回灌模板仓 `fingers/http/<分类>.yaml`，与 PoC 发布共用 poc_publish 队列/开关/工作克隆；发布令牌独立于 GitHub 凭据两域，secretbox 加密落库、界面只显掩码，三级回退 库内→ZRE_PUBLISH_TOKEN→仓库访问令牌环境变量链（`kernel.GithubToken()`，不经统一解析器）；模板工坊「指纹反哺」页签手动触发，全部写审计）、DSL 表达式、指纹评分；第三方规则源（wappalyzergo / webanalyze / dddd / ehole / goby / fingers 上游同步）已于 2026-12-24 整体移除——指纹事实源 = 模板仓 + fingers_http 快照 + 手工 + learned（人工确认） | `service/fingerprint_*`、`internal/kernel/fingerimport.go`、`internal/kernel/fingerssync.go`、`internal/fpscore`、`internal/recon/fingerprint` |
 | 企业与数字资产 | 企业股权穿透、ICP 备案回灌种子、APP / 小程序候选池、本地文档（界面 2026-12-28 起由采集目标页 `enterprise / digital / docs / icp` 四页签承载，见「采集目标页」行） | `service/enterprise_*`、`service/icp_*`、`service/digital_*`、`service/localdoc_service.go` |
 | 外部数据源 | 测绘引擎（FOFA / Hunter / Quake / ZoomEye / Shodan）、会话托管、GitHub 泄露监控 | `internal/recon/spacemap`、`service/datasource_session_service.go`、`internal/githubleak`；GitHub 凭据两域（仓库访问令牌 / 检索池）统一解析 `service/github_token.go`（顺序见 §7.3-12） |
 | 调度与执行 | 任务模板、自动巡航（界面入口＝「调度」工作区 `/planning`「巡航」页签，2026-12-28 由「计划与调度」改称；资产组详情页头部另有巡航弹窗，编辑器共用 `components/cruise/`）、River 队列、节点（**本机自动节点**：master/all 同为控制面、行为等价，`node.local_scan` 控制，§4.2；远程节点分**执行型**与**代理型**——Linux 部署走 `pier/deploy`（瘦安装默认）、隧道走 `pier/tunnel` 的 rem 引擎，见 §5 与 `docs/contracts/nodes-module.md`）、工具运行时自更新（gogo/spray/katana/rem）；**PoC 执行 = neutron 进程内引擎（nuclei 二进制已移除）**：模板仓 `pocs/` 自动导入 PoC 库，扫描经 `internal/pocengine` 执行 | `service/cruise_*`、`service/scan_queue.go`、`service/node_*`、`api/node_*`（部署 / 隧道 / 出口 / 二进制托管）、`service/self_update*.go`、`internal/pocengine`、`service/plugin_service.go` || 资产图谱 | 站点 / 端点 / 路由 / 原始记录、变更事件（IP 比较前剥单主机 CIDR 后缀 `/32`、`/128`，不再把「x/32 → x」误判为属性变化刷屏）、关系图、DSL 检索、资产星图 | `repo/assets_*`、`service/event_query_service.go`、`service/relation_service.go` |
@@ -385,13 +386,13 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   发布编排 `service/fingerprint_publish.go`、接口 `api/publish_config_handler.go`
   （`/api/publish/config*`、`/api/governance/fingerprint-publish*`）、DSL→regexps 翻译器
   `internal/recon/fingerprint/publish.go`、fingers YAML 视图与整树校验 `internal/kernel/fingerspublish.go`、
-  发布日志表 `fingerprint_publish_log`；前端在情报模块设置弹窗「发布」区与指纹库规则行。
+  发布日志表 `fingerprint_publish_log` 与 `poc_publish_log`（迁移 `migration_poc_publish_log.sql`）；前端集中在模板工坊（2026-12-30，`pages/workshop/` 四页签，共用 `components/publish/PublishConfigForm.tsx`——候选待审、发布动作与三份日志的唯一管理面，旧入口已移除、上下文里的发布按钮保留，UI-DESIGN §6.28）。
 - 指纹候选与 fingers 快照热更新：候选服务 `service/fingerprint_candidate_service.go`、
   候选仓储 `repo/fingerprint_candidate_repo.go`、接口 `api/fingerprint_candidate_handler.go`
-  （挂 `/api/governance/fingerprint-candidates*`），前端在指纹库页「候选待审」段；
+  （挂 `/api/governance/fingerprint-candidates*`），前端在模板工坊「指纹反哺」页签候选段；
   fingers 快照仓同步适配在 `internal/kernel/fingerssync.go`（main.go 装配，
   `ZRE_FINGERS_REPO` / `ZRE_FINGERS_REF` / `ZRE_FINGERS_DIR` 可覆盖）。
-- 前端：导航「模块→工作区→页签」三层模型唯一事实源 `components/layout/nav.ts`，页内页签条
+- 前端：导航「模块→工作区→页签」三层模型唯一事实源 `components/layout/nav.ts`（2026-12-30 起侧栏 7 模块，第 6 项「模板工坊」，`pages/workshop/` 四页签），页内页签条
   `components/layout/WorkspaceTabs.tsx`，路由角色护栏 `components/common/RoleRoute.tsx`；情报页面在
   `pages/intel/`（`/` 态势、`/intel` 列表与详情），关注与订阅在 `pages/watch/`，个人设置在 `pages/account/`，
   全局通知管理页签在 `components/notify/`（挂系统设置）。
@@ -601,9 +602,11 @@ docker compose up -d --build app
 5. **前端依赖**：v1 不新增运行时依赖——代码高亮由 CodeViewer 自绘（UI-DESIGN §2.5 主题），
    AI 报告 Markdown 走 `MarkdownLite` 模式（禁原始 HTML）；不够用再评估 shiki / react-markdown。
 6. **许可**：AGPL-3.0；NOTICE 注明 4zrecon（AGPL-3.0）与 c1ayooo/4zreark 的移植来源。
-7. **导航**：侧栏常驻 6 项（总览 / 对话 / 信息收集 / 代码审计 / 威胁情报 / 系统，单层不折叠）＋ 页头 Tab
+7. **导航**：侧栏常驻 7 项（总览 / 对话 / 信息收集 / 代码审计 / 威胁情报 / 模板工坊 / 系统，单层不折叠）＋ 页头 Tab
    ＝ 当前模块内的工作区（≥2 个才显示）＋ 页内页签 ＝ 工作区成员页面（2026-12-25 三模块定案；
-   2026-12-28 增「对话」（紧跟总览排第 2 项），代码审计「AI 对话」工作区改「技能库」；UI-DESIGN §3、§6.1；
+   2026-12-28 增「对话」（紧跟总览排第 2 项），代码审计「AI 对话」工作区改「技能库」；
+   2026-12-30 增「模板工坊」（第 6 项，威胁情报后：三个对外发布＋指纹候选待审＋词表候选审批＋发布配置，
+   上下文里的发布按钮保留）；UI-DESIGN §3、§6.28；
    导航模型唯一事实源 `frontend/src/components/layout/nav.ts`）。
 8. **原型未覆盖页面**：推送渠道、通知中心、登录/设置按 UI-DESIGN §6.4.3 / §6.5 建议实现；
    全局搜索 v1 做跳转占位（回车跳 `/intel?q=`）。

@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Input, Modal, Select, Switch } from 'antd'
+import { Modal, Select, Switch } from 'antd'
 import { intelModuleApi, type IntelModuleSwitch } from '@/api/intel'
-import { publishApi, type PublishConfig } from '@/api/publish'
 import Tag from '@/components/intel/Tag'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
@@ -29,13 +28,12 @@ const DESC: Record<string, string> = {
   audit_l2: '归档后的 PoC / 模板再交大模型做一遍代码审计（静态的 L1 审计始终会跑）。计模型用量。',
   archive_auto: '发现新的 GitHub 仓库载体时自动下载归档，会出网抓取仓库内容。关着时只能在详情页手动归档。',
   exposure: '定时为有指纹命中的情报生成 FOFA / 鹰图排查语句，本地做语法校验，不走模型。',
-  publish: '把通过审计的已验证载体推送到模板仓，属于对外推送，目标仓与分支见配置。',
 }
 
 const GROUPS: Array<{ title: string; names: string[] }> = [
   { title: '采集', names: ['kernel_sync', 'kernel_fastlane', 'kernel_poc', 'kernel_epss', 'merge'] },
   { title: '分析', names: ['analysis', 'analysis_scope', 'audit_l2'] },
-  { title: '出网与对外', names: ['archive_auto', 'exposure', 'publish'] },
+  { title: '出网与对外', names: ['archive_auto', 'exposure'] },
 ]
 
 const SCOPE_LABEL: Record<string, string> = {
@@ -49,77 +47,6 @@ export default function IntelSettingsModal({ open, onClose }: Props) {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<Record<string, string>>({})
-
-  // 发布区（2026-12-25）：独立发布令牌（与监控令牌池分离）＋ 发布仓址。
-  // 令牌保存后只回掩码，永不回显。
-  const [pubDraft, setPubDraft] = useState<{ repo: string; ref: string; token: string }>({
-    repo: '',
-    ref: '',
-    token: '',
-  })
-  const pubQuery = useQuery({
-    queryKey: ['publish-config'],
-    queryFn: () => publishApi.config(),
-    enabled: open,
-  })
-  const pub: PublishConfig | undefined = pubQuery.data?.data
-  useEffect(() => {
-    if (!pub) return
-    setPubDraft({ repo: pub.repo, ref: pub.ref, token: '' })
-  }, [pub])
-
-  // 自动读取 GitHub 登录名：repo 为空或仍为默认值时，用 gh login 带出 owner
-  const ghUserQuery = useQuery({
-    queryKey: ['publish-gh-user'],
-    queryFn: () => publishApi.ghUser(),
-    enabled: open,
-    retry: false,
-  })
-  const ghLogin = ghUserQuery.data?.data?.login ?? ''
-  useEffect(() => {
-    if (!ghLogin || !open) return
-    setPubDraft((prev) => {
-      if (prev.repo) return prev // 用户已手动填写
-      return { ...prev, repo: `${ghLogin}/4zrecon-template` }
-    })
-  }, [ghLogin, open])
-
-  const pubDirty = !!pub && (pubDraft.repo !== pub.repo || pubDraft.ref !== pub.ref || pubDraft.token !== '')
-
-  const savePub = useMutation({
-    mutationFn: () =>
-      publishApi.save({
-        repo: pubDraft.repo.trim() === pub?.repo ? undefined : pubDraft.repo.trim(),
-        ref: pubDraft.ref.trim() === pub?.ref ? undefined : pubDraft.ref.trim(),
-        token: pubDraft.token.trim() || undefined,
-      }),
-    onSuccess: () => {
-      toast({ title: '发布配置已保存' })
-      setPubDraft((p) => ({ ...p, token: '' }))
-      queryClient.invalidateQueries({ queryKey: ['publish-config'] })
-    },
-    onError: (err) => {
-      toast({ title: getErrorMessage(err, '发布配置保存失败'), variant: 'destructive' })
-    },
-  })
-
-  const clearPubToken = useMutation({
-    mutationFn: () => publishApi.save({ clear_token: true }),
-    onSuccess: () => {
-      toast({ title: '发布令牌已清除，回退环境变量/内置回退' })
-      setPubDraft((p) => ({ ...p, token: '' }))
-      queryClient.invalidateQueries({ queryKey: ['publish-config'] })
-    },
-    onError: (err) => {
-      toast({ title: getErrorMessage(err, '清除失败'), variant: 'destructive' })
-    },
-  })
-
-  const verifyPubToken = useMutation({
-    mutationFn: () => publishApi.verify(),
-    onSuccess: (res) => toast({ title: res.message }),
-    onError: (err) => toast({ title: getErrorMessage(err, '验证失败'), variant: 'destructive' }),
-  })
 
   const query = useQuery({
     queryKey: ['intel-module-settings'],
@@ -220,87 +147,6 @@ export default function IntelSettingsModal({ open, onClose }: Props) {
     )
   }
 
-  // 发布区（独立保存，不随开关的「保存」提交）：发布令牌 + 发布仓址。
-  const SOURCE_LABEL: Record<string, string> = {
-    settings: '库内配置',
-    env: '环境变量',
-    fallback: '回退监控令牌',
-  }
-  const renderPublishSection = (): ReactNode => {
-    if (!pub) return null
-    return (
-      <section>
-        <h3 className="mt-1 border-b border-line pb-2 text-xs font-medium text-ink-4">发布</h3>
-        <p className="mt-2 text-xs leading-5 text-ink-5">
-          发布令牌独立于 GitHub 监控令牌池（发布需要 repo 写权限）。指纹候选发布与 PoC
-          载体发布共用此令牌、仓址与「载体发布到模板仓」开关。
-        </p>
-        <div className="space-y-2.5 py-3">
-          <div className="flex items-center justify-between gap-4">
-            <span className="shrink-0 text-[13px] font-medium text-ink-1">发布令牌</span>
-            <div className="flex min-w-0 items-center gap-2">
-              {pub.token_set ? (
-                <>
-                  <span className="font-mono text-xs text-ink-4">{pub.token_masked}</span>
-                  <Tag tone="core">{SOURCE_LABEL[pub.token_source] ?? pub.token_source}</Tag>
-                </>
-              ) : (
-                <span className="text-xs text-ink-5">未配置（回退监控令牌）</span>
-              )}
-              <Button size="small" onClick={() => verifyPubToken.mutate()} disabled={verifyPubToken.isPending || !pub.token_set}>
-                {verifyPubToken.isPending ? '验证中…' : '验证'}
-              </Button>
-              {pub.token_source === 'settings' && (
-                <Button size="small" danger onClick={() => clearPubToken.mutate()} disabled={clearPubToken.isPending}>
-                  清除
-                </Button>
-              )}
-            </div>
-          </div>
-          <Input.Password
-            size="small"
-            placeholder={pub.token_set ? '输入新令牌覆盖当前配置' : '粘贴 GitHub 令牌（需要 repo 写权限）'}
-            value={pubDraft.token}
-            onChange={(e) => setPubDraft((p) => ({ ...p, token: e.target.value }))}
-            aria-label="发布令牌"
-          />
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1">
-              <label className="text-xs text-ink-5">发布仓（owner/name）</label>
-              <Input
-                size="small"
-                value={pubDraft.repo}
-                placeholder={pub.repo_default}
-                onChange={(e) => setPubDraft((p) => ({ ...p, repo: e.target.value }))}
-                aria-label="发布仓"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-ink-5">分支</label>
-              <Input
-                size="small"
-                value={pubDraft.ref}
-                placeholder={pub.ref_default}
-                onChange={(e) => setPubDraft((p) => ({ ...p, ref: e.target.value }))}
-                aria-label="发布分支"
-              />
-            </div>
-          </div>
-          <div className="flex justify-end">
-            <Button
-              size="small"
-              type="primary"
-              onClick={() => savePub.mutate()}
-              disabled={!pubDirty || savePub.isPending}
-            >
-              {savePub.isPending ? '保存中…' : '保存发布配置'}
-            </Button>
-          </div>
-        </div>
-      </section>
-    )
-  }
-
   let body: ReactNode
   if (query.isPending) {
     body = <p className="py-8 text-center text-sm text-ink-5">正在读取设置…</p>
@@ -321,12 +167,12 @@ export default function IntelSettingsModal({ open, onClose }: Props) {
     body = <p className="py-8 text-center text-sm text-ink-5">没有可管理的设置项</p>
   } else {
     const grouped = new Set(GROUPS.flatMap((g) => g.names))
-    const rest = switches.filter((sw) => !grouped.has(sw.name)).map((sw) => sw.name)
+    // 发布开关（publish）已移到模板工坊「发布配置」页，不在这里回显或兜底分组
+    const rest = switches.filter((sw) => !grouped.has(sw.name) && sw.name !== 'publish').map((sw) => sw.name)
     body = (
       <div className="space-y-4">
         {GROUPS.map((g) => renderGroup(g.title, g.names))}
         {rest.length > 0 && renderGroup('其他', rest)}
-        {renderPublishSection()}
       </div>
     )
   }
