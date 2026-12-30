@@ -253,8 +253,10 @@ const NAV_PATH_ALIASES: Record<string, string> = {
   '/verifications': '/assets',
 }
 
-/** 导航解析用的规范路径：别名折算（无别名原样返回） */
-function canonicalNavPath(pathname: string): string {
+/** 导航解析用的规范路径：别名折算（无别名原样返回）。
+    WorkspaceTabs 的「当前路由精确等于成员页签路径」判断也用它——/relations
+    折算成 /topology 后，关系视角页内页签条才不消失（2026-12-30 用户报）。 */
+export function canonicalNavPath(pathname: string): string {
   return NAV_PATH_ALIASES[pathname] ?? pathname
 }
 

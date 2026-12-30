@@ -1,7 +1,7 @@
 import { useLocation, useNavigate } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth'
-import { visibleTabs, workspaceTabsFor } from './nav'
+import { canonicalNavPath, visibleTabs, workspaceTabsFor } from './nav'
 
 // 工作区页内页签条（docs/UI-DESIGN.md §3，2026-12-25 三层定案）：无 props，
 // 自行从当前路由定位「模块 → 工作区」，渲染该工作区成员页面的页签（样式同页头页签）。
@@ -16,8 +16,11 @@ export default function WorkspaceTabs() {
   const role = user?.role ?? 'viewer'
 
   const tabs = visibleTabs(workspaceTabsFor(location.pathname), role)
-  // 精确匹配当前路由的页签：详情页（/projects/:id 等）不在页签集合，整条不渲染
-  const activePath = tabs.find((tab) => tab.path === location.pathname)?.path
+  // 精确匹配当前路由的页签：详情页（/projects/:id 等）不在页签集合，整条不渲染。
+  // 别名路径（/relations→/topology、/verifications→/assets）先折算再匹配——
+  // 否则别名页自认了归属（页头/侧栏正常）但页签条整条消失。
+  const canonical = canonicalNavPath(location.pathname)
+  const activePath = tabs.find((tab) => tab.path === canonical)?.path
   if (tabs.length < 2 || !activePath) return null
 
   return (
