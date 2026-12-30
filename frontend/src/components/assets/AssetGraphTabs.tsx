@@ -11,13 +11,14 @@ const OPTIONS = [
 ]
 
 export default function AssetGraphTabs() {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const navigate = useNavigate()
   return (
     <div>
       <Segmented
         value={pathname}
-        onChange={(v) => navigate(String(v))}
+        // 切换视角带上当前 query（?project_id= 等），两个视角看同一个资产组
+        onChange={(v) => navigate(String(v) + search)}
         options={OPTIONS}
       />
     </div>

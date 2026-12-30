@@ -219,6 +219,21 @@ export function navPathMatches(pathname: string, path: string): boolean {
   return pathname === path || (path !== '/' && pathname.startsWith(`${path}/`))
 }
 
+/** 移出导航但语义归属明确的路径别名（路由保留直达、页面自认归属，不进导航树）。
+    解析模块/页头工作区前先折算成归属路径，否则这些页面会渲染成「无模块」：
+    页头工作区导航消失、侧栏高亮丢失（2026-12-30 用户报 /relations 即此症）。 */
+const NAV_PATH_ALIASES: Record<string, string> = {
+  // 关系图谱＝资产图谱工作区的关系视角（AssetGraphTabs 星图/关系双视角，路由级切换）
+  '/relations': '/topology',
+  // 站点可达性验证：资产域页面
+  '/verifications': '/assets',
+}
+
+/** 导航解析用的规范路径：别名折算（无别名原样返回） */
+function canonicalNavPath(pathname: string): string {
+  return NAV_PATH_ALIASES[pathname] ?? pathname
+}
+
 /** 页签按角色过滤（未声明 roles 视为所有角色可见） */
 export function visibleTabs(tabs: NavTab[], role: string): NavTab[] {
   return tabs.filter((tab) => !tab.roles || tab.roles.includes(role))
@@ -254,13 +269,15 @@ function longestPrefixWorkspace(
 }
 
 /** 路径 → 模块（最长前缀优先；候选含模块落地页 / 工作区落地页 / 成员页签路径）。
-    不做角色过滤，保证同一路径在任何角色下归同一模块；未匹配（登录页、不在导航集合的
-    路由如 /account，以及移出导航、路由保留直达的 /verifications /relations）返回 undefined。
+    不做角色过滤，保证同一路径在任何角色下归同一模块；移出导航的 /relations
+    /verifications 经 NAV_PATH_ALIASES 折算归属；未匹配（登录页、不在导航集合的
+    路由如 /account）返回 undefined。
     例外：/assets/fingerprint-scores 虽已移出导航，但 navPathMatches 的前缀匹配把它归到 /assets
     落地路径所属的信息收集模块——页头会点亮「资产」工作区，行为可接受（它本就是资产域页面）。
     /seeds /enterprise /digital-assets /local-documents 自 2026-12-28 起是重定向（App.tsx），
     渲染前即跳走，不会以原路径进入这里。 */
 export function moduleForPath(pathname: string): NavModule | undefined {
+  pathname = canonicalNavPath(pathname)
   let best: { length: number; module: NavModule } | undefined
   for (const module of NAV_MODULES) {
     const candidates = [
@@ -287,7 +304,7 @@ export interface HeaderWorkspaces {
 /** 页头工作区页签的数据源：当前模块 ＋ 角色过滤后的工作区数组与激活下标。
     路径不属于任何模块（登录页等）返回 undefined。 */
 export function headerWorkspacesFor(pathname: string, role: string): HeaderWorkspaces | undefined {
-  const module = moduleForPath(pathname)
+  const module = moduleForPath(canonicalNavPath(pathname))
   if (!module) return undefined
   const workspaces = module.workspaces
     .map((ws) => ({ ...ws, tabs: visibleTabs(ws.tabs, role) }))
@@ -303,7 +320,8 @@ export function headerWorkspacesFor(pathname: string, role: string): HeaderWorks
 /** 当前工作区的成员页签数组（未按角色过滤；WorkspaceTabs 自行用 visibleTabs 过滤）。
     总览、未匹配路径返回空数组。 */
 export function workspaceTabsFor(pathname: string): NavTab[] {
-  const module = moduleForPath(pathname)
+  const canonical = canonicalNavPath(pathname)
+  const module = moduleForPath(canonical)
   if (!module) return []
-  return longestPrefixWorkspace(pathname, module.workspaces)?.tabs ?? []
+  return longestPrefixWorkspace(canonical, module.workspaces)?.tabs ?? []
 }

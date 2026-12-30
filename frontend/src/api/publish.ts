@@ -31,6 +31,9 @@ export const publishApi = {
   save: (body: { repo?: string; ref?: string; token?: string; clear_token?: boolean }) =>
     api.post<unknown, { code: number; message: string; data: PublishConfig }>('/publish/config', body),
 
+  ghUser: () =>
+    api.get<unknown, { code: number; message: string; data: { login: string } }>('/publish/gh-user'),
+
   verify: () =>
     api.post<unknown, { code: number; message: string }>('/publish/config/verify'),
 

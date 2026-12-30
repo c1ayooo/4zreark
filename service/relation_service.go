@@ -3,6 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
+	"sync"
+	"time"
 
 	"github.com/c1ayooo/4zreark/repo"
 )
@@ -18,6 +21,44 @@ func (s *RelationService) repo() (repo.RelationRepo, error) {
 		return nil, errors.New("数据层未初始化")
 	}
 	return r.Relations(), nil
+}
+
+// 关系图谱是派生视图，只在触发点（探活批次结案、任务完成）节流重建——此前只有
+// 探活批次一条触发链，从不下探测的任务（如纯子域收集）完成后图谱一直是空的，
+// 用户打开关系页只见「还没有关系边」。
+const relationRebuildInterval = time.Hour
+
+var (
+	relationRebuildMu   sync.Mutex
+	relationLastRebuild = map[int64]time.Time{}
+)
+
+// RebuildRelationsIfDue 项目关系图谱节流自动重建：每项目每小时最多一次，异步执行、
+// 失败只记日志（图谱重建失败不影响主链路）。探活批次结案（probe_executor）与
+// 信息收集任务完成（task_executor）两条链都走这里，共享同一份节流状态。
+func RebuildRelationsIfDue(projectID int64) {
+	if projectID <= 0 {
+		return
+	}
+	relationRebuildMu.Lock()
+	if last, ok := relationLastRebuild[projectID]; ok && time.Since(last) < relationRebuildInterval {
+		relationRebuildMu.Unlock()
+		return
+	}
+	relationLastRebuild[projectID] = time.Now()
+	relationRebuildMu.Unlock()
+	GoSafe("relation-rebuild", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		counts, err := NewRelationService().Rebuild(ctx, projectID)
+		if err != nil {
+			log.Printf("[Relation] 项目 %d 图谱自动重建失败: %v", projectID, err)
+			return
+		}
+		if counts["edges"] > 0 || counts["nodes"] > 0 {
+			log.Printf("[Relation] 项目 %d 图谱已自动重建: %v", projectID, counts)
+		}
+	})
 }
 
 // Rebuild 重建项目（0=全部）的关系边。

@@ -2423,6 +2423,9 @@ func (e *TaskExecutor) completeTask(task *models.Task, jobID int64, resultCount 
 	log.Printf("[TaskExecutor] Task %s completed with %d results", task.ID.Hex(), resultCount)
 	e.finishJob(jobID, "")
 
+	// 任务完成即节流重建关系图谱（与探活批次结案共用节流；失败只记日志）
+	RebuildRelationsIfDue(task.ProjectID)
+
 	// 阶段子任务完成 → 推进信息收集计划。remote worker 不持库，跳过；
 	// master 派单模式由 30s reconciler 兜底。
 	if !e.remote {

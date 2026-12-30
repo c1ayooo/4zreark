@@ -8,6 +8,10 @@ package api
 //     触发与发布日志。对外推送动作全部写 operation_logs（硬规则 4/6）。
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"strconv"
 
 	"github.com/c1ayooo/4zreark/repo"
@@ -130,4 +134,36 @@ func (h *PublishConfigHandler) PublishLog(c *gin.Context) {
 		return
 	}
 	utils.Success(c, gin.H{"items": items})
+}
+
+// GetGitHubUser 调用 GitHub API /user 获取当前 token 对应的登录名，
+// 供发布配置页自动带出 repo owner（不返回 token、不存库）。
+func (h *PublishConfigHandler) GetGitHubUser(c *gin.Context) {
+	token := service.PublishToken(c.Request.Context())
+	if token == "" {
+		utils.Error(c, utils.ErrCodeDatabaseError, "发布凭据未配置")
+		return
+	}
+	req, _ := http.NewRequest("GET", "https://api.github.com/user", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		utils.Error(c, utils.ErrCodeDatabaseError, "GitHub API 请求失败: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != 200 {
+		utils.Error(c, utils.ErrCodeDatabaseError, fmt.Sprintf("GitHub API 返回 %d（token 无效或过期）", resp.StatusCode))
+		return
+	}
+	var ghUser struct {
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(body, &ghUser); err != nil || ghUser.Login == "" {
+		utils.Error(c, utils.ErrCodeDatabaseError, "GitHub API 响应解析失败")
+		return
+	}
+	utils.Success(c, gin.H{"login": ghUser.Login})
 }

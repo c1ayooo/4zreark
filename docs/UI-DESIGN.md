@@ -316,6 +316,12 @@ export default {
   `/local-documents`、`/relations`、`/assets/fingerprint-scores` 六条路由保留、移出导航，随宿主页归并
   再切换重定向（去向与阶段见 §3——资产组 / 图谱 / 搜索 ✅ P2，企业测绘 ✅ P3）；其余旧地址重定向
   沿用既有 `<Route><Navigate>` 模式。
+  **✅ 2026-12-30 导航归属别名**：移出导航但语义归属明确的路径在 `nav.ts` `NAV_PATH_ALIASES` 里折算
+  （`/relations` → `/topology`、`/verifications` → `/assets`）——模块 / 页头工作区解析前先过别名，否则
+  这些页面渲染成「无模块」：页头工作区导航消失、侧栏高亮丢失。页内页签条仍按既有规范在这些深度路由
+  上隐藏（/relations 页顶有 星图｜关系 分段）。关系图谱页资产组过滤与星图同走 URL `?project_id=`、
+  双视角切换带 query；关系索引在探活批次结案与任务完成两条链上节流自动重建（每项目每小时一次），
+  手动「重建图谱」保留。
 - 采集目标页路由落地清单（✅ 2026-12-28，页面规格 §6.24，契约见
   [contracts/collection-targets.md](contracts/collection-targets.md)）：`frontend/src/App.tsx` 新增
   `/collection` 路由（ROLE_ALL，与原 `/seeds` 同档）并挂进 `nav.ts`「采集」工作区；`/seeds` `/digital-assets`

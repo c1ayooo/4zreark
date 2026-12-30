@@ -413,6 +413,7 @@ func registerGovernanceRoutes(protected *gin.RouterGroup) {
 		protected.GET("/governance/fingerprint-publish/log", middleware.RequirePermission("fingerprint:read"), pubCfgHandler.PublishLog)
 		protected.GET("/publish/config", middleware.RequirePermission("settings:write"), pubCfgHandler.GetConfig)
 		protected.PUT("/publish/config", middleware.RequirePermission("settings:write"), pubCfgHandler.SaveConfig)
+		protected.GET("/publish/gh-user", middleware.RequirePermission("settings:write"), pubCfgHandler.GetGitHubUser)
 		protected.POST("/publish/config/verify", middleware.RequirePermission("settings:write"), pubCfgHandler.VerifyToken)
 	}
 }

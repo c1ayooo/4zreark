@@ -22,8 +22,6 @@ type ProbeExecutor struct {
 
 	// 关系图谱节流重建：批次结案后涉及的项目最多每小时自动重建一次，
 	// 不做的话图谱只靠手动/MCP 触发，会长期过期。
-	rebuildMu   sync.Mutex
-	lastRebuild map[int64]time.Time
 }
 
 func NewProbeExecutor(parallel int) *ProbeExecutor {
@@ -31,11 +29,10 @@ func NewProbeExecutor(parallel int) *ProbeExecutor {
 		parallel = 8
 	}
 	return &ProbeExecutor{
-		parallel:    parallel,
-		lease:       2 * time.Minute,
-		stop:        make(chan struct{}),
-		done:        make(chan struct{}),
-		lastRebuild: map[int64]time.Time{},
+		parallel: parallel,
+		lease:    2 * time.Minute,
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 }
 
@@ -188,38 +185,11 @@ func (e *ProbeExecutor) ProcessOnce(ctx context.Context, runID int64, limit int)
 	return stats, nil
 }
 
-// relationRebuildInterval 是同一项目两次自动重建图谱的最小间隔。
-const relationRebuildInterval = time.Hour
-
-// maybeRebuildRelations 批次结案后节流触发关系图谱重建（每项目每小时最多一次）。
-// 异步执行，失败只记日志——图谱是派生视图，重建失败不影响探测主链路。
+// maybeRebuildRelations 批次结案后节流触发关系图谱重建（节流状态在 relation_service，
+// 与任务完成触发链共享：每项目每小时最多一次，异步、失败只记日志）。
 func (e *ProbeExecutor) maybeRebuildRelations(stats *RunStats) {
-	if len(stats.Projects) == 0 {
-		return
-	}
-	var due []int64
-	now := time.Now()
-	e.rebuildMu.Lock()
 	for _, pid := range stats.Projects {
-		if last, ok := e.lastRebuild[pid]; !ok || now.Sub(last) >= relationRebuildInterval {
-			e.lastRebuild[pid] = now
-			due = append(due, pid)
-		}
-	}
-	e.rebuildMu.Unlock()
-	for _, pid := range due {
-		go func(projectID int64) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-			counts, err := NewRelationService().Rebuild(ctx, projectID)
-			if err != nil {
-				log.Printf("[Relation] 项目 %d 图谱自动重建失败: %v", projectID, err)
-				return
-			}
-			if counts["edges"] > 0 || counts["nodes"] > 0 {
-				log.Printf("[Relation] 项目 %d 图谱已自动重建: %v", projectID, counts)
-			}
-		}(pid)
+		RebuildRelationsIfDue(pid)
 	}
 }
 

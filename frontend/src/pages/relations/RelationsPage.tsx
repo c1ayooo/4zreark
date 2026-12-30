@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListTree, RefreshCw, Table2 } from 'lucide-react'
 import { Button, Card, Segmented, Select } from 'antd'
@@ -24,7 +25,15 @@ const TYPES = [
 export default function RelationsPage() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
-  const [projectId, setProjectId] = useState('0')
+  // 资产组过滤与星图同约定走 URL（?project_id=）：星图切过来不丢过滤、刷新后还原
+  const [searchParams, setSearchParams] = useSearchParams()
+  const projectId = searchParams.get('project_id') || '0'
+  const setProjectId = (v: string) => {
+    const next = new URLSearchParams(searchParams)
+    if (v && v !== '0') next.set('project_id', v)
+    else next.delete('project_id')
+    setSearchParams(next, { replace: true })
+  }
   const [type, setType] = useState('')
   // 树形为默认视图（根 → 类型 → 分组值 → 站点）；表格用于逐行精确浏览
   const [view, setView] = useState<'tree' | 'table'>('tree')

@@ -68,6 +68,22 @@ export default function IntelSettingsModal({ open, onClose }: Props) {
     setPubDraft({ repo: pub.repo, ref: pub.ref, token: '' })
   }, [pub])
 
+  // 自动读取 GitHub 登录名：repo 为空或仍为默认值时，用 gh login 带出 owner
+  const ghUserQuery = useQuery({
+    queryKey: ['publish-gh-user'],
+    queryFn: () => publishApi.ghUser(),
+    enabled: open,
+    retry: false,
+  })
+  const ghLogin = ghUserQuery.data?.data?.login ?? ''
+  useEffect(() => {
+    if (!ghLogin || !open) return
+    setPubDraft((prev) => {
+      if (prev.repo) return prev // 用户已手动填写
+      return { ...prev, repo: `${ghLogin}/4zrecon-template` }
+    })
+  }, [ghLogin, open])
+
   const pubDirty = !!pub && (pubDraft.repo !== pub.repo || pubDraft.ref !== pub.ref || pubDraft.token !== '')
 
   const savePub = useMutation({
