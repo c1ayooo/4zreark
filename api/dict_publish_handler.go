@@ -9,6 +9,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 
 	"github.com/c1ayooo/4zreark/service"
@@ -43,6 +44,8 @@ func (h *DictPublishHandler) ListCandidates(c *gin.Context) {
 		HostCount    int              `json:"host_count"`
 		Score        int              `json:"score"`
 		Status       string           `json:"status"`
+		Advice       string           `json:"advice"`
+		AdviceReason string           `json:"advice_reason"`
 		SampleHosts  []map[string]any `json:"sample_hosts"`
 		DecidedAt    *string          `json:"decided_at,omitempty"`
 		PublishLogID int64            `json:"publish_log_id"`
@@ -53,6 +56,7 @@ func (h *DictPublishHandler) ListCandidates(c *gin.Context) {
 		dto := candDTO{
 			ID: it.ID, Kind: it.Kind, Value: it.Value, Category: it.Category, Hits: it.Hits,
 			HostCount: it.HostCount, Score: it.Score, Status: it.Status,
+			Advice: it.Advice, AdviceReason: it.AdviceReason,
 			SampleHosts:  dictPublishSampleHosts(it.SampleHostsRaw),
 			PublishLogID: it.PublishLogID,
 		}
@@ -147,6 +151,26 @@ func (h *DictPublishHandler) Enqueue(c *gin.Context) {
 	uid, name := publishActor(c)
 	_ = repoLogOperation(c, uid, name, "词表发布已入队（模板仓 dicts/，kind="+body.Kind+"）", "kind="+body.Kind+",category="+body.Category)
 	utils.SuccessWithMessage(c, "已入队，发布结果见发布日志", nil)
+}
+
+// ApplyAdvice 按建议一键处理。POST /api/dict-learning/publish/apply-advice
+// body {"kind": "subdomain"}（空按 path）：批准全部「发布」档 pending、
+// 驳回全部「放弃」档 pending（驳回复用拉黑闭环），「待酌」档留人工。
+// 批量审批动作：写操作日志。
+func (h *DictPublishHandler) ApplyAdvice(c *gin.Context) {
+	var body struct {
+		Kind string `json:"kind"`
+	}
+	_ = c.ShouldBindJSON(&body) // body 可选，空按 path
+	approved, rejected, err := h.svc.ApplyAdvice(c.Request.Context(), body.Kind)
+	if err != nil {
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	uid, name := publishActor(c)
+	_ = repoLogOperation(c, uid, name, "词表按建议一键处理",
+		fmt.Sprintf("kind=%s approved=%d rejected=%d", body.Kind, approved, rejected))
+	utils.SuccessWithMessage(c, "已按建议处理", gin.H{"approved": approved, "rejected": rejected})
 }
 
 // PublishLog 最近发布记录。GET /api/dict-learning/publish/log?limit=

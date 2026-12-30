@@ -819,6 +819,14 @@ func registerInfraRoutes(protected *gin.RouterGroup, nodeHub *api.NodeHub) {
 		protected.POST("/dict-learning/publish/candidates/approve", middleware.RequirePermission("dictionary:write"), dictPubHandler.Approve)
 		protected.POST("/dict-learning/publish/candidates/reject", middleware.RequirePermission("dictionary:write"), dictPubHandler.Reject)
 		protected.POST("/dict-learning/publish/enqueue", middleware.RequirePermission("dictionary:write"), dictPubHandler.Enqueue)
+		// 按建议一键处理（批量批准「发布」档＋驳回「放弃」档，同写操作日志）。
+		protected.POST("/dict-learning/publish/apply-advice", middleware.RequirePermission("dictionary:write"), dictPubHandler.ApplyAdvice)
+
+		// 模板仓同步（模板工坊「模板仓」页签）：状态视图 / 手动强制同步 / 间隔热调。
+		syncHandler := api.NewTemplateSyncHandler()
+		protected.GET("/template-sync/status", middleware.RequirePermission("settings:read"), syncHandler.Status)
+		protected.POST("/template-sync/trigger", middleware.RequirePermission("settings:write"), syncHandler.Trigger)
+		protected.PUT("/template-sync/interval", middleware.RequirePermission("settings:write"), syncHandler.SaveInterval)
 	}
 
 	// Dashboard routes

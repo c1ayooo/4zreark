@@ -602,12 +602,35 @@ func main() {
 		} else {
 			// 模板/fingers 同步的 cfg 是静态串：装配期求值一次仓库访问令牌，
 			// 换号（环境变量/github.env/库内值）需重启生效。
-			tplRunner := kernel.StartTemplateSync(tplMgr, kernel.TemplateSyncCfgFunc(
-				envOr("ZRE_TEMPLATE_REPO", "c1ayooo/4zrecon-template"),
-				envOr("ZRE_TEMPLATE_REF", "main"),
-				service.ResolveGitHubToken(context.Background(), service.GitHubTokenRepoAccess),
-				outbound.ProxyURLFor("intel"),
-				30*time.Minute, false))
+			// 同步间隔走设置键热调（模板工坊「模板仓」页签可改，改后下一拍生效）。
+			tplRepo := envOr("ZRE_TEMPLATE_REPO", "c1ayooo/4zrecon-template")
+			tplRef := envOr("ZRE_TEMPLATE_REF", "main")
+			tplToken := service.ResolveGitHubToken(context.Background(), service.GitHubTokenRepoAccess)
+			tplProxy := outbound.ProxyURLFor("intel")
+			tplRunner := kernel.StartTemplateSync(tplMgr, kernel.TemplateSyncCfgDynamic(
+				tplRepo, tplRef, tplToken, tplProxy,
+				func() time.Duration {
+					intervalCtx, intervalCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer intervalCancel()
+					cfgSync, err := service.LoadTemplateSyncSettings(intervalCtx)
+					if err != nil || cfgSync.IntervalMinutes <= 0 {
+						return 30 * time.Minute
+					}
+					return time.Duration(cfgSync.IntervalMinutes) * time.Minute
+				}, false))
+			// 模板工坊「模板仓」页签的状态视图与手动触发。
+			service.SetTemplateSyncControl(&kernelTemplateSyncControl{
+				repo: tplRepo, ref: tplRef,
+				view: func() kernel.SyncStatusView { return kernel.ManagerStatusView(tplMgr) },
+				force: func(ctx context.Context) error {
+					if kernel.ManagerIsRunning(tplMgr) {
+						return fmt.Errorf("同步正在进行中，请等当前趟完成")
+					}
+					return kernel.ManagerForceSync(ctx, tplMgr, tplRepo, tplRef,
+						service.ResolveGitHubToken(ctx, service.GitHubTokenRepoAccess),
+						tplProxy, kernel.ManagerStatusView(tplMgr).Commit)
+				},
+			})
 			tplStop := make(chan struct{})
 			kernel.WatchTemplateSync(tplMgr, func(commit string) {
 				service.GoSafe("template-fingers-import", func() {
@@ -636,6 +659,36 @@ func main() {
 						log.Printf("[kernel] PoC 库接入情报载体: 新增载体 %d 份", n)
 					}
 					enqueueIntelIngest()
+					// 官方 nuclei 镜像（tree/nuclei）：只导 critical/high 带 CVE
+					// （source='mirror'，2026-12-30 用户拍板）。14000+ 文件整扫较慢，
+					// 独立协程＋长超时；按 template_id 幂等，重扫只付解析成本。
+					service.GoSafe("template-mirror-import", func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+						defer cancel()
+						res, err := service.NewPOCService().ScanNucleiMirror(ctx,
+							filepath.Join(kernel.DefaultTemplateRoot(), "tree", "nuclei"))
+						if err != nil {
+							log.Printf("[kernel] nuclei 镜像导入失败: %v", err)
+							return
+						}
+						if res.Imported > 0 {
+							log.Printf("[kernel] nuclei 镜像导入: 新增 %d（高危带 CVE），跳过 %d", res.Imported, res.Skipped)
+						}
+					})
+					// dicts 词表回灌跟随 commit（2026-12-30 用户拍板，此前每日一次）：
+					// sha 守卫幂等，重跑零写入。
+					service.GoSafe("template-dicts-sync", func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+						defer cancel()
+						sum, err := service.GetDictSyncService().Sync(ctx)
+						if err != nil {
+							log.Printf("[kernel] 模板词表回灌失败: %v", err)
+							return
+						}
+						if sum.Rewrote > 0 || sum.Inserted > 0 {
+							log.Printf("[kernel] 模板词表回灌: 重写 %d 个词表，新增 %d 条（commit %s）", sum.Rewrote, sum.Inserted, commit)
+						}
+					})
 				})
 			}, 30*time.Second, tplStop)
 			defer tplCancel()
@@ -1184,4 +1237,35 @@ func envInt(key string, def int) int {
 		}
 	}
 	return def
+}
+
+// kernelTemplateSyncControl 把 kernel 的模板仓管理器适配成
+// service.TemplateSyncControl 窄接口（kernel 提供纯数据投影与强制同步，
+// main 不直接 import 4zrecon/source——依赖方向规则，AGENTS §5）。
+// 手动触发的令牌现取：手动是显式动作，用最新号；自动趟仍是装配期求值一次。
+type kernelTemplateSyncControl struct {
+	repo  string
+	ref   string
+	view  func() kernel.SyncStatusView
+	force func(ctx context.Context) error
+}
+
+func (c *kernelTemplateSyncControl) View() service.TemplateSyncView {
+	st := c.view()
+	return service.TemplateSyncView{
+		Repo:                c.repo,
+		Ref:                 c.ref,
+		Commit:              st.Commit,
+		PreviousCommit:      st.PreviousCommit,
+		Running:             st.Running,
+		Phase:               st.Phase,
+		SyncedAt:            st.SyncedAt,
+		LastCheckAt:         st.LastCheckAt,
+		ConsecutiveFailures: st.ConsecutiveFailures,
+		StateError:          st.StateError,
+	}
+}
+
+func (c *kernelTemplateSyncControl) TriggerForce(ctx context.Context) error {
+	return c.force(ctx)
 }

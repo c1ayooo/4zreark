@@ -23,6 +23,10 @@ type DictPathCandidate struct {
 	HostCount      int        `json:"host_count"`
 	Score          int        `json:"score"`
 	Status         string     `json:"status"`
+	// Advice 发布建议三档（publish/review/discard，空=未生成）＋可解释理由；
+	// 生成候选时刷新，审批动作只读它——机器算档、人工拍板。
+	Advice         string     `json:"advice"`
+	AdviceReason   string     `json:"advice_reason"`
 	SampleHosts    []byte     `json:"-"` // jsonb 原文，仓储层不展开；服务层组 DTO 时解析
 	SampleHostsRaw string     `json:"sample_hosts"`
 	DecidedAt      *time.Time `json:"decided_at,omitempty"`
@@ -63,6 +67,8 @@ type DictPathCandidateRepo interface {
 	CountsByStatus(ctx context.Context, kind string) (map[string]int64, error)
 	// PathStats 按 path 批量聚合 site_routes 独立站点数与样例站点。
 	PathStats(ctx context.Context, paths []string) (map[string]*DictPathStats, error)
+	// PendingIDsByAdvice 取某建议档的全部 pending 候选 id（「按建议处理」批量审批的输入）。
+	PendingIDsByAdvice(ctx context.Context, kind, advice string) ([]int64, error)
 }
 
 type dictPathCandidateRepo struct{ r *Repo }
@@ -81,6 +87,8 @@ func (r *dictPathCandidateRepo) UpsertBatch(ctx context.Context, cands []*DictPa
 	hostCounts := make([]int, len(cands))
 	scores := make([]int, len(cands))
 	samples := make([]string, len(cands))
+	advices := make([]string, len(cands))
+	reasons := make([]string, len(cands))
 	for i, c := range cands {
 		kind := c.Kind
 		if kind == "" {
@@ -92,23 +100,27 @@ func (r *dictPathCandidateRepo) UpsertBatch(ctx context.Context, cands []*DictPa
 		hits[i] = c.Hits
 		hostCounts[i] = c.HostCount
 		scores[i] = c.Score
+		advices[i] = c.Advice
+		reasons[i] = c.AdviceReason
 		// jsonb 走 text[] 传参再逐元素 cast：pgx 对 jsonb 数组元素的 []byte
 		// 编码不可靠，文本中间层是稳妥路径。
 		samples[i] = string(c.SampleHosts)
 	}
 	tag, err := r.r.pool.Exec(ctx, `
-insert into dict_path_candidates (kind, value, category, hits, host_count, score, sample_hosts)
-select k, v, c, h, hc, sc, smp::jsonb
-  from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::text[])
-       as t(k, v, c, h, hc, sc, smp)
+insert into dict_path_candidates (kind, value, category, hits, host_count, score, sample_hosts, advice, advice_reason)
+select k, v, c, h, hc, sc, smp::jsonb, av, ar
+  from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::text[], $8::text[], $9::text[])
+       as t(k, v, c, h, hc, sc, smp, av, ar)
 on conflict (kind, value) do update set
 	category = excluded.category,
 	hits = excluded.hits,
 	host_count = excluded.host_count,
 	score = excluded.score,
 	sample_hosts = excluded.sample_hosts,
+	advice = excluded.advice,
+	advice_reason = excluded.advice_reason,
 	updated_at = now()`,
-		kinds, values, categories, hits, hostCounts, scores, samples)
+		kinds, values, categories, hits, hostCounts, scores, samples, advices, reasons)
 	if err != nil {
 		return 0, err
 	}
@@ -132,8 +144,8 @@ func (r *dictPathCandidateRepo) List(ctx context.Context, kind, status, category
 		return nil, 0, err
 	}
 	rows, err := r.r.pool.Query(ctx, `
-select id, kind, value, category, hits, host_count, score, status, coalesce(sample_hosts::text, '[]'),
-       decided_at, coalesce(publish_log_id, 0), created_at, updated_at
+select id, kind, value, category, hits, host_count, score, status, advice, advice_reason,
+       coalesce(sample_hosts::text, '[]'), decided_at, coalesce(publish_log_id, 0), created_at, updated_at
   from dict_path_candidates
  where ($1 = '' or kind = $1) and ($2 = '' or status = $2) and ($3 = '' or category = $3)
  order by score desc, updated_at desc, id desc
@@ -146,7 +158,7 @@ select id, kind, value, category, hits, host_count, score, status, coalesce(samp
 	for rows.Next() {
 		var c DictPathCandidate
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Value, &c.Category, &c.Hits, &c.HostCount, &c.Score,
-			&c.Status, &c.SampleHostsRaw, &c.DecidedAt, &c.PublishLogID, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			&c.Status, &c.Advice, &c.AdviceReason, &c.SampleHostsRaw, &c.DecidedAt, &c.PublishLogID, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, &c)
@@ -234,6 +246,29 @@ func (r *dictPathCandidateRepo) CountsByStatus(ctx context.Context, kind string)
 			return nil, err
 		}
 		out[st] = n
+	}
+	return out, rows.Err()
+}
+
+func (r *dictPathCandidateRepo) PendingIDsByAdvice(ctx context.Context, kind, advice string) ([]int64, error) {
+	if r.r == nil {
+		return nil, errUninitialized()
+	}
+	rows, err := r.r.pool.Query(ctx, `
+select id from dict_path_candidates
+ where kind = $1 and advice = $2 and status = 'pending'
+ order by score desc, id`, kind, advice)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
 	}
 	return out, rows.Err()
 }

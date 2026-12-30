@@ -211,6 +211,161 @@ func DictSubdomainScore(hits, rootCount int, category string) int {
 	return minInt(100, hitsPart+rootsPart+weight)
 }
 
+// ---------------------------------------------------------------------------
+// 发布建议（2026-12-30 用户拍板）：机器算档、人工拍板——算法只给建议与理由，
+// 批准权在人工（发布是对外推送，证据先于结论）。
+// ---------------------------------------------------------------------------
+
+// 发布建议三档。
+const (
+	AdvicePublish = "publish" // 建议发布（一键处理的自动批准档）
+	AdviceReview  = "review"  // 待酌（人工逐条看）
+	AdviceDiscard = "discard" // 建议放弃（一键处理的自动驳回档，同时拉黑扫描热词）
+)
+
+// dictAdviceGenericity 通用性分（0-45）：独立站点/根域数是词表公共价值的核心。
+func dictAdviceGenericity(hostCount int) int {
+	switch {
+	case hostCount >= 10:
+		return 45
+	case hostCount >= 5:
+		return 38
+	case hostCount >= 3:
+		return 30
+	case hostCount == 2:
+		return 15
+	default:
+		return 0
+	}
+}
+
+// dictAdviceCredibility 可信度分（0-20）：任务数——多任务重复观察才是稳定信号。
+func dictAdviceCredibility(hits int) int {
+	switch {
+	case hits >= 5:
+		return 20
+	case hits >= 3:
+		return 14
+	case hits == 2:
+		return 8
+	default:
+		return 0
+	}
+}
+
+// dictAdviceSemantic 语义价值分（0-25）：高价值分类（隐藏面/敏感文件/管理入口/
+// 环境命名）给满档；misc 是兜底分类，公共价值最低。
+func dictAdviceSemantic(kind, category string) int {
+	high := map[string]bool{"backup": true, "actuator": true, "config": true, "admin": true, "env": true}
+	mid := map[string]bool{"dev": true, "ops": true, "data": true}
+	low := map[string]bool{"api": true, "upload": true, "app": true}
+	switch {
+	case high[category]:
+		return 25
+	case mid[category]:
+		return 20
+	case low[category]:
+		return 18
+	default:
+		return 6 // misc
+	}
+}
+
+// dictAdviceIncremental 增量价值分（0-10）：子域词已在内置 subdomains 词表 =
+// 发上去是重复条目，零增量；路径无内置比对口径，按分类非 misc 给满。
+func dictAdviceIncremental(kind, category string, inBuiltin bool) int {
+	if kind == repo.DictKindSubdomain {
+		if inBuiltin {
+			return 0
+		}
+		return 10
+	}
+	if category == "misc" {
+		return 2
+	}
+	return 10
+}
+
+// dictAdviceHardExclusion 硬性排除：命中即 discard（发上去要么没用要么有害）。
+// 返回空串表示不命中。
+func dictAdviceHardExclusion(kind, value string, hostCount int, inBuiltin bool) string {
+	if hostCount <= 1 {
+		return "仅 1 个" + map[string]string{repo.DictKindSubdomain: "根域", repo.DictKindPath: "站点"}[kind] + "（私有命名，发布等于泄露目标画像）"
+	}
+	trimmed := strings.TrimPrefix(value, "/")
+	if trimmed == "" {
+		return "空值"
+	}
+	allDigits := true
+	for _, r := range trimmed {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return "纯数字（ID/端口类，无爆破价值）"
+	}
+	if len(trimmed) >= 32 && !strings.ContainsAny(trimmed, "-_./") {
+		return "≥32 位无分隔串（哈希/随机命名）"
+	}
+	if kind == repo.DictKindSubdomain && inBuiltin {
+		return "已在内置 subdomains 词表（零增量）"
+	}
+	return ""
+}
+
+// DictPublishAdvice 计算一条候选的发布建议：advice 三档 + 可解释理由串。
+// score = 通用性45 + 可信度20 + 语义价值25 + 增量价值10；
+// publish ≥70；硬排或 <35 discard；其余 review。
+func DictPublishAdvice(kind, value string, hits, hostCount int, category string, inBuiltin bool) (advice, reason string) {
+	if hard := dictAdviceHardExclusion(kind, value, hostCount, inBuiltin); hard != "" {
+		return AdviceDiscard, hard
+	}
+	score := dictAdviceGenericity(hostCount) + dictAdviceCredibility(hits) +
+		dictAdviceSemantic(kind, category) + dictAdviceIncremental(kind, category, inBuiltin)
+
+	unit := map[string]string{repo.DictKindSubdomain: "根域", repo.DictKindPath: "站点"}[kind]
+	factor := fmt.Sprintf("%d %s × %d 任务 × %s", hostCount, unit, hits, category)
+	if kind == repo.DictKindSubdomain {
+		if inBuiltin {
+			factor += " · 已内置"
+		} else {
+			factor += " · 非内置"
+		}
+	}
+	switch {
+	case score >= 70:
+		return AdvicePublish, factor + "，建议发布"
+	case score < 35:
+		return AdviceDiscard, factor + fmt.Sprintf("（%d 分）偏弱", score)
+	default:
+		return AdviceReview, factor + fmt.Sprintf("（%d 分）待酌", score)
+	}
+}
+
+// builtinSubdomainWords 读内置 subdomains 词表（字典库同步副本）做子域增量查重；
+// 读不到返回空集（跳过查重，不阻断生成）。
+func builtinSubdomainWords(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	r := repo.Default()
+	if r == nil {
+		return out
+	}
+	dict, err := r.Dictionaries().GetByName(ctx, "subdomains")
+	if err != nil {
+		return out
+	}
+	values, err := r.Dictionaries().ListEntriesForExpand(ctx, dict.ID.Hex(), 100000)
+	if err != nil {
+		return out
+	}
+	for _, v := range values {
+		out[strings.ToLower(strings.TrimSpace(v))] = true
+	}
+	return out
+}
+
 // buildSubdomainWordlistFile 组子域词表文件内容：小写 → 去重 → 排序 →
 // 纯标签一行一个（无注释行，子域爆破器不识别注释；空串/非法标签丢弃——
 // 词表要的是可拼接的爆破词位置，不是完整域名）。
@@ -302,6 +457,8 @@ func (s *DictPublishCandidateService) Generate(ctx context.Context, kind string)
 		if err != nil {
 			return nil, fmt.Errorf("聚合根域分布失败: %w", err)
 		}
+		// 增量查重：内置 subdomains 词表（字典库同步副本）读不到就跳过查重。
+		builtin := builtinSubdomainWords(ctx)
 		cands = make([]*repo.DictPathCandidate, 0, len(entries))
 		for _, e := range entries {
 			st := stats[e.Value]
@@ -309,6 +466,7 @@ func (s *DictPublishCandidateService) Generate(ctx context.Context, kind string)
 				st = &repo.DictRootStats{}
 			}
 			category := DictSubdomainCategory(e.Value)
+			advice, reason := DictPublishAdvice(kind, e.Value, e.Hits, st.RootCount, category, builtin[strings.ToLower(e.Value)])
 			cands = append(cands, &repo.DictPathCandidate{
 				Kind:        kind,
 				Value:       e.Value,
@@ -317,6 +475,8 @@ func (s *DictPublishCandidateService) Generate(ctx context.Context, kind string)
 				HostCount:   st.RootCount, // 子域语义：独立根域数
 				Score:       DictSubdomainScore(e.Hits, st.RootCount, category),
 				SampleHosts: st.Samples,
+				Advice:      advice,
+				AdviceReason: reason,
 			})
 		}
 	} else {
@@ -331,6 +491,7 @@ func (s *DictPublishCandidateService) Generate(ctx context.Context, kind string)
 				st = &repo.DictPathStats{}
 			}
 			category := DictPathCategory(e.Value)
+			advice, reason := DictPublishAdvice(kind, e.Value, e.Hits, st.HostCount, category, false)
 			cands = append(cands, &repo.DictPathCandidate{
 				Kind:        kind,
 				Value:       e.Value,
@@ -339,6 +500,8 @@ func (s *DictPublishCandidateService) Generate(ctx context.Context, kind string)
 				HostCount:   st.HostCount,
 				Score:       DictPathScore(e.Hits, st.HostCount, category),
 				SampleHosts: st.Samples,
+				Advice:      advice,
+				AdviceReason: reason,
 			})
 		}
 	}
@@ -401,6 +564,42 @@ func (s *DictPublishCandidateService) setStatus(ctx context.Context, ids []int64
 		}
 	}
 	return len(values), nil
+}
+
+// ApplyAdvice 按建议一键处理（2026-12-30 用户拍板：发布＋放弃双批量）——
+// 批准全部「发布」档 pending、驳回全部「放弃」档 pending（驳回复用拉黑闭环），
+// 「待酌」档留给人工。每次调用写一条操作日志（handler 层）。
+func (s *DictPublishCandidateService) ApplyAdvice(ctx context.Context, kind string) (approved, rejected int, err error) {
+	if kind != repo.DictKindSubdomain {
+		kind = repo.DictKindPath
+	}
+	r := repo.Default()
+	if r == nil {
+		return 0, 0, fmt.Errorf("数据层未初始化")
+	}
+	pubIDs, err := r.DictPathCandidates().PendingIDsByAdvice(ctx, kind, AdvicePublish)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(pubIDs) > 0 {
+		if _, err := r.DictPathCandidates().SetStatus(ctx, pubIDs, "approved"); err != nil {
+			return 0, 0, err
+		}
+		approved = len(pubIDs)
+	}
+	disIDs, err := r.DictPathCandidates().PendingIDsByAdvice(ctx, kind, AdviceDiscard)
+	if err != nil {
+		return approved, 0, err
+	}
+	if len(disIDs) > 0 {
+		// 复用 setStatus 的驳回闭环（按行 kind 回写 dict_learning.denied）。
+		if n, err := s.setStatus(ctx, disIDs, "rejected"); err != nil {
+			return approved, 0, err
+		} else {
+			rejected = n
+		}
+	}
+	return approved, rejected, nil
 }
 
 // CountsByStatus 按类别统计各状态计数（UI 徽标）。

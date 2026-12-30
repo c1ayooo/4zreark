@@ -71,6 +71,9 @@ export interface DictPathCandidate {
   /** 置信度 0-100 */
   score: number
   status: DictPathCandidateStatus
+  /** 发布建议三档：publish/review/discard（空=未生成）；机器算档、人工拍板 */
+  advice?: string
+  advice_reason?: string
   sample_hosts: DictPathSampleHost[]
   decided_at?: string | null
   publish_log_id: number
@@ -121,6 +124,9 @@ export const dictPublishApi = {
     api.post<unknown, ApiResponse<{ updated: number }>>('/dict-learning/publish/candidates/reject', { ids }),
   enqueue: (kind: DictWordKind = 'path', category = '') =>
     api.post<unknown, ApiResponse<null>>('/dict-learning/publish/enqueue', { kind, category }),
+  /** 按建议一键处理：批准全部「发布」档 pending、驳回全部「放弃」档 pending */
+  applyAdvice: (kind: DictWordKind = 'path') =>
+    api.post<unknown, ApiResponse<{ approved: number; rejected: number }>>('/dict-learning/publish/apply-advice', { kind }),
   logs: (limit = 100) =>
     api.get<unknown, ApiResponse<{ items: DictPublishLogEntry[] }>>('/dict-learning/publish/log', { params: { limit } }),
   counts: (kind: DictWordKind = 'path') =>

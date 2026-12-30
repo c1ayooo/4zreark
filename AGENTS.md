@@ -386,7 +386,21 @@ frontend/    React SPA，构建产物由后端从磁盘托管在 /static
   发布编排 `service/fingerprint_publish.go`、接口 `api/publish_config_handler.go`
   （`/api/publish/config*`、`/api/governance/fingerprint-publish*`）、DSL→regexps 翻译器
   `internal/recon/fingerprint/publish.go`、fingers YAML 视图与整树校验 `internal/kernel/fingerspublish.go`、
-  发布日志表 `fingerprint_publish_log` 与 `poc_publish_log`（迁移 `migration_poc_publish_log.sql`）；前端集中在模板工坊（2026-12-30，`pages/workshop/` 四页签，共用 `components/publish/PublishConfigForm.tsx`——候选待审、发布动作与三份日志的唯一管理面，旧入口已移除、上下文里的发布按钮保留，UI-DESIGN §6.28）。词表发布含路径与子域两种 kind（✅ 2026-12-30 子域闭环：`ExtractSubdomainLabel` 首标签计频晋升不变，新增 `dict_learning_roots` 记录标签×根域观测，候选评分＝任务数×独立根域数×分类（env/api/admin/app/ops/data/misc），发布 `dicts/subdomain/<分类>.txt`，回灌 `subdomain-learned-<分类>`（type=subdomain，子域任务字典下拉直接可选）；`dict_path_candidates` 加 `kind` 列复用一张候选表（唯一键 (kind,value)），迁移 `migration_dict_subdomain_publish.sql`）。
+  发布日志表 `fingerprint_publish_log` 与 `poc_publish_log`（迁移 `migration_poc_publish_log.sql`）；前端集中在模板工坊（2026-12-30，`pages/workshop/` 四页签，共用 `components/publish/PublishConfigForm.tsx`——候选待审、发布动作与三份日志的唯一管理面，旧入口已移除、上下文里的发布按钮保留，UI-DESIGN §6.28）。词表发布含路径与子域两种 kind（✅ 2026-12-30 子域闭环：`ExtractSubdomainLabel` 首标签计频晋升不变，新增 `dict_learning_roots` 记录标签×根域观测，候选评分＝任务数×独立根域数×分类（env/api/admin/app/ops/data/misc），发布 `dicts/subdomain/<分类>.txt`，回灌 `subdomain-learned-<分类>`（type=subdomain，子域任务字典下拉直接可选）；`dict_path_candidates` 加 `kind` 列复用一张候选表（唯一键 (kind,value)），迁移 `migration_dict_subdomain_publish.sql`）。同日追加（用户拍板「定期拉仓自动落地可见」与「发布建议算法」）：
+  ① 官方 nuclei 镜像导入——`tree/nuclei`（14000+ 模板）此前无人消费，`ScanNucleiMirror` 只导
+  critical/high 带 CVE（source='mirror'，首启 onChange 实测导入 2844 个），随 `IndexPocLibrary`
+  进情报载体（与 directory 同为 T3 权威来源）；② 同步可见性——模板工坊「模板仓」页签
+  （`/workshop/repo` 五页签之一，`api/template_sync_handler.go`；kernel 投影 `SyncStatusView`
+  不泄 4zrecon/source 类型，main 闭包适配 `service.TemplateSyncControl`）：状态卡
+  （commit/同步时间/phase/连续失败）＋四类落地计数＋手动强制同步（异步趟，写审计）＋间隔热调
+  （设置键 `template_sync`，`kernel.TemplateSyncCfgDynamic` 每拍重求值，改后下一拍生效）；
+  ③ dicts 回灌挂 commit 变化（此前每日一次，onChange 链调 `DictSyncService.Sync`）；
+  ④ 发布建议算法——`DictPublishAdvice` 三档（publish≥70 分 / discard=硬排或<35 / review 中间），
+  评分＝通用性45＋可信度20＋语义价值25＋增量价值10；硬排（直接放弃）：单站点/单根域、纯数字、
+  ≥32 位无分隔串、子域已在内置 subdomains 词表；理由串可解释存 `advice`/`advice_reason`
+  （迁移 `migration_dict_publish_advice.sql`，生成候选时刷新）；「按建议处理」一键
+  （`POST /dict-learning/publish/apply-advice`，dictionary:write＋审计）：批准全部发布档 pending＋
+  驳回全部放弃档 pending（复用拉黑闭环），待酌档留人工。
 - 指纹候选与 fingers 快照热更新：候选服务 `service/fingerprint_candidate_service.go`、
   候选仓储 `repo/fingerprint_candidate_repo.go`、接口 `api/fingerprint_candidate_handler.go`
   （挂 `/api/governance/fingerprint-candidates*`），前端在模板工坊「指纹反哺」页签候选段；

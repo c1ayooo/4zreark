@@ -38,6 +38,11 @@ type PluginRepo interface {
 type DictRepo interface {
 	Create(ctx context.Context, d *models.Dictionary) error
 	GetByID(ctx context.Context, id string) (*models.Dictionary, error)
+	// GetByName 按名称取字典（内置词表同步副本查重用；不存在返回 ErrNotFound）。
+	GetByName(ctx context.Context, name string) (*models.Dictionary, error)
+	// CountLearned 学得词表计数（模板工坊「模板仓」页签的落地计数：
+	// dirscan-learned-* / subdomain-learned-* 内置字典数）。
+	CountLearned(ctx context.Context) (int64, error)
 	List(ctx context.Context, dictType string, page, pageSize int) ([]*models.Dictionary, int64, error)
 	Delete(ctx context.Context, id string) error
 
@@ -322,6 +327,17 @@ func (r *dictRepo) GetByID(ctx context.Context, id string) (*models.Dictionary, 
 		return nil, ErrNotFound
 	}
 	return scanDict(r.r.pool.QueryRow(ctx, `select `+dictColumns+` from dictionaries where id = $1`, id))
+}
+
+func (r *dictRepo) CountLearned(ctx context.Context) (int64, error) {
+	var n int64
+	err := r.r.pool.QueryRow(ctx,
+		`select count(*) from dictionaries where name like '%-learned-%'`).Scan(&n)
+	return n, err
+}
+
+func (r *dictRepo) GetByName(ctx context.Context, name string) (*models.Dictionary, error) {
+	return scanDict(r.r.pool.QueryRow(ctx, `select `+dictColumns+` from dictionaries where name = $1 order by id limit 1`, name))
 }
 
 func (r *dictRepo) List(ctx context.Context, dictType string, page, pageSize int) ([]*models.Dictionary, int64, error) {

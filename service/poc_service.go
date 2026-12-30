@@ -2,6 +2,7 @@ package service
 
 import (
 	"archive/zip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -332,6 +333,72 @@ func (s *POCService) ScanPOCDirectory(pocDir string) {
 		}
 		log.Printf("[POCService] Import error: %s", msg)
 	}
+}
+
+// ScanNucleiMirror 扫描模板仓的官方 nuclei 镜像（tree/nuclei），只导入
+// critical/high 且带 CVE 的模板，source='mirror'。用户拍板（2026-12-30）：
+// 镜像 14000+ 模板全量进库浏览与扫描候选都过噪；高危带 CVE 子集是「PoC 库
+// 太少」的直接解法，也随 IndexPocLibrary 进情报载体（官方镜像 = T3 权威来源）。
+// 幂等：importParsed 按 template_id/name 跳过已存在；整目录重扫的成本只有解析。
+func (s *POCService) ScanNucleiMirror(ctx context.Context, mirrorDir string) (*ImportResult, error) {
+	result := &ImportResult{Errors: make([]string, 0)}
+
+	info, err := os.Stat(mirrorDir)
+	if os.IsNotExist(err) {
+		return result, nil // 镜像目录不存在（旧模板仓没有 nuclei/），静默
+	}
+	if err != nil {
+		return nil, errors.New("failed to access mirror directory: " + err.Error())
+	}
+	if !info.IsDir() {
+		return nil, errors.New("mirror path is not a directory: " + mirrorDir)
+	}
+
+	var parsed []parsedPOC
+	walkErr := filepath.Walk(mirrorDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		// 15000+ 文件整扫分钟级：调用方取消（停机/超时）即中止本轮，幂等重扫续上。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".yaml" && ext != ".yml" {
+			return nil
+		}
+		if strings.HasPrefix(filepath.Base(path), ".") {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, "Failed to read "+path+": "+err.Error())
+			return nil
+		}
+		p, err := parseTemplate(content, path)
+		if err != nil {
+			// 镜像里存在少量非模板 yaml（README 资源等），按跳过计不入错误
+			result.Skipped++
+			return nil
+		}
+		sev := strings.ToLower(string(p.poc.Severity))
+		if (sev != "critical" && sev != "high") || len(p.poc.CVEID) == 0 {
+			result.Skipped++
+			return nil
+		}
+		p.poc.Source = "mirror"
+		parsed = append(parsed, *p)
+		return nil
+	})
+	if walkErr != nil {
+		return nil, errors.New("failed to walk mirror directory: " + walkErr.Error())
+	}
+
+	if err := s.importParsed(parsed, result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // GetByName 通过名称取 POC

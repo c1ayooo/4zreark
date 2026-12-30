@@ -12,6 +12,7 @@ import {
   type DictPublishLogEntry,
   type DictWordKind,
 } from '@/api/dictLearning'
+import { Zap } from 'lucide-react'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
 import EmptyState from '@/components/common/EmptyState'
@@ -38,6 +39,12 @@ const pathCategoryLabels: Record<string, string> = {
 
 const pathCategories = ['admin', 'api', 'actuator', 'config', 'backup', 'upload', 'dev', 'misc']
 const subdomainCategories = ['env', 'api', 'admin', 'app', 'ops', 'data', 'misc']
+
+const adviceMeta: Record<string, { label: string; color: string }> = {
+  publish: { label: '发布', color: 'green' },
+  review: { label: '待酌', color: 'orange' },
+  discard: { label: '放弃', color: 'red' },
+}
 
 const statusMeta: Record<DictPathCandidateStatus, { label: string; tag: string }> = {
   pending: { label: '待审', tag: 'default' },
@@ -113,6 +120,26 @@ export default function DictPublishPanel() {
     onError: (e: Error) => toast({ title: '入队失败', description: e?.message, variant: 'destructive' }),
   })
 
+  // 按建议一键处理（2026-12-30 用户拍板双批量）：批准全部「发布」档 pending、
+  // 驳回全部「放弃」档 pending，人工只看「待酌」档。
+  const applyAdvice = useMutation({
+    mutationFn: () => dictPublishApi.applyAdvice(kind),
+    onSuccess: (res) => {
+      toast({ title: `已按建议处理：批准 ${res.data?.approved ?? 0} 条，驳回 ${res.data?.rejected ?? 0} 条` })
+      invalidate()
+    },
+    onError: (e: Error) => toast({ title: '处理失败', description: e?.message, variant: 'destructive' }),
+  })
+
+  const doApplyAdvice = async () => {
+    const ok = await confirm({
+      title: '按建议批量处理待审候选？',
+      description: '批准全部「发布」档待审候选（入发布范围）、驳回全部「放弃」档候选（同时拉黑扫描热词）；「待酌」档不受影响，仍需人工逐条处理。操作写审计日志。',
+      confirmText: '按建议处理',
+    })
+    if (ok) applyAdvice.mutate()
+  }
+
   const batchDecide = async (action: 'approve' | 'reject') => {
     const ids = selected.map(Number)
     if (ids.length === 0) return
@@ -186,6 +213,21 @@ export default function DictPublishPanel() {
         return (
           <Tooltip title={names.join('、')}>
             <span className="block truncate font-mono text-xs text-muted-foreground">{names.slice(0, 3).join('、')}{names.length > 3 ? ` 等 ${names.length} 个` : ''}</span>
+          </Tooltip>
+        )
+      },
+    },
+    {
+      title: '建议',
+      dataIndex: 'advice',
+      key: 'advice',
+      width: 90,
+      render: (v: string, r: DictPathCandidate) => {
+        if (!v) return <span className="text-xs text-muted-foreground">—</span>
+        const meta = adviceMeta[v]
+        return (
+          <Tooltip title={r.advice_reason || v}>
+            <Tag color={meta?.color} className="cursor-help">{meta?.label ?? v}</Tag>
           </Tooltip>
         )
       },
@@ -282,6 +324,16 @@ export default function DictPublishPanel() {
           >
             驳回{selected.length > 0 ? ` ${selected.length} 条` : ''}
           </Button>
+          <Tooltip title="批准全部「发布」档待审候选、驳回全部「放弃」档候选（同时拉黑扫描热词）；「待酌」档留人工">
+            <Button
+              size="small"
+              icon={<Zap className="h-3.5 w-3.5" />}
+              loading={applyAdvice.isPending}
+              onClick={doApplyAdvice}
+            >
+              按建议处理
+            </Button>
+          </Tooltip>
           <Popconfirm
             title={isSub ? '发布全部已批准子域分类？' : '发布全部已批准路径分类？'}
             description={isSub ? '按分类逐个写入模板仓 dicts/subdomain/，每个分类一个 commit。' : '按分类逐个写入模板仓 dicts/dirscan/，每个分类一个 commit。'}

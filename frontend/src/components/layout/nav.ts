@@ -202,6 +202,8 @@ export const NAV_MODULES: NavModule[] = [
           { path: '/workshop/fingerprints', label: '指纹反哺', roles: ROLE_OPS },
           { path: '/workshop/pocs', label: 'PoC 发布', roles: ROLE_OPS },
           { path: '/workshop/dicts', label: '词表发布', roles: ROLE_OPS },
+          { path: '/workshop/intel', label: '情报转换', roles: ROLE_OPS },
+          { path: '/workshop/repo', label: '模板仓', roles: ROLE_OPS },
           { path: '/workshop/config', label: '发布配置', roles: ROLE_ADMIN },
         ],
       },

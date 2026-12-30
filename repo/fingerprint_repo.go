@@ -83,6 +83,8 @@ type FpHit struct {
 
 // FingerprintRepo 是指纹规则与命中的唯一数据入口。
 type FingerprintRepo interface {
+	// CountBySource 按来源计数（模板工坊「模板仓」页签的落地计数）。
+	CountBySource(ctx context.Context, source string) (int64, error)
 	ListRules(ctx context.Context, enabledOnly bool) ([]*FpRule, error)
 	// ListExpressionRules 取 expression 非空的规则（探测侧 expression 通道的求值输入）。
 	// 与 ListRules 分开：ListRules 只返回治理域可执行的条件树规则，另有两个调用方
@@ -142,6 +144,12 @@ func scanFpRule(row pgx.Row) (*FpRule, error) {
 		_ = json.Unmarshal(legacy, &r.Legacy)
 	}
 	return &r, nil
+}
+
+func (r *fingerprintRepo) CountBySource(ctx context.Context, source string) (int64, error) {
+	var n int64
+	err := r.r.pool.QueryRow(ctx, `select count(*) from fingerprint_rules where source = $1`, source).Scan(&n)
+	return n, err
 }
 
 func (r *fingerprintRepo) ListRules(ctx context.Context, enabledOnly bool) ([]*FpRule, error) {

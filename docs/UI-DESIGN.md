@@ -232,7 +232,7 @@ export default {
   | 信息收集 | 调度 | `/tasks` 任务管理（✅ 2026-12-27：P1 列表改形，规格 §6.9）· `/policies` 策略（✅ 2026-12-27：P1 新页，规格 §6.6）· `/planning` 巡航（✅ 2026-12-27：P1 新页——巡航 / 站点巡检 / 采集计划并单表，规格 §6.7；✅ 2026-12-28 导航名与页面标题由「计划与调度」改称「巡航」，路径与页内页签不变）· `/tasklogs` 运行日志（不动） |
   | 信息收集 | 配置 | `/fingerprints` 指纹库（不动）· `/pocs` POC 与模板（✅ 2026-12-27：P1 自威胁情报挪入、改称「POC 与模板」，页面充实 ✅ P3 模板工作台已实现（§6.18）、🔶 P4 其余）· `/dictionaries` 字典（「路径发布」页签 ✅ 2026-12-30 移入模板工坊 `/workshop/dicts`，规格 §6.28；🔶 P4 其余）· `/sources` 数据源（✅ 2026-12-30 页内两页签 `?tab=engines`／`?tab=enterprise`：资产搜索引擎（默认，原页面整体平移）· 企业信息数据源（企查查 / 爱企查 / 天眼查 扫码登录与会话托管，自系统设置「数据源会话」迁入；后端 AdminMiddleware，页签 admin 档、operator 不显示，单页签时不出分段控件））——工作区名 ✅ 2026-12-30 由「武器库」改称「配置」 |
   | 威胁情报 | — | `/intel` 漏洞情报（不动）· `/github-leaks` 代码泄露（✅ 2026-12-27：P1 自信息收集「发现」挪入、改称「代码泄露」，页面充实 ✅ P3 研判工作台已落地，规格 §6.17）· `/watch` 关注与订阅（不动） |
-  | 模板工坊 | 模板工坊 | `/workshop/fingerprints` 指纹反哺（✅ 2026-12-30 新模块：候选待审 ＋ learned 规则发布 ＋ 发布日志，自指纹库页平移，规格 §6.28）· `/workshop/pocs` PoC 发布（发布日志，发布动作留在情报实体行 / 哨兵发现，规格 §6.28）· `/workshop/dicts` 词表发布（自字典页「路径发布」页签整体平移，规格 §6.28）· `/workshop/config` 发布配置（发布开关＋令牌/仓址，自情报模块设置弹窗「发布」区平移，规格 §6.28；admin 档）——单工作区四成员页，页头不显工作区页签、页内页签条承载 |
+  | 模板工坊 | 模板工坊 | `/workshop/fingerprints` 指纹反哺（✅ 2026-12-30 新模块：候选待审 ＋ learned 规则发布 ＋ 发布日志，自指纹库页平移，规格 §6.28）· `/workshop/pocs` PoC 发布（发布日志，发布动作留在情报实体行 / 哨兵发现，规格 §6.28）· `/workshop/dicts` 词表发布（自字典页「路径发布」页签整体平移，规格 §6.28）· `/workshop/config` 发布配置（发布开关＋令牌/仓址，自情报模块设置弹窗「发布」区平移，规格 §6.28；admin 档）· `/workshop/intel` 情报转换（✅ 2026-12-30 新页：情报载体分级处置——高危好利用转 neutron 模板（T3+/T4 自动入库、T2 待审），其余归档模板仓 archive/（不进扫描链）；脚本类走 AI（LLM 流水线判定用途）读语义生成模板草稿，产物带 ai-generated 标识、不自称 verified；统计卡＋状态 pill＋批量确认入库/归档发布/跳过；转换配置卡在页顶，总开关默认关）——单工作区多成员页，页内页签条承载 |
   | 代码审计 | 不变 | ARL 无对应物，本仓独有（✅ 2026-12-30：`仓库` `提交` `审计任务` `发现` `技能库` 五个单页工作区——新增「审计任务」`/sentinel/audit` 仓级 AI 审计，规格 §6.27、契约 [contracts/sentinel-audit.md](contracts/sentinel-audit.md)；此前 2026-12-28：「AI 对话」工作区撤销，`/sentinel/skills` 技能库顶替其位，规格 §6.23） |
   | 系统 | 接入 | `/mcp` MCP 中心（✅ 2026-12-27：P1 新页，规格 §6.8；✅ 2026-12-27 P5：只读试跑台与 SKILL 下载）· `/users` 用户（✅ 2026-12-27：P1 挪入「接入」，页面不动）· `/audit` 审计日志（✅ 2026-12-27：P1 挪入「接入」，页面不动） |
   | 系统 | 运维 | `/nodes` 节点（✅ 2026-12-27：P1 挪入「运维」，页面不动；✅ P4 并发热调口径 §6.22）· `/queue` 队列（✅ 2026-12-27：P1 挪入「运维」，页面不动；✅ P4 容量热调 §6.22）· `/tools` 工具箱（✅ 2026-12-27：P1 挪入「运维」，页面不动）· `/settings` 设置（✅ 2026-12-27：P1 挪入「运维」，页面不动；✅ P4 五域重组＋脏状态＋`/`检索 §6.19，代理池 §6.20，备份恢复与更新 §6.21） |
@@ -2046,6 +2046,7 @@ theme={{
 | --- | --- | --- | --- |
 | 指纹反哺 | `/workshop/fingerprints` | OPS | 统计卡（候选待审 / learned 规则 / 已发布 / 失败）＋候选待审表（名称建议 / 表达式 / 站点数·未命中 / 样例站点 / 确认·驳回、「立即分析」手动触发，平台每 6 小时自动一轮）＋确认弹窗（可改名，确认即 `source=learned` 立即参与匹配）＋learned 规则表（发布按钮·发布状态徽标·启停）＋指纹发布日志（最近 30 条）。规则库的浏览 / 编辑 / 新建 / 同步仍留指纹库页 |
 | PoC 发布 | `/workshop/pocs` | OPS | 统计卡（成功 / 失败 / 排队中）＋入口说明卡（发布动作留在威胁情报实体行与哨兵发现）＋发布日志表（`poc_publish_log`：时间 / 标题 / 模板 / 状态 / Commit / 路径 / 错误，行点击开详情抽屉） |
+| 模板仓 | `/workshop/repo` | OPS | 同步状态卡（commit/上次同步/上次检查/phase/连续失败，running 时 3 秒轮询）＋手动强制同步（admin，确认卡，异步趟）＋间隔热调（admin，5–1440 分钟设置键）＋自动落地表（fingers→指纹库 / pocs 精选→PoC 库 / nuclei 镜像高危带 CVE→PoC 库 / dicts→学得字典，各带落地计数）。候选表加「建议」列（发布/待酌/放弃三色＋理由 tooltip）＋「按建议处理」一键（批准发布档＋驳回放弃档，待酌留人工）。规格 §6.28 |
 | 词表发布 | `/workshop/dicts` | OPS | 自字典页「路径发布」页签整体平移并扩双 kind（✅ 2026-12-30，`DictPublishPanel`）：「路径词表 / 子域词表」段切换——路径（dicts/dirscan/，独立站点数）与子域（dicts/subdomain/，独立根域数＝标签出现在多少个不同根域，七类 env/api/admin/app/ops/data/misc）；候选生成 / 批准 / 驳回 / 发布到模板仓＋状态与分类筛选＋发布日志（含两类，按模板仓路径标注词表类型） |
 | 发布配置 | `/workshop/config` | ADMIN | 发布开关（`publish` 模块开关，危险能力默认关，开启前确认并写审计）＋令牌与仓址表单（`PublishConfigForm` 共用组件：掩码回显 / 验证 / 清除 / 新令牌覆盖 / 发布仓 GH 用户自动带出 / 分支） |
 
@@ -2062,5 +2063,5 @@ theme={{
 **数据**：`fingerprint_publish_log` / `poc_publish_log`（迁移 `migration_poc_publish_log.sql`，本节同日补齐）
 / `dict_publish_log` 三份日志表口径不变；`dict_path_candidates` 加 `kind` 列（唯一键 (kind,value)，子域候选的
 「站点数」列显示独立根域数，事实源新表 `dict_learning_roots`——学习侧顺带记录标签×根域），迁移
-`migration_dict_subdomain_publish.sql`；子域回灌字典 `subdomain-learned-<分类>`（type=subdomain）。
+`migration_dict_subdomain_publish.sql`；子域回灌字典 `subdomain-learned-<分类>`（type=subdomain）。发布建议（✅ 2026-12-30 用户拍板算法）：候选列 `advice`/`advice_reason`（迁移 `migration_dict_publish_advice.sql`），三档 publish/review/discard，评分＝通用性45＋可信度20＋语义价值25＋增量价值10，硬排＝单站点/纯数字/长随机串/子域已内置；官方 nuclei 镜像导入只取 critical/high 带 CVE（source='mirror'）。
 前端查询键 `['fingerprint-publish-log']` / `['poc-publish-log']` / `['dict-publish-log']`。

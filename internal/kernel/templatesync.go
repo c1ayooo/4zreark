@@ -128,6 +128,66 @@ func TemplateSyncCfgFunc(repo, ref, token, proxy string, interval time.Duration,
 	}
 }
 
+// TemplateSyncCfgDynamic 同 TemplateSyncCfgFunc，但 interval 每拍重新求值——
+// 同步间隔走设置键热调（main 传读取函数，默认值兜底），改配置下一拍生效。
+func TemplateSyncCfgDynamic(repo, ref, token, proxy string, interval func() time.Duration, force bool) func() source.Config {
+	return func() source.Config {
+		return TemplateSyncConfig(repo, ref, token, proxy, interval(), force)
+	}
+}
+
+// SyncStatusView Manager 实时状态的纯数据投影（main 装配层转 service 视图用，
+// 不把 4zrecon/source 类型泄出 kernel）。
+type SyncStatusView struct {
+	Running             bool
+	Phase               string
+	Commit              string
+	PreviousCommit      string
+	SyncedAt            time.Time
+	LastCheckAt         time.Time
+	ConsecutiveFailures int
+	StateError          string
+}
+
+// ManagerStatusView 读管理器实时状态并投影。
+func ManagerStatusView(mgr *source.Manager) SyncStatusView {
+	st := mgr.Status()
+	state := st.State
+	return SyncStatusView{
+		Running:             st.Running,
+		Phase:               st.Phase,
+		Commit:              state.Commit,
+		PreviousCommit:      state.PreviousCommit,
+		SyncedAt:            state.SyncedAt,
+		LastCheckAt:         state.LastCheckAt,
+		ConsecutiveFailures: state.ConsecutiveFailures,
+		StateError:          st.StateError,
+	}
+}
+
+// ManagerIsRunning 管理器是否有一趟在跑。
+func ManagerIsRunning(mgr *source.Manager) bool { return mgr.Status().Running }
+
+// ManagerForceSync 立即强制一趟（忽略 head 相同短路，手动修复/手动同步用）。
+// 阻塞到趟结束；rollback 传当前生效 commit（换树失败回退到它）。token 现取。
+func ManagerForceSync(ctx context.Context, mgr *source.Manager, repo, ref, token, proxy, rollback string) error {
+	// ctx 只做取消闸：SyncWait 本身不带 ctx（内核签名），取消走 mgr.Cancel
+	// 由 Stop 链负责；这里靠 ctx.Done 提前返回「已取消」。
+	cfg := TemplateSyncConfig(repo, ref, token, proxy, 0, true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := mgr.SyncWait(cfg, rollback)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		mgr.Cancel()
+		return ctx.Err()
+	}
+}
+
 // WatchTemplateSync 轮询同步状态，commit 变化即触发 onChange（首次同步完成、
 // 以及启动时本地已有旧树，都会触发一次；幂等由消费方的哈希守卫保证）。
 // 阻塞在独立协程直到 stop 关闭；onChange 在该协程内串行执行，耗时操作请

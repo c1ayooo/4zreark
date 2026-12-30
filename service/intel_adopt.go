@@ -120,11 +120,12 @@ func IndexPocLibrary(ctx context.Context, limit int) (int, error) {
 		if ctx.Err() != nil {
 			return created, ctx.Err()
 		}
-		// 模板仓同步进来的模板：ScanPOCDirectory 落库时 source='directory'（官方
-		// nuclei-templates 同步已停用，目录导入的唯一来源就是模板仓镜像），它们是
-		// T3 的「权威来源」载体；手工 / 哨兵 / 情报来的保持各自来源。
+		// 模板仓同步进来的模板：ScanPOCDirectory 落库 source='directory'（精选
+		// 库），ScanNucleiMirror 落库 source='mirror'（官方 nuclei 镜像，2026-12-30
+		// 起只导 critical/high 带 CVE）——两者都是 T3 的「权威来源」载体；手工 /
+		// 哨兵 / 情报来的保持各自来源。
 		origin := carrierOriginPocLib
-		if p.Source == "directory" {
+		if p.Source == "directory" || p.Source == "mirror" {
 			origin = carrierOriginTemplateRepo
 		}
 		res, err := adoptLocalTemplate(ctx, localTemplateInput{

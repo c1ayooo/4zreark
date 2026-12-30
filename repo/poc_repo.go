@@ -36,6 +36,9 @@ type POCStats struct {
 
 // PocRepo 是 POC 仓储入口，覆盖列表、单条、批量、导入与统计。
 type PocRepo interface {
+	// CountBySource 按来源计数（模板工坊「模板仓」页签的落地计数：directory=精选库，
+	// mirror=官方 nuclei 镜像高危子集）。
+	CountBySource(ctx context.Context, source string) (int64, error)
 	Create(ctx context.Context, p *models.POC) error
 	// Upsert 在 template_id 或 name 命中已有记录时覆盖，保留原 id 与创建时间。
 	Upsert(ctx context.Context, p *models.POC) error
@@ -152,6 +155,12 @@ func pocUpdateArgs(p *models.POC) []any {
 const pocInsertSQL = `insert into pocs (` + pocColumns + `)
 	 values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 	 on conflict do nothing`
+
+func (r *pocRepo) CountBySource(ctx context.Context, source string) (int64, error) {
+	var n int64
+	err := r.r.pool.QueryRow(ctx, `select count(*) from pocs where source = $1`, source).Scan(&n)
+	return n, err
+}
 
 func (r *pocRepo) Create(ctx context.Context, p *models.POC) error {
 	normalizePOC(p)
