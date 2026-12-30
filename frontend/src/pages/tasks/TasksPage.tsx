@@ -20,7 +20,6 @@ import {
   Square,
   RefreshCw,
   RotateCw,
-  X,
   Activity,
   Clock,
   CheckCircle2,
@@ -30,12 +29,14 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import TaskCreateDialog from '@/components/tasks/TaskCreateDialog'
+import { SelectionTray, summarizeNames } from '@/components/common/list'
 import {
   TASK_STATUS_LABELS,
   TASK_TYPE_LABELS,
   getListStatusLabel,
   getModuleLabel,
   getRunningStage,
+  moduleFailures,
 } from './taskMeta'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { getErrorMessage } from '@/lib/errors'
@@ -78,8 +79,10 @@ export default function TasksPage() {
   const [projectFilter, setProjectFilter] = useState<string>(urlProjectId)
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined])
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
-  // 批量选择：只在当前列表页内有效，翻页/换筛选时清空（跨页批量误伤面大）
+  // 批量选择：跨页、跨筛选保留（UI-DESIGN §6.9，2026-12-30）——行名随抓取累积到
+  // selectedNames 供托盘与确认清单展示；批量动作后失败的行保留选中
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedNames, setSelectedNames] = useState<Record<string, string>>({})
   const [batchPending, setBatchPending] = useState(false)
   const cursor = cursorStack[cursorStack.length - 1]
   const page = cursorStack.length
@@ -110,11 +113,6 @@ export default function TasksPage() {
   useEffect(() => {
     setCursorStack([undefined])
   }, [search, statusFilter, typeFilter, projectFilter])
-
-  // 换筛选或翻页都清空选择：批量操作只对当前可见列表生效，跨页选择误伤面大
-  useEffect(() => {
-    setSelectedIds([])
-  }, [search, statusFilter, typeFilter, projectFilter, cursor])
 
   // 列表与指标卡同源刷新：任何任务状态变化后两者一起失效
   const refreshLists = useCallback(() => {
@@ -212,14 +210,21 @@ export default function TasksPage() {
   const hasMore = data?.data?.hasMore ?? false
   const nextCursor = data?.data?.nextCursor ?? ''
 
-  // 列表轮询会让选中行消失（如任务在「运行中」筛选下被暂停）：
-  // 把选择对齐到当前列表，操作条里的「已选 N」始终等于可操作的行
+  // 行名累积（托盘逐项移除 / 确认清单展示用）；列表轮询不回退旧名
   useEffect(() => {
-    const ids = new Set((data?.data?.list ?? []).map((t) => t.id))
-    setSelectedIds((prev) => {
-      const next = prev.filter((id) => ids.has(id))
-      return next.length === prev.length ? prev : next
+    if (tasks.length === 0) return
+    setSelectedNames((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const t of tasks) {
+        if (!next[t.id]) {
+          next[t.id] = t.name
+          changed = true
+        }
+      }
+      return changed ? next : prev
     })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data])
 
   // 指标卡（UI-DESIGN §6.9）：整卡可点＝切换对应状态筛选，再点取消；激活卡描边高亮。
@@ -238,8 +243,10 @@ export default function TasksPage() {
   const clickStatCard = (key: string) =>
     setStatusFilter(key === 'all' || statusFilter === key ? 'all' : key)
 
-  // 批量操作（UI-DESIGN §6.9）：循环调用既有单任务接口，不新增批量后端契约。
+  // 批量操作（UI-DESIGN §6.9，2026-12-30）：统一走 POST /tasks/batch（逐项复用单任务
+  // 语义）；跨页勾选的行状态本页不可知，按钮只按可见行禁用，越界行由后端逐项报错。
   const selectedTasks = tasks.filter((t) => selectedIds.includes(t.id))
+  const hasOffPageSelection = selectedIds.some((id) => !tasks.some((t) => t.id === id))
   const pauseIds = selectedTasks.filter((t) => t.status === 'running').map((t) => t.id)
   const stopIds = selectedTasks.filter((t) => t.status === 'running' || t.status === 'paused').map((t) => t.id)
   // 与单行删除一致：运行中任务不可删（单行按钮 disabled）
@@ -247,37 +254,39 @@ export default function TasksPage() {
 
   const runBatchAction = async (action: 'pause' | 'stop' | 'delete') => {
     const ids = action === 'pause' ? pauseIds : action === 'stop' ? stopIds : deleteIds
-    if (ids.length === 0) return
+    if (ids.length === 0 && !hasOffPageSelection) return
     const verb = action === 'pause' ? '暂停' : action === 'stop' ? '停止' : '删除'
+    const targetIds = ids.length > 0 ? ids : selectedIds
+    const names = targetIds.map((id) => selectedNames[id] || id)
+    const apiAction = action === 'stop' ? 'cancel' : action
     const ok = await confirm({
-      title: `批量${verb} ${ids.length} 个任务？`,
+      title: `批量${verb} ${targetIds.length} 个任务？`,
       description:
         action === 'delete'
-          ? `将删除 ${ids.length} 个任务，任务及其结果索引将被删除，结果历史不可恢复。`
-          : `将${verb} ${ids.length} 个${action === 'pause' ? '运行中' : '运行中/已暂停'}任务。`,
+          ? `将删除 ${targetIds.length} 个任务（${summarizeNames(names)}），任务及其结果索引将被删除，结果历史不可恢复。`
+          : `将${verb} ${targetIds.length} 个任务：${summarizeNames(names)}。`,
       destructive: action === 'delete',
     })
     if (!ok) return
     setBatchPending(true)
-    const fn =
-      action === 'pause' ? taskApi.pauseTask : action === 'stop' ? taskApi.cancelTask : taskApi.deleteTask
-    const results = await Promise.allSettled(ids.map((id) => fn(id)))
-    setBatchPending(false)
-    // 失败的行保留选中（UI-DESIGN §6.9），成功的行移出选择
-    const failedIds = results
-      .map((r, i) => (r.status === 'rejected' ? ids[i] : ''))
-      .filter(Boolean)
-    setSelectedIds(failedIds)
-    refreshLists()
-    const firstError = results.find((r) => r.status === 'rejected')
-    toast({
-      title: `成功 ${ids.length - failedIds.length} · 失败 ${failedIds.length}`,
-      variant: failedIds.length > 0 ? 'destructive' : 'default',
-      description:
-        firstError && firstError.status === 'rejected'
-          ? getErrorMessage(firstError.reason, `${verb}任务失败`)
-          : undefined,
-    })
+    try {
+      const res = await taskApi.batchTasks(apiAction, targetIds)
+      const results = res.data?.results ?? []
+      const failedIds = results.filter((r) => !r.ok).map((r) => r.id)
+      // 失败的行保留选中（UI-DESIGN §6.9），成功的行移出选择
+      setSelectedIds(failedIds)
+      refreshLists()
+      const firstError = results.find((r) => !r.ok)?.error
+      toast({
+        title: res.message || `成功 ${res.data?.ok ?? 0} · 失败 ${res.data?.failed ?? 0}`,
+        variant: failedIds.length > 0 ? 'destructive' : 'default',
+        description: firstError,
+      })
+    } catch (e) {
+      toast({ title: '批量操作失败', description: getErrorMessage(e, '请稍后重试'), variant: 'destructive' })
+    } finally {
+      setBatchPending(false)
+    }
   }
 
   const rowSelection: TableProps<Task>['rowSelection'] = {
@@ -316,11 +325,18 @@ export default function TasksPage() {
         // 运行中拼当前阶段（UI-DESIGN §6.9）：进行中 · 子域名枚举；无阶段名只显示进行中
         const stage =
           status === 'running' ? getModuleLabel(getRunningStage(task.progressDetails)) : ''
+        // 阶段异常态：completed/running 存在 failed 模块时追加点数（§6.9 2026-12-30）
+        const failures = moduleFailures(task.progressDetails)
         return (
           <Tag className={cn(getStatusColor(status))}>
             {status === 'running' && <PulseDot className="mr-1.5 align-[-0.125em]" />}
             {getListStatusLabel(status)}
             {stage && <span className="ml-1 font-normal opacity-90">· {stage}</span>}
+            {failures.length > 0 && (
+              <span className="ml-1 font-normal opacity-90" title={failures.map(getModuleLabel).join('、')}>
+                · {failures.length} 阶段异常
+              </span>
+            )}
           </Tag>
         )
       },
@@ -529,43 +545,39 @@ export default function TasksPage() {
         />
       </div>
 
-      {/* 批量操作条（UI-DESIGN §6.9）：勾选行后出现在筛选条下方 */}
-      {selectedIds.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
-          <span className="text-muted-foreground">
-            已选 <span className="text-foreground font-medium">{selectedIds.length}</span> 项
-          </span>
-          <Button
-            size="small"
-            disabled={pauseIds.length === 0 || batchPending}
-            onClick={() => runBatchAction('pause')}
-          >
-            <Pause className="mr-1 h-4 w-4" />
-            暂停
-          </Button>
-          <Button
-            size="small"
-            disabled={stopIds.length === 0 || batchPending}
-            onClick={() => runBatchAction('stop')}
-          >
-            <Square className="mr-1 h-4 w-4" />
-            停止
-          </Button>
-          <Button
-            size="small"
-            danger
-            disabled={deleteIds.length === 0 || batchPending}
-            onClick={() => runBatchAction('delete')}
-          >
-            <Trash2 className="mr-1 h-4 w-4" />
-            删除
-          </Button>
-          <Button size="small" onClick={() => setSelectedIds([])}>
-            <X className="mr-1 h-4 w-4" />
-            取消选择
-          </Button>
-        </div>
-      )}
+      {/* 批量操作条（UI-DESIGN §6.9 SelectionTray）：勾选行后出现在筛选条下方 */}
+      <SelectionTray
+        count={selectedIds.length}
+        labels={Object.fromEntries(selectedIds.map((id) => [id, selectedNames[id] || id]))}
+        onRemove={(id) => setSelectedIds((prev) => prev.filter((x) => x !== id))}
+        onClear={() => setSelectedIds([])}
+      >
+        <Button
+          size="small"
+          disabled={(pauseIds.length === 0 && !hasOffPageSelection) || batchPending}
+          onClick={() => runBatchAction('pause')}
+        >
+          <Pause className="mr-1 h-4 w-4" />
+          暂停
+        </Button>
+        <Button
+          size="small"
+          disabled={(stopIds.length === 0 && !hasOffPageSelection) || batchPending}
+          onClick={() => runBatchAction('stop')}
+        >
+          <Square className="mr-1 h-4 w-4" />
+          停止
+        </Button>
+        <Button
+          size="small"
+          danger
+          disabled={(deleteIds.length === 0 && !hasOffPageSelection) || batchPending}
+          onClick={() => runBatchAction('delete')}
+        >
+          <Trash2 className="mr-1 h-4 w-4" />
+          删除
+        </Button>
+      </SelectionTray>
 
       {/* Table */}
       <div className="rounded-lg border">

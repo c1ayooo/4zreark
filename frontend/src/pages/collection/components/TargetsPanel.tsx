@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Input, Modal, Select, Table } from 'antd'
 import type { TableProps } from 'antd'
 import { Crosshair, RefreshCw, Search } from 'lucide-react'
+import { SelectionTray } from '@/components/common/list'
 
 import { collectionApi, type CollectionTarget, type CollectionTargetSrc } from '@/api/collection'
 import { discoveryApi } from '@/api/discovery'
@@ -208,15 +209,36 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
     // 切筛选 / 翻页时保留上一份数据渲染，列表不塌陷
     placeholderData: keepPreviousData,
   })
-  const rows = targetsQuery.data?.data ?? []
+  const rows = useMemo(() => targetsQuery.data?.data ?? [], [targetsQuery.data])
   const total = targetsQuery.data?.total
 
-  // 勾选只覆盖当前页；筛选一变就清空，避免拿上一页的 id 去批量操作
+  // 勾选跨页保留（行键 src:id 唯一，UI-DESIGN §6.24 2026-12-30 混选批量条）；
+  // 资产组 / 类型 / 状态 / 关键词筛选一变即清空——换了范围后旧勾选语义不再成立。
+  // 批量动作仍以「当前可见行」为可操作集：已勾选但不在本页的行会在各源动作里按
+  // 行数据缺失被跳过（actionable / getCheckboxProps 同口径）。
   const [selectedKeys, setSelectedKeys] = useState<Key[]>([])
   useEffect(() => {
     setSelectedKeys([])
-  }, [projectId, type, status, q, page])
+  }, [projectId, type, status, q])
   const selectedRows = rows.filter((r) => selectedKeys.includes(targetKey(r)))
+
+  // 选中行名累积（托盘逐项移除 / 确认清单展示）：跨页勾选的行在翻回前也有名字可看
+  const [selectedNames, setSelectedNames] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (rows.length === 0) return
+    setSelectedNames((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const r of rows) {
+        const k = targetKey(r)
+        if (!next[k]) {
+          next[k] = `${SRC_LABEL[r.src]} · ${r.value}`
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [rows])
 
   const [detail, setDetail] = useState<CollectionTarget | null>(null)
 
@@ -531,6 +553,10 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
   const collectibleSelected = selectedRows.filter((r) => r.src === 'seed' && seedCollectible({ id: Number(r.id), kind: r.kind, status: r.status, project_id: r.project_id }))
   const enabledSelected = selectedRows.filter((r) => r.src === 'seed' && r.status === 'enabled')
   const disabledSelected = selectedRows.filter((r) => r.src === 'seed' && r.status === 'disabled')
+  // 混选批量条按源分组：各自作用于可见子集（§6.24 2026-12-30）
+  const seedRows = selectedRows.filter((r) => r.src === 'seed')
+  const enterpriseRows = selectedRows.filter((r) => r.src === 'enterprise')
+  const discoveryRows = selectedRows.filter((r) => r.src === 'discovery')
 
   const emptyText = filtering ? (
     <EmptyState
@@ -686,47 +712,61 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
         </span>
       </div>
 
-      {/* 批量动作条：只在单类型分段且勾选了行时出现 */}
-      {type && selectedRows.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-card border border-line bg-s1 px-3 py-2">
-          <span className="text-xs text-muted-foreground">已选 {selectedRows.length} 条</span>
-          {type === 'seed' && (
+      {/* 批量动作条（UI-DESIGN §6.24 2026-12-30 混选批量条）：跨类型混选、跨页保留；
+          按源分组渲染、各自作用于可见子集，空子集禁用 */}
+      {selectedKeys.length > 0 && (
+        <SelectionTray
+          count={selectedKeys.length}
+          labels={Object.fromEntries(
+            selectedKeys.map((k) => [String(k), selectedNames[String(k)] || String(k)]),
+          )}
+          onRemove={(k) => {
+            setSelectedKeys((prev) => prev.filter((x) => String(x) !== k))
+            setSelectedNames((prev) => {
+              const next = { ...prev }
+              delete next[k]
+              return next
+            })
+          }}
+          onClear={() => setSelectedKeys([])}
+        >
+          {seedRows.length > 0 && (
             <>
               <Button size="small" disabled={collectibleSelected.length === 0} loading={seedCollect.isPending} onClick={() => collectSeeds(collectibleSelected)}>
-                收集选中
+                收集种子 ({collectibleSelected.length})
               </Button>
               <Button size="small" disabled={enabledSelected.length === 0} loading={seedSetEnabled.isPending} onClick={() => seedSetEnabled.mutate({ ids: enabledSelected.map((r) => Number(r.id)), enabled: false })}>
-                批量停用
+                停用 ({enabledSelected.length})
               </Button>
               <Button size="small" disabled={disabledSelected.length === 0} loading={seedSetEnabled.isPending} onClick={() => seedSetEnabled.mutate({ ids: disabledSelected.map((r) => Number(r.id)), enabled: true })}>
-                批量启用
+                启用 ({disabledSelected.length})
               </Button>
-              <Button size="small" danger disabled={seedDelete.isPending} onClick={() => deleteSeeds(selectedRows)}>
-                批量删除
+              <Button size="small" danger disabled={seedDelete.isPending} onClick={() => deleteSeeds(seedRows)}>
+                删除 ({seedRows.length})
               </Button>
             </>
           )}
-          {type === 'enterprise' && (
+          {enterpriseRows.length > 0 && (
             <>
-              <Button size="small" type="primary" disabled={promoteCand.isPending} onClick={() => promoteCand.mutate(selectedRows)}>
-                批量转种子
+              <Button size="small" type="primary" disabled={promoteCand.isPending} onClick={() => promoteCand.mutate(enterpriseRows)}>
+                转种子 ({enterpriseRows.length})
               </Button>
-              <Button size="small" disabled={rejectCand.isPending} onClick={() => rejectEnterprise(selectedRows)}>
-                批量忽略
+              <Button size="small" disabled={rejectCand.isPending} onClick={() => rejectEnterprise(enterpriseRows)}>
+                忽略 ({enterpriseRows.length})
               </Button>
             </>
           )}
-          {type === 'discovery' && (
+          {discoveryRows.length > 0 && (
             <>
-              <Button size="small" type="primary" disabled={decide.isPending} onClick={() => decide.mutate({ targets: selectedRows, accept: true })}>
-                批量接受
+              <Button size="small" type="primary" disabled={decide.isPending} onClick={() => decide.mutate({ targets: discoveryRows, accept: true })}>
+                接受 ({discoveryRows.length})
               </Button>
-              <Button size="small" danger disabled={decide.isPending} onClick={() => rejectDiscovery(selectedRows)}>
-                批量拒绝
+              <Button size="small" danger disabled={decide.isPending} onClick={() => rejectDiscovery(discoveryRows)}>
+                拒绝 ({discoveryRows.length})
               </Button>
             </>
           )}
-        </div>
+        </SelectionTray>
       )}
 
       <div className="bg-background overflow-hidden rounded-md border">
@@ -748,16 +788,12 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
               showSizeChanger: false,
               onChange: (p) => patch({ page: p === 1 ? null : String(p) }),
             }}
-            rowSelection={
-              type
-                ? {
-                    selectedRowKeys: selectedKeys,
-                    onChange: (keys) => setSelectedKeys(keys),
-                    columnWidth: 48,
-                    getCheckboxProps: (t) => ({ disabled: !actionable(t) }),
-                  }
-                : undefined
-            }
+            rowSelection={{
+              selectedRowKeys: selectedKeys,
+              onChange: (keys) => setSelectedKeys(keys),
+              columnWidth: 48,
+              getCheckboxProps: (t) => ({ disabled: !actionable(t) }),
+            }}
             locale={{ emptyText: emptyText }}
           />
         )}

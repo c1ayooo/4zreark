@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -298,6 +299,36 @@ func (h *CruiseHandler) RunNow(c *gin.Context) {
 	}
 
 	utils.Success(c, gin.H{"message": "Cruise execution started"})
+}
+
+// BatchCruiseOps 批量操作巡航：立即执行 / 启用 / 停用
+// POST /api/cruises/batch
+// 逐项复用既有单巡航 service 方法（run 允许禁用态手动执行、enable 遇 running 拒绝等
+// 语义同源），单项失败不中断其余项；响应 data 带 results（逐项）＋ ok / failed 计数。
+func (h *CruiseHandler) BatchCruiseOps(c *gin.Context) {
+	var req struct {
+		Action string   `json:"action"`
+		IDs    []string `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		utils.BadRequest(c, "参数错误")
+		return
+	}
+	if len(req.IDs) == 0 {
+		utils.BadRequest(c, "ids 不能为空")
+		return
+	}
+	if len(req.IDs) > service.CruiseBatchMaxIDs {
+		utils.BadRequest(c, "单次批量最多 100 个巡航任务")
+		return
+	}
+
+	okCount, failedCount, items := h.cruiseService.BatchCruiseAction(req.Action, req.IDs)
+	utils.SuccessWithMessage(c, fmt.Sprintf("成功 %d · 失败 %d", okCount, failedCount), gin.H{
+		"results": items,
+		"ok":      okCount,
+		"failed":  failedCount,
+	})
 }
 
 // GetCruiseLogs 获取巡航执行日志

@@ -41,7 +41,7 @@ import { cn, formatDate, getStatusColor } from '@/lib/utils'
 import {
   ArrowLeft, Play, Pause, Square, Trash2, RotateCcw,
   Search, Download, Settings, ChevronDown, FileSpreadsheet,
-  RefreshCw, Pencil, Loader2, Check, CircleDashed
+  RefreshCw, Pencil, Loader2, Check, CircleDashed, XCircle
 } from 'lucide-react'
 
 // Tab 配置 - ID 对应后端 ResultType；assets 是任务级资产视图（非结果类型）。
@@ -938,22 +938,32 @@ function ModuleProgressBars({
         const mp = modules[name]
         const running = mp.status === 'running'
         const completed = mp.status === 'completed'
+        // 阶段异常态（UI-DESIGN §6.9）：failed 模块红色叉标 ＋ 失败原因悬浮，
+        // 不再与未开始共享置灰态（§6.9 2026-12-30）
+        const failed = mp.status === 'failed'
         const percent = completed ? 100 : Math.min(100, Math.max(0, mp.progress || 0))
         const countText =
           mp.total > 0
             ? `${mp.processed}/${mp.total}`
             : `${mp.processed}`
+        const icon = running ? (
+          <Loader2 className="text-primary size-3 animate-spin" />
+        ) : failed ? (
+          <XCircle className="text-destructive size-3" />
+        ) : completed ? (
+          <Check className="text-muted-foreground size-3" />
+        ) : (
+          <CircleDashed className="text-muted-foreground size-3" />
+        )
         return (
-          <div key={name} className={cn('flex items-center gap-2.5 text-xs', !completed && !running && 'opacity-60')}>
+          <div
+            key={name}
+            title={failed ? mp.error || '阶段失败' : undefined}
+            className={cn('flex items-center gap-2.5 text-xs', failed && 'text-destructive', !completed && !running && !failed && 'opacity-60')}
+          >
             <span className="flex w-24 shrink-0 items-center gap-1.5">
-              {running ? (
-                <Loader2 className="text-primary size-3 animate-spin" />
-              ) : completed ? (
-                <Check className="text-muted-foreground size-3" />
-              ) : (
-                <CircleDashed className="text-muted-foreground size-3" />
-              )}
-              <span className={cn('truncate', running ? 'text-foreground font-medium' : 'text-muted-foreground')}>
+              {icon}
+              <span className={cn('truncate', running ? 'text-foreground font-medium' : failed ? 'text-destructive' : 'text-muted-foreground')}>
                 {moduleLabels[name] || name}
               </span>
             </span>
@@ -963,11 +973,10 @@ function ModuleProgressBars({
               size={['100%', 4]}
               className="flex-1"
               trailColor="hsl(var(--muted))"
+              strokeColor={failed ? 'hsl(var(--destructive))' : undefined}
             />
-            <span className="w-28 shrink-0 text-right tabular-nums text-muted-foreground">
-              {percent >= 1 ? `${Math.round(percent)}% · ` : ''}
-              {countText}
-              {mp.output > 0 ? ` · 产出 ${mp.output}` : ''}
+            <span className={cn('w-28 shrink-0 text-right tabular-nums', failed ? 'text-destructive' : 'text-muted-foreground')}>
+              {failed ? '失败' : `${percent >= 1 ? `${Math.round(percent)}% · ` : ''}${countText}${mp.output > 0 ? ` · 产出 ${mp.output}` : ''}`}
             </span>
           </div>
         )

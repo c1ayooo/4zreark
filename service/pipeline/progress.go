@@ -35,7 +35,8 @@ type ProgressTracker struct {
 // ModuleProgress 模块进度
 type ModuleProgress struct {
 	Name           string    `json:"name"`            // 模块名称
-	Status         string    `json:"status"`          // pending, running, completed
+	Status         string    `json:"status"`          // pending, running, completed, failed
+	Error          string    `json:"error,omitempty"` // 失败原因（仅 failed 态有值）
 	TotalItems     int       `json:"total_items"`     // 总项目数
 	ProcessedItems int       `json:"processed_items"` // 已处理项目数
 	OutputItems    int       `json:"output_items"`    // 输出项目数
@@ -183,6 +184,33 @@ func (pt *ProgressTracker) CompleteModule(moduleName string) {
 		mp.EndTime = time.Now()
 		mp.Progress = 100
 	}
+
+	pt.notifyProgress()
+}
+
+// FailModule 模块失败：模块此前只把错误落日志，进度里没有任何痕迹，前端只能把
+// 失败模块显示成未开始的置灰态。failed 是终态——调用点在 ModuleRun 返回之后
+// （defer CompleteModule 先跑），这里覆盖 completed；模块产出的部分结果不受影响，
+// 任务整体成败仍由执行器决定（不因单模块失败改写任务状态）。
+func (pt *ProgressTracker) FailModule(moduleName, errMsg string) {
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+
+	mp, ok := pt.moduleProgress[moduleName]
+	if !ok {
+		// 模块失败前可能还没 StartModule（构造期错误）：补一条最小记录，
+		// 否则失败无处可挂。
+		mp = &ModuleProgress{Name: moduleName, StartTime: time.Now()}
+		pt.moduleProgress[moduleName] = mp
+	}
+	if mp.Status == "failed" {
+		return
+	}
+	mp.Status = "failed"
+	if errMsg != "" {
+		mp.Error = errMsg
+	}
+	mp.EndTime = time.Now()
 
 	pt.notifyProgress()
 }

@@ -69,6 +69,15 @@ export const TASK_MODULE_LABELS: Record<string, string> = {
 
 export const getModuleLabel = (module: string) => TASK_MODULE_LABELS[module] || module
 
+// 阶段异常计数（UI-DESIGN §6.9「阶段异常态」）：progress_details.modules 里 status
+// === 'failed' 的模块；列表状态列拼「完成 · N 阶段异常」，详情页逐模块红色叉标。
+export function moduleFailures(progressDetails?: ProgressDetails): string[] {
+  if (!progressDetails?.modules) return []
+  return Object.entries(progressDetails.modules)
+    .filter(([, m]) => m.status === 'failed')
+    .map(([name]) => name)
+}
+
 // 从 progress_details 推导运行中任务的当前阶段：
 // 优先 current_module（master 直写），兜底在 modules 里找 status==='running' 的模块；
 // 两者都没有（刚启动尚未上报）返回空串。

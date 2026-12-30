@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowRight,
@@ -10,24 +10,30 @@ import {
   FolderInput,
   FolderPlus,
   Layers,
-  Plus,
   RefreshCw,
-  Rocket,
   Sprout,
   Trash2,
 } from 'lucide-react'
-import { Button, Card, Skeleton, Tag } from 'antd'
+import { Button, Card, Skeleton, Table, Tag as AntTag } from 'antd'
+import type { TableProps } from 'antd'
 
-import { projectApi, type Project, type ProjectInput } from '@/api/projects'
-import { ProjectFormDialog } from '@/components/projects/ProjectFormDialog'
-import OnboardDialog from '@/components/projects/OnboardDialog'
+import { projectApi, type Project } from '@/api/projects'
+import QuickStartDialog from '@/components/projects/QuickStartDialog'
 import ProjectDeleteModal from '@/pages/projects/ProjectDeleteModal'
 import GroupSidebar, { type GroupFilter } from '@/pages/projects/components/GroupSidebar'
 import GroupManageModal from '@/pages/projects/components/GroupManageModal'
 import MoveGroupModal from '@/pages/projects/components/MoveGroupModal'
+import { SelectionTray } from '@/components/common/list'
+import { SegmentedControl } from '@/components/intel'
 import { useProjectGroups } from '@/pages/projects/useProjectGroups'
-import { useToast } from '@/components/ui/use-toast'
 import { cn, formatDate } from '@/lib/utils'
+
+// 资产组列表（UI-DESIGN §6.12，2026-12-30 表格化）：默认高密度表格（名称/编码/集团/
+// 种子/资产/失联/采集状态/周期/更新/操作），搜索 ?q= 与状态 ?status= 进 URL，可切回
+// 卡片视图（?view=）。批量「移动到集团」走既有 assign 批量接口；删除保持单行输码确认。
+
+type ProjectView = 'table' | 'cards'
+type StatusFilter = '' | 'running' | 'paused'
 
 const regionLabel = (region: string) => {
   if (!region) return '—'
@@ -77,16 +83,14 @@ function ProjectCard({
             <span className="text-muted-foreground truncate font-mono text-xs">{project.code}</span>
           </div>
         </div>
-        <Tag
+        <AntTag
           className={cn(
             'shrink-0 border-transparent text-xs',
-            project.collection_paused
-              ? 'bg-yellow-500 text-black'
-              : 'bg-primary text-primary-foreground',
+            project.collection_paused ? 'bg-yellow-500 text-black' : 'bg-primary text-primary-foreground',
           )}
         >
           {project.collection_paused ? '已暂停' : '采集中'}
-        </Tag>
+        </AntTag>
       </div>
 
       {/* 描述压成一行 */}
@@ -101,10 +105,10 @@ function ProjectCard({
             to={`/assets?scope_tier=group&group_id=${project.group_id}`}
             onClick={(e) => e.stopPropagation()}
             title={`查看集团「${groupName}」的资产`}
-            className="inline-flex min-w-0 items-center gap-1 hover:text-foreground"
+            className="hover:text-foreground inline-flex min-w-0 items-center gap-1"
           >
             <Building2 className="size-3 shrink-0" />
-            <span className="truncate underline-offset-2 group-hover:underline">{groupName}</span>
+            <span className="group-hover:underline truncate">{groupName}</span>
           </Link>
         )}
         <span>{regionLabel(project.region)}</span>
@@ -173,30 +177,43 @@ function ProjectCard({
 
 export default function ProjectsPage() {
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const { toast } = useToast()
-  const [createOpen, setCreateOpen] = useState(false)
-  const [onboardOpen, setOnboardOpen] = useState(false)
+  const [quickStartOpen, setQuickStartOpen] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
   // 本地删除确认：点卡片「删除」停在列表页弹输码框，不再跳详情页
   const [deletingProject, setDeletingProject] = useState<Project | null>(null)
-  const [movingProject, setMovingProject] = useState<Project | null>(null)
+  // 批量/单行共用一个改派弹窗（MoveGroupModal 接受数组）
+  const [movingProjects, setMovingProjects] = useState<Project[] | null>(null)
 
-  // 集团筛选写 URL（UI-DESIGN §4：列表筛选条件进 query string），刷新与分享后还原
+  // 列表筛选条件进 query string（§4）：集团 ?group=、视图 ?view=、搜索 ?q=、状态 ?status=
   const [searchParams, setSearchParams] = useSearchParams()
   const groupParam = searchParams.get('group')
+  const viewParam = searchParams.get('view')
+  const view: ProjectView = viewParam === 'cards' ? 'cards' : 'table'
+  const qParam = searchParams.get('q') || ''
+  const statusParam = (searchParams.get('status') || '') as StatusFilter
   const groupFilter: GroupFilter = useMemo(() => {
     if (groupParam === 'none') return { kind: 'none' }
     const id = Number(groupParam)
     return Number.isInteger(id) && id > 0 ? { kind: 'group', id } : { kind: 'all' }
   }, [groupParam])
 
+  const patchParams = (patch: Record<string, string | null>) =>
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        for (const [k, v] of Object.entries(patch)) {
+          if (v == null || v === '') next.delete(k)
+          else next.set(k, v)
+        }
+        return next
+      },
+      { replace: true },
+    )
+
   const setGroupFilter = (f: GroupFilter) => {
-    const params = new URLSearchParams(searchParams)
-    if (f.kind === 'all') params.delete('group')
-    else if (f.kind === 'none') params.set('group', 'none')
-    else params.set('group', String(f.id))
-    setSearchParams(params)
+    patchParams({
+      group: f.kind === 'all' ? null : f.kind === 'none' ? 'none' : String(f.id),
+    })
   }
 
   const projects = useQuery({ queryKey: ['projects'], queryFn: () => projectApi.list() })
@@ -213,22 +230,6 @@ export default function ProjectsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groupFilter, groups.isSuccess, groups.data])
 
-  const createMutation = useMutation({
-    mutationFn: (input: ProjectInput) => projectApi.create(input),
-    onSuccess: (res) => {
-      toast({ title: res.message || '资产组已创建' })
-      queryClient.invalidateQueries({ queryKey: ['projects'] })
-      queryClient.invalidateQueries({ queryKey: ['asset-projects'] })
-    },
-    onError: (e: any) => {
-      toast({
-        title: '创建资产组失败',
-        description: e?.message || '请检查表单后重试',
-        variant: 'destructive',
-      })
-    },
-  })
-
   const list = useMemo(() => projects.data?.data ?? [], [projects.data])
   const groupList = useMemo(() => groups.data ?? [], [groups.data])
   const groupNameById = useMemo(() => {
@@ -239,13 +240,166 @@ export default function ProjectsPage() {
 
   // /api/projects 不分页，客户端过滤是精确的
   const filtered = useMemo(() => {
-    if (groupFilter.kind === 'all') return list
-    if (groupFilter.kind === 'none') return list.filter((p) => !p.group_id)
-    return list.filter((p) => p.group_id === groupFilter.id)
-  }, [list, groupFilter])
+    let rows = list
+    if (groupFilter.kind === 'none') rows = rows.filter((p) => !p.group_id)
+    else if (groupFilter.kind === 'group') rows = rows.filter((p) => p.group_id === groupFilter.id)
+    if (statusParam === 'running') rows = rows.filter((p) => !p.collection_paused)
+    else if (statusParam === 'paused') rows = rows.filter((p) => p.collection_paused)
+    if (qParam) {
+      const kw = qParam.toLowerCase()
+      rows = rows.filter(
+        (p) => p.name.toLowerCase().includes(kw) || p.code.toLowerCase().includes(kw),
+      )
+    }
+    return rows
+  }, [list, groupFilter, statusParam, qParam])
 
   const unassignedCount = useMemo(() => list.filter((p) => !p.group_id).length, [list])
-  const filtering = groupFilter.kind !== 'all'
+  const filtering = groupFilter.kind !== 'all' || !!qParam || statusParam !== ''
+
+  // —— 表格视图选择态：仅表格视图有；列表不分页（接口全量），筛选变化即清空 ——
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  useEffect(() => {
+    setSelectedIds([])
+  }, [groupParam, qParam, statusParam])
+  const selectedProjects = useMemo(
+    () => list.filter((p) => selectedIds.includes(p.id)),
+    [list, selectedIds],
+  )
+
+  const rowSelection: TableProps<Project>['rowSelection'] = {
+    selectedRowKeys: selectedIds,
+    onChange: (keys) => setSelectedIds(keys as number[]),
+  }
+
+  const columns: TableProps<Project>['columns'] = [
+    {
+      title: '资产组',
+      dataIndex: 'name',
+      key: 'name',
+      render: (_, p) => (
+        <button
+          type="button"
+          className="hover:text-primary inline-flex min-w-0 items-baseline gap-2 text-left"
+          onClick={() => navigate(`/projects/${p.id}`)}
+        >
+          <span className="text-ink-1 truncate text-[13px] font-semibold">{p.name}</span>
+          <span className="text-muted-foreground truncate font-mono text-xs">{p.code}</span>
+        </button>
+      ),
+    },
+    {
+      title: '集团',
+      dataIndex: 'group_id',
+      key: 'group_id',
+      width: 150,
+      render: (gid: number) =>
+        gid ? (
+          <Link
+            to={`/assets?scope_tier=group&group_id=${gid}`}
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs"
+          >
+            <Building2 className="size-3 shrink-0" />
+            <span className="truncate">{groupNameById.get(gid) ?? `#${gid}`}</span>
+          </Link>
+        ) : (
+          <span className="text-muted-foreground text-xs">—</span>
+        ),
+    },
+    {
+      title: '统计',
+      key: 'stats',
+      width: 210,
+      render: (_, p) => (
+        <div className="text-muted-foreground flex items-center gap-3 text-xs">
+          <span className="inline-flex items-center gap-1" title="资产">
+            <Database className="size-3" />
+            <span className="text-foreground font-medium tabular-nums">{p.asset_count}</span>
+          </span>
+          <span className="inline-flex items-center gap-1" title="种子">
+            <Sprout className="size-3" />
+            <span className="text-foreground font-medium tabular-nums">{p.seed_count}</span>
+          </span>
+          <span
+            className={cn('inline-flex items-center gap-1', p.lost_count > 0 && 'text-destructive')}
+            title="失联"
+          >
+            <AlertTriangle className="size-3" />
+            <span className="text-foreground font-medium tabular-nums">{p.lost_count}</span>
+          </span>
+        </div>
+      ),
+    },
+    {
+      title: '采集状态',
+      dataIndex: 'collection_paused',
+      key: 'status',
+      width: 96,
+      render: (paused: boolean) => (
+        <AntTag
+          className={cn(
+            'border-transparent text-xs',
+            paused ? 'bg-yellow-500 text-black' : 'bg-primary text-primary-foreground',
+          )}
+        >
+          {paused ? '已暂停' : '采集中'}
+        </AntTag>
+      ),
+    },
+    {
+      title: '周期',
+      dataIndex: 'cycle_interval_days',
+      key: 'cycle',
+      width: 76,
+      responsive: ['lg'],
+      render: (d: number) => <span className="text-muted-foreground text-xs tabular-nums">{d} 天</span>,
+    },
+    {
+      title: '更新',
+      dataIndex: 'updated_at',
+      key: 'updated_at',
+      width: 110,
+      responsive: ['md'],
+      render: (v: string) => <span className="text-muted-foreground text-xs">{formatDate(v)}</span>,
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 190,
+      align: 'right',
+      render: (_, p) => (
+        <div className="flex items-center justify-end gap-1">
+          <Button
+            type="link"
+            size="small"
+            className="h-6 px-1.5 text-xs"
+            onClick={() => navigate(`/projects/${p.id}`)}
+          >
+            详情
+          </Button>
+          <Button
+            type="text"
+            size="small"
+            className="text-muted-foreground hover:text-foreground h-6 px-1.5 text-xs"
+            title="移动到集团"
+            onClick={() => setMovingProjects([p])}
+          >
+            <FolderInput className="size-3" />
+          </Button>
+          <Button
+            type="text"
+            size="small"
+            danger
+            className="h-6 px-1.5 text-xs"
+            title="删除"
+            onClick={() => setDeletingProject(p)}
+          >
+            <Trash2 className="size-3" />
+          </Button>
+        </div>
+      ),
+    },
+  ]
 
   return (
     <div className="space-y-4">
@@ -254,20 +408,21 @@ export default function ProjectsPage() {
         {/* 标题行不放副标题（UI-DESIGN §3 内容区，2026-12-28）：页面只留操作与数据 */}
         <h1 className="text-2xl font-bold">资产组</h1>
         <div className="flex items-center gap-2">
-          <Button
-            size="small"
-            onClick={() => projects.refetch()}
-            disabled={projects.isFetching}
-          >
+          <SegmentedControl<ProjectView>
+            ariaLabel="视图切换"
+            value={view}
+            onChange={(v) => patchParams({ view: v === 'table' ? null : v })}
+            options={[
+              { value: 'table', label: '表格' },
+              { value: 'cards', label: '卡片' },
+            ]}
+          />
+          <Button size="small" onClick={() => projects.refetch()} disabled={projects.isFetching}>
             <RefreshCw className={cn('mr-2 h-4 w-4', projects.isFetching && 'animate-spin')} />
             刷新
           </Button>
-          <Button size="small" onClick={() => setOnboardOpen(true)}>
-            <Rocket className="mr-2 h-4 w-4" />
-            一键侦察
-          </Button>
-          <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
-            <Plus className="mr-2 h-4 w-4" />
+          <Button type="primary" size="small" onClick={() => setQuickStartOpen(true)}>
+            <FolderPlus className="mr-2 h-4 w-4" />
             新建资产组
           </Button>
         </div>
@@ -288,12 +443,80 @@ export default function ProjectsPage() {
         />
 
         <div className="min-w-0 flex-1">
-          {projects.isLoading ? (
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} loading active paragraph={{ rows: 7 }} className="rounded-lg" />
-              ))}
+          {/* 表格视图工具行：搜索 ＋ 状态芯片；卡片视图不需要（数据量小、卡片自述） */}
+          {view === 'table' && (
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <input
+                value={qParam}
+                onChange={(e) => patchParams({ q: e.target.value || null })}
+                placeholder="搜索名称 / 编码"
+                className="bg-s1 placeholder:text-muted-foreground h-8 w-64 rounded-md border px-3 text-sm outline-none focus:ring-1 focus:ring-line-strong"
+              />
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { value: '', label: '全部' },
+                    { value: 'running', label: '采集中' },
+                    { value: 'paused', label: '已暂停' },
+                  ] as { value: StatusFilter; label: string }[]
+                ).map((s) => (
+                  <button
+                    key={s.value}
+                    type="button"
+                    aria-pressed={statusParam === s.value}
+                    onClick={() => patchParams({ status: s.value || null })}
+                    className={cn(
+                      'focus:outline-none',
+                      statusParam === s.value ? '' : 'text-muted-foreground',
+                    )}
+                  >
+                    <AntTag
+                      className={cn(
+                        'cursor-pointer border-transparent text-xs',
+                        statusParam === s.value
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-s1 text-ink-3',
+                      )}
+                    >
+                      {s.label}
+                    </AntTag>
+                  </button>
+                ))}
+              </div>
+              <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+                共 {projects.isError ? '—' : filtered.length} 个
+              </span>
             </div>
+          )}
+
+          {view === 'table' && selectedProjects.length > 0 && (
+            <SelectionTray
+              count={selectedProjects.length}
+              labels={Object.fromEntries(selectedProjects.map((p) => [String(p.id), `${p.name}（${p.code}）`]))}
+              onRemove={(id) => setSelectedIds((prev) => prev.filter((x) => x !== Number(id)))}
+              onClear={() => setSelectedIds([])}
+            >
+              <Button size="small" onClick={() => setMovingProjects(selectedProjects)}>
+                <FolderInput className="mr-1 h-4 w-4" />
+                移动到集团
+              </Button>
+            </SelectionTray>
+          )}
+
+          {projects.isLoading ? (
+            view === 'table' ? (
+              <div className="space-y-2">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <Skeleton key={i} loading active title paragraph={{ rows: 1 }} className="rounded-lg" />
+                ))}
+              </div>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <Skeleton key={i} loading active paragraph={{ rows: 7 }} className="rounded-lg" />
+                ))}
+              </div>
+            )
           ) : projects.isError ? (
             <Card>
               <div className="text-muted-foreground flex flex-col items-center gap-3 py-10 text-sm">
@@ -311,32 +534,43 @@ export default function ProjectsPage() {
                 <div>
                   {filtering ? (
                     <>
-                      <p className="text-foreground font-medium">
-                        {groupFilter.kind === 'none' ? '没有未归集的资产组' : '该集团还没有资产组'}
-                      </p>
-                      <p className="mt-1 text-sm">
-                        在资产组卡片上点「移动到集团」，把资产组归集进来。
-                      </p>
+                      <p className="text-foreground font-medium">没有匹配的资产组</p>
+                      <p className="mt-1 text-sm">调整集团 / 搜索 / 状态筛选后再试。</p>
                     </>
                   ) : (
                     <>
                       <p className="text-foreground font-medium">还没有资产组</p>
-                      <p className="mt-1 text-sm">先创建一个公司 / SRC 资产组，再往资产组里加种子和监控计划。</p>
+                      <p className="mt-1 text-sm">手工建组或企业测绘建组，目标一次填完即开始采集。</p>
                     </>
                   )}
                 </div>
                 {filtering ? (
-                  <Button size="small" onClick={() => setGroupFilter({ kind: 'all' })}>
+                  <Button
+                    size="small"
+                    onClick={() => patchParams({ group: null, q: null, status: null })}
+                  >
                     查看全部资产组
                   </Button>
                 ) : (
-                  <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
+                  <Button type="primary" size="small" onClick={() => setQuickStartOpen(true)}>
                     <FolderPlus className="mr-2 h-4 w-4" />
                     新建资产组
                   </Button>
                 )}
               </div>
             </Card>
+          ) : view === 'table' ? (
+            <div className="bg-background overflow-hidden rounded-md border">
+              <Table<Project>
+                columns={columns}
+                dataSource={filtered}
+                rowKey="id"
+                loading={projects.isFetching && !projects.data}
+                rowSelection={rowSelection}
+                pagination={false}
+                size="small"
+              />
+            </div>
           ) : (
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
               {filtered.map((p) => (
@@ -345,7 +579,7 @@ export default function ProjectsPage() {
                   project={p}
                   groupName={p.group_id ? groupNameById.get(p.group_id) : undefined}
                   onOpen={() => navigate(`/projects/${p.id}`)}
-                  onMove={setMovingProject}
+                  onMove={(proj) => setMovingProjects([proj])}
                   onDelete={setDeletingProject}
                 />
               ))}
@@ -354,12 +588,8 @@ export default function ProjectsPage() {
         </div>
       </div>
 
-      <ProjectFormDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        onSubmit={(input) => createMutation.mutateAsync(input)}
-      />
-      <OnboardDialog open={onboardOpen} onClose={() => setOnboardOpen(false)} />
+      {/* 一步式新建（手工 / 企业测绘两模式）；编辑仍走 ProjectFormDialog（详情页） */}
+      <QuickStartDialog open={quickStartOpen} onClose={() => setQuickStartOpen(false)} />
       <ProjectDeleteModal
         project={deletingProject}
         open={!!deletingProject}
@@ -374,9 +604,13 @@ export default function ProjectsPage() {
         onRetry={() => groups.refetch()}
       />
       <MoveGroupModal
-        project={movingProject}
-        open={!!movingProject}
-        onClose={() => setMovingProject(null)}
+        projects={movingProjects}
+        open={!!movingProjects}
+        onClose={() => {
+          setMovingProjects(null)
+          // 批量/单行改派成功后清空选择，托盘不再挂着已完成的操作
+          setSelectedIds([])
+        }}
       />
     </div>
   )

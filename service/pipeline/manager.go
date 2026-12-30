@@ -145,6 +145,7 @@ func (m *BaseModule) RunPassThrough() error {
 	go func() {
 		defer close(nextRun)
 		if err := m.nextModule.ModuleRun(); err != nil {
+			m.reportNextFailure(err)
 			log.Printf("[%s] Next module error: %v", m.name, err)
 		}
 	}()
@@ -201,6 +202,16 @@ func (m *BaseModule) ReportModuleComplete() {
 	if m.progressTracker != nil {
 		m.progressTracker.CompleteModule(m.name)
 	}
+}
+
+// reportNextFailure 标记下游模块失败：链式拉起处 `nextModule.ModuleRun()` 的错误
+// 此前只落日志（各模块统一的 `[X] Next module error` 行），进度里没有任何痕迹。
+// 下游模块名从接口取，调用方无需关心；进度追踪器未接（单测裸模块）时为空操作。
+func (m *BaseModule) reportNextFailure(err error) {
+	if m.progressTracker == nil || err == nil || m.nextModule == nil {
+		return
+	}
+	m.progressTracker.FailModule(m.nextModule.GetName(), err.Error())
 }
 
 // ReportOutput 报告输出

@@ -494,6 +494,11 @@ func (p *StreamingPipeline) Start(targets []string) error {
 		go func() {
 			defer wg.Done()
 			if err := entryModule.ModuleRun(); err != nil {
+				// 入口模块自身的失败在 Start 这一层浮出（链上其余模块的失败由
+				// 各上游的 reportNextFailure 标记）。
+				if p.progressTracker != nil {
+					p.progressTracker.FailModule(entryModule.GetName(), err.Error())
+				}
 				log.Printf("[Pipeline] Entry module error: %v", err)
 			}
 		}()
@@ -935,6 +940,7 @@ func (m *SiteDenoiseModule) ModuleRun() error {
 		go func() {
 			defer nextWg.Done()
 			if err := m.nextModule.ModuleRun(); err != nil {
+				m.reportNextFailure(err)
 				log.Printf("[%s] Next module error: %v", m.name, err)
 			}
 		}()

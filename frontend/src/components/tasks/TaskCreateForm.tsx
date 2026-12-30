@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Input, Select, Tag } from 'antd'
+import { Button, Collapse, Input, Select, Tag } from 'antd'
 import { taskApi, templateApi, TaskConfig, TaskTemplate } from '@/api/tasks'
 import TaskTemplatesDialog from '@/components/tasks/TaskTemplatesDialog'
 import { assetApi } from '@/api/assets'
@@ -415,55 +415,7 @@ export default function TaskCreateForm({
         </p>
       </div>
 
-      {/* 扫描节点：不选 = 使用系统默认节点 */}
-      <div className="space-y-1.5">
-        <label className="text-sm font-medium">扫描节点</label>
-        <Select
-          className="w-full"
-          value={nodeId || 'default'}
-          onChange={(v) => setNodeId(v === 'default' ? '' : v)}
-          placeholder="默认节点"
-          options={[
-            { value: 'default', label: defaultNodeLabel },
-            ...nodeOptions.map((n) => ({
-              value: n.nodeId,
-              label: `${n.name}（${n.nodeId}，${n.status}）`,
-              disabled: n.status === 'disabled' || n.status === 'offline',
-            })),
-          ]}
-        />
-        <p className="text-xs text-muted-foreground">
-          默认节点在「节点管理」设置；也可在创建任务时临时指定节点。
-        </p>
-      </div>
-
-      {/* 任务出口：不选 = 跟随三域策略（系统设置的代理池） */}
-      <div className="space-y-1.5">
-        <label className="text-sm font-medium">出口节点</label>
-        <Select
-          className="w-full"
-          value={egressId || 'policy'}
-          onChange={(v) => setEgressId(v === 'policy' ? 0 : Number(v))}
-          placeholder="跟随三域策略"
-          options={[
-            { value: 'policy', label: '跟随三域策略（系统设置 · 代理池）' },
-            ...egressList.map((n) => ({
-              value: String(n.id),
-              label: `${n.name}（socks5 · ${n.host}:${n.port}${n.source === 'tunnel' ? ' · 隧道' : ''}${n.enabled ? '' : ' · 已停用'}）`,
-              disabled: !n.enabled,
-            })),
-            ...(egressOptions.isError
-              ? [{ value: 'unavailable', label: '出口列表不可用（代理池仅管理员可读）', disabled: true }]
-              : []),
-          ]}
-        />
-        <p className="text-xs text-muted-foreground">
-          选了出口，端口扫描、目录扫描与爬虫的流量就从该 SOCKS5 出口发出（端口扫描只能 connect 探测）；
-          Go 原生探测仍走 scan 域策略。出口不可用时任务不会从本机发出流量，而是带着原因失败。
-        </p>
-      </div>
-
-      {/* 扫描目标 */}
+      {/* 扫描目标（基本信息段：策略 / 名称 / 资产组 / 目标） */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <label className="text-sm font-medium">
@@ -624,7 +576,66 @@ export default function TaskCreateForm({
         </p>
       </div>
 
-      {/* 爬虫保护：每站页数/深度上限，防止深钻拖垮业务站 */}
+      {/* 高级选项（默认收起，UI-DESIGN §6.12 渐进披露）：节点 / 出口 / 爬虫保护 /
+          扫描参数 / 字典 / 测绘引擎——常规创建不需要它们；全部逻辑与状态零改动，
+          只是把这些段从主干挪进折叠面板，两个变体（dialog / page）同构。 */}
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: 'advanced',
+            label: '高级选项（节点 / 出口 / 爬虫保护 / 扫描参数 / 字典 / 测绘引擎）',
+            children: (
+              <div className="space-y-4">
+                {/* 扫描节点：不选 = 使用系统默认节点 */}
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">扫描节点</label>
+                  <Select
+                    className="w-full"
+                    value={nodeId || 'default'}
+                    onChange={(v) => setNodeId(v === 'default' ? '' : v)}
+                    placeholder="默认节点"
+                    options={[
+                      { value: 'default', label: defaultNodeLabel },
+                      ...nodeOptions.map((n) => ({
+                        value: n.nodeId,
+                        label: `${n.name}（${n.nodeId}，${n.status}）`,
+                        disabled: n.status === 'disabled' || n.status === 'offline',
+                      })),
+                    ]}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    默认节点在「节点管理」设置；也可在创建任务时临时指定节点。
+                  </p>
+                </div>
+
+                {/* 任务出口：不选 = 跟随三域策略（系统设置的代理池） */}
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium">出口节点</label>
+                  <Select
+                    className="w-full"
+                    value={egressId || 'policy'}
+                    onChange={(v) => setEgressId(v === 'policy' ? 0 : Number(v))}
+                    placeholder="跟随三域策略"
+                    options={[
+                      { value: 'policy', label: '跟随三域策略（系统设置 · 代理池）' },
+                      ...egressList.map((n) => ({
+                        value: String(n.id),
+                        label: `${n.name}（socks5 · ${n.host}:${n.port}${n.source === 'tunnel' ? ' · 隧道' : ''}${n.enabled ? '' : ' · 已停用'}）`,
+                        disabled: !n.enabled,
+                      })),
+                      ...(egressOptions.isError
+                        ? [{ value: 'unavailable', label: '出口列表不可用（代理池仅管理员可读）', disabled: true }]
+                        : []),
+                    ]}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    选了出口，端口扫描、目录扫描与爬虫的流量就从该 SOCKS5 出口发出（端口扫描只能 connect 探测）；
+                    Go 原生探测仍走 scan 域策略。出口不可用时任务不会从本机发出流量，而是带着原因失败。
+                  </p>
+                </div>
+
+                {/* 爬虫保护：每站页数/深度上限，防止深钻拖垮业务站 */}
       <div className="space-y-2">
         <label className="text-sm font-medium">爬虫保护</label>
         <div className="grid grid-cols-2 gap-3">
@@ -834,6 +845,12 @@ export default function TaskCreateForm({
           />
         </div>
       )}
+
+              </div>
+            ),
+          },
+        ]}
+      />
 
       {/* 底部操作：取消 + 创建（取消行为由外壳决定）。对话框里弹窗主体内部滚动，操作区吸底 */}
       <div
