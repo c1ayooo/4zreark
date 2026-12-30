@@ -622,8 +622,23 @@ function TreeInner({ data, loading, className, rootLabel, typeFilter }: Relation
             fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
           >
             <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} />
-            <MiniMap pannable zoomable className="!bottom-3" />
-            <Controls showInteractive={false} />
+            {/* 小地图/控制条主题化（对齐星图 AssetGraphCanvas）：默认白底在暗色主题里是刺眼白块 */}
+            <MiniMap
+              pannable
+              zoomable
+              className="!bottom-3 !rounded-md !border !bg-card !shadow-none"
+              maskColor="rgb(148 163 184 / 0.14)"
+              nodeColor={(node) => {
+                const n = (node.data as { node?: TreeModelNode } | undefined)?.node
+                if (!n) return '#94a3b8'
+                if (n.kind === 'root') return '#e2e8f0'
+                return relationTypeColor[n.type ?? ''] ?? '#94a3b8'
+              }}
+            />
+            <Controls
+              showInteractive={false}
+              className="!rounded-md !border !shadow-none [&>button]:!border-border [&>button]:!bg-card [&>button:hover]:!bg-accent [&_svg]:!fill-foreground"
+            />
           </ReactFlow>
 
           <RelationDetailDrawer selection={selected} onClose={() => setSelected(null)} />
