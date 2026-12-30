@@ -138,10 +138,43 @@ func (s *SentinelSource) MirrorPath(repoID string) string {
 	return filepath.Join(s.cfg.MirrorDir, repoID+".git")
 }
 
+// reSentinelRevision 只接受十六进制 SHA（6~64 位）。会话创建、文件树/文件读取
+// 等入口的版本参数一律先过这道闸：不接受 rev 语法（^ ~ : .. 等元字符），
+// 避免把版本元字符拼进 git 参数后读 到镜像里预期之外的对象。
+var reSentinelRevision = regexp.MustCompile(`^[0-9a-fA-F]{6,64}$`)
+
+func validateRevision(sha string) error {
+	if !reSentinelRevision.MatchString(strings.TrimSpace(sha)) {
+		return fmt.Errorf("非法提交版本: %q", sha)
+	}
+	return nil
+}
+
+// sentinelBlobLimit 是文件读取的默认字节上限（API/MCP 查看与审计工具共用）。
+const sentinelBlobLimit = 256 << 10
+
 // ReadCommitFile 从本地 bare mirror 读某提交下的单个文件内容（高危深审用）。
 // 只做本地 git show，不 checkout 工作区、不联网；limit 字节截断防超大文件。
 // path 来自已落库 diff 的文件路径，仍拒绝绝对路径与 .. 以防意外。
 func (s *SentinelSource) ReadCommitFile(ctx context.Context, repoID, sha, path string, limit int64) (string, error) {
+	if err := validateRevision(sha); err != nil {
+		return "", err
+	}
+	return s.readBlob(ctx, repoID, sha, path, limit)
+}
+
+// ReadFileAtParent 读 sha 的父提交（sha~1）里的同路径文件，供修复前后对照。
+// 父提交不存在（根提交）时由 git 报错原样返回。
+func (s *SentinelSource) ReadFileAtParent(ctx context.Context, repoID, sha, path string, limit int64) (string, error) {
+	if err := validateRevision(sha); err != nil {
+		return "", err
+	}
+	return s.readBlob(ctx, repoID, sha+"~1", path, limit)
+}
+
+// readBlob 是 (revision:path) 的统一读取管道：path 校验 → mirror 校验 → git show。
+// revision 必须先经 validateRevision（ReadCommitFile/ReadFileAtParent 各自负责）。
+func (s *SentinelSource) readBlob(ctx context.Context, repoID, revision, path string, limit int64) (string, error) {
 	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
 		return "", fmt.Errorf("非法文件路径: %q", path)
 	}
@@ -149,7 +182,7 @@ func (s *SentinelSource) ReadCommitFile(ctx context.Context, repoID, sha, path s
 	if _, err := os.Stat(mirror); err != nil {
 		return "", fmt.Errorf("mirror 不存在（仓库未采集或已清理）: %w", err)
 	}
-	out, err := runGit(ctx, mirror, "show", sha+":"+path)
+	out, err := runGit(ctx, mirror, "-c", "core.quotepath=false", "show", revision+":"+path)
 	if err != nil {
 		return "", err
 	}
@@ -157,6 +190,215 @@ func (s *SentinelSource) ReadCommitFile(ctx context.Context, repoID, sha, path s
 		out = out[:limit] + "\n…（深审读取截断）"
 	}
 	return out, nil
+}
+
+// SentinelTreeEntry 是文件树里的一个 blob 条目。
+type SentinelTreeEntry struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// ListTree 递归列出某提交下的文件（只返回 blob，符号链接/子模块跳过），
+// pathPrefix 非空时做前缀过滤。-z + core.quotepath=false 保证特殊/UTF-8 路径
+// 原样解析；limit 截断防超大仓库，truncated=true 表示还有更多条目。
+func (s *SentinelSource) ListTree(ctx context.Context, repoID, sha, pathPrefix string, limit int) ([]SentinelTreeEntry, bool, error) {
+	if err := validateRevision(sha); err != nil {
+		return nil, false, err
+	}
+	if pathPrefix != "" && (strings.HasPrefix(pathPrefix, "/") || strings.Contains(pathPrefix, "..")) {
+		return nil, false, fmt.Errorf("非法路径前缀: %q", pathPrefix)
+	}
+	if limit <= 0 {
+		limit = 2000
+	}
+	mirror := s.MirrorPath(repoID)
+	if _, err := os.Stat(mirror); err != nil {
+		return nil, false, fmt.Errorf("mirror 不存在（仓库未采集或已清理）: %w", err)
+	}
+	args := []string{"-c", "core.quotepath=false", "ls-tree", "-r", "--long", "-z", sha}
+	if pathPrefix != "" {
+		args = append(args, "--", pathPrefix)
+	}
+	out, err := runGit(ctx, mirror, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	entries := make([]SentinelTreeEntry, 0, 128)
+	truncated := false
+	for _, rec := range strings.Split(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		tab := strings.IndexByte(rec, '\t')
+		if tab < 0 {
+			continue
+		}
+		// --long 格式：mode type object size TAB path；size 对 blob 恒为数字
+		meta := strings.Fields(rec[:tab])
+		if len(meta) < 4 || meta[1] != "blob" {
+			continue
+		}
+		size, _ := strconv.ParseInt(meta[3], 10, 64)
+		entries = append(entries, SentinelTreeEntry{Path: rec[tab+1:], Size: size})
+		if len(entries) >= limit {
+			truncated = true
+			break
+		}
+	}
+	return entries, truncated, nil
+}
+
+// SentinelGrepHit 是字面量检索的一行命中。
+type SentinelGrepHit struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
+// GrepAt 在某提交的树里做字面量检索（git grep --fixed-strings，pattern 单参数直传
+// 不经 shell、无正则语义）。git grep 退出码 1 表示无命中，按空结果处理而非报错。
+func (s *SentinelSource) GrepAt(ctx context.Context, repoID, sha, pattern, pathPrefix string, limit int) ([]SentinelGrepHit, error) {
+	if strings.TrimSpace(pattern) == "" {
+		return nil, errors.New("检索词不能为空")
+	}
+	if err := validateRevision(sha); err != nil {
+		return nil, err
+	}
+	if pathPrefix != "" && (strings.HasPrefix(pathPrefix, "/") || strings.Contains(pathPrefix, "..")) {
+		return nil, fmt.Errorf("非法路径前缀: %q", pathPrefix)
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	mirror := s.MirrorPath(repoID)
+	if _, err := os.Stat(mirror); err != nil {
+		return nil, fmt.Errorf("mirror 不存在（仓库未采集或已清理）: %w", err)
+	}
+	args := []string{"-c", "core.quotepath=false", "grep", "-nI", "--fixed-strings", "-e", pattern, sha}
+	if pathPrefix != "" {
+		args = append(args, "--", pathPrefix)
+	}
+	out, err := runGit(ctx, mirror, args...)
+	if err != nil {
+		// 退出码 1 = 没有匹配，属正常空结果
+		var gitErr *SentinelGitError
+		if errors.As(err, &gitErr) {
+			var ee *exec.ExitError
+			if errors.As(gitErr.Err, &ee) && ee.ExitCode() == 1 {
+				return []SentinelGrepHit{}, nil
+			}
+		}
+		return nil, err
+	}
+	hits := make([]SentinelGrepHit, 0, 32)
+	prefix := sha + ":"
+	for _, line := range splitLines(out) {
+		rest, ok := strings.CutPrefix(line, prefix) // rest = path:line:text
+		if !ok {
+			continue
+		}
+		colon := strings.IndexByte(rest, ':')
+		if colon <= 0 {
+			continue
+		}
+		linePart, text, found := strings.Cut(rest[colon+1:], ":")
+		if !found {
+			continue
+		}
+		lineNo, err := strconv.Atoi(linePart)
+		if err != nil {
+			continue
+		}
+		hits = append(hits, SentinelGrepHit{Path: rest[:colon], Line: lineNo, Text: text})
+		if len(hits) >= limit {
+			break
+		}
+	}
+	return hits, nil
+}
+
+// ChangedFiles 列出 base..sha 之间变更的文件路径（增量审计的受影响面输入）。
+func (s *SentinelSource) ChangedFiles(ctx context.Context, repoID, baseSHA, sha string, limit int) ([]string, error) {
+	if err := validateRevision(baseSHA); err != nil {
+		return nil, err
+	}
+	if err := validateRevision(sha); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	mirror := s.MirrorPath(repoID)
+	if _, err := os.Stat(mirror); err != nil {
+		return nil, fmt.Errorf("mirror 不存在（仓库未采集或已清理）: %w", err)
+	}
+	out, err := runGit(ctx, mirror, "-c", "core.quotepath=false",
+		"diff", "--name-only", baseSHA+".."+sha)
+	if err != nil {
+		return nil, err
+	}
+	files := splitLines(out)
+	if len(files) > limit {
+		files = files[:limit]
+	}
+	return files, nil
+}
+
+// CommitExists 校验 sha 在 mirror 里存在（会话创建与链路落发现前的守卫）。
+func (s *SentinelSource) CommitExists(ctx context.Context, repoID, sha string) error {
+	if err := validateRevision(sha); err != nil {
+		return err
+	}
+	mirror := s.MirrorPath(repoID)
+	if _, err := os.Stat(mirror); err != nil {
+		return fmt.Errorf("mirror 不存在（仓库未采集或已清理）: %w", err)
+	}
+	_, err := runGit(ctx, mirror, "cat-file", "-e", sha+"^{commit}")
+	return err
+}
+
+// FileExistsAt 校验 (sha:path) 在 mirror 里存在（sink/链路节点硬校验：
+// 模型给的路径必须真能在目标提交读到，防幻觉路径进证据链）。
+func (s *SentinelSource) FileExistsAt(ctx context.Context, repoID, sha, path string) error {
+	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
+		return fmt.Errorf("非法文件路径: %q", path)
+	}
+	if err := validateRevision(sha); err != nil {
+		return err
+	}
+	mirror := s.MirrorPath(repoID)
+	if _, err := os.Stat(mirror); err != nil {
+		return fmt.Errorf("mirror 不存在（仓库未采集或已清理）: %w", err)
+	}
+	_, err := runGit(ctx, mirror, "cat-file", "-e", sha+":"+path)
+	return err
+}
+
+// EnsureCommitRecord 把 mirror 里的提交补进 commit 表：审计目标可能超出采集范围
+// （mirror 有完整历史，commit 表只落采集窗口内的提交），而 finding 需要 commit
+// 外键。状态写 skipped/audit_snapshot——不进 CommitSentinel 判定管线。已存在时直接返回。
+func (s *SentinelSource) EnsureCommitRecord(ctx context.Context, repoID, sha string) (*repo.GitCommit, error) {
+	if err := validateRevision(sha); err != nil {
+		return nil, err
+	}
+	if c, err := s.store.GetCommitBySHA(ctx, repoID, sha); err == nil {
+		return c, nil
+	}
+	mirror := s.MirrorPath(repoID)
+	commit, err := s.readCommit(ctx, mirror, repoID, sha)
+	if err != nil {
+		return nil, err
+	}
+	commit.Score = ScoreCommit(commit.Subject, ParseDiff(commit.Diff))
+	id, _, err := s.store.InsertCommit(ctx, commit)
+	if err != nil {
+		return nil, err
+	}
+	commit.ID = id
+	_ = s.store.MarkCommitStatus(ctx, id, "skipped", "audit_snapshot")
+	commit.Status = "skipped"
+	commit.SkipReason = "audit_snapshot"
+	return commit, nil
 }
 
 // Collect 同步单个仓库并落库新提交。
@@ -512,3 +754,9 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 // errSentinelConfig 用于区分「配置/输入不合法」与「执行失败」。
 var errSentinelConfig = errors.New("提交哨兵配置错误")
+
+// IsSentinelConfigError 供 api/mcp 层把配置/输入类错误映射为 400/取消
+// （errSentinelConfig 本身不导出，判定走这条窄缝）。
+func IsSentinelConfigError(err error) bool {
+	return errors.Is(err, errSentinelConfig)
+}

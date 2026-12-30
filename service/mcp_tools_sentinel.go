@@ -294,6 +294,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 					"reasoning":         map[string]any{"type": "string"},
 					"evidence":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "diff 中的 hunk 头（@@ ... @@）或其片段"},
 					"evidence_snippets": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "命中时从 diff 原样摘录 2~4 段关键 +/- 代码行（逐字复制，逐字校验）"},
+					"enqueue_pipeline":  map[string]any{"type": "boolean", "default": false, "description": "true 时走平台完整命中后处理（grade/富化/高危产物流水线）；默认仅建发现＋通知"},
 				}, "commit_id", "is_security_fix", "vuln_class", "severity", "confidence", "reasoning"),
 				Annotations: writeAnnotations(false),
 			},
@@ -432,6 +433,119 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Scopes: []string{ScopeSentinelWrite},
 			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
 				return s.sentinelImportArchive(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:  "sentinel_list_tree",
+				Title: "仓库文件树",
+				Description: "递归列出目标仓库某提交下的文件（相对路径与字节数，可选路径前缀过滤）。" +
+					"仓级审计与跨文件分析的结构入口。仅「全部资产组」的 key 可用。",
+				InputSchema: inputSchema(map[string]any{
+					"repo_id": map[string]any{"type": "string"},
+					"sha":     map[string]any{"type": "string", "description": "目标提交 SHA（十六进制）"},
+					"path":    map[string]any{"type": "string", "description": "可选路径前缀过滤"},
+					"limit":   map[string]any{"type": "integer", "maximum": 5000, "default": 2000},
+				}, "repo_id", "sha"),
+				Annotations: readOnlyAnnotations(),
+			},
+			Scopes: []string{ScopeSentinelRead},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.sentinelListTree(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:  "sentinel_read_file",
+				Title: "读取仓库文件",
+				Description: "读取目标仓库某提交里的单个文件内容（256KiB 截断）。跨文件证据收集用；" +
+					"submit_judgment 的 evidence_snippets 应逐字来自这里或 diff。仅「全部资产组」的 key 可用。",
+				InputSchema: inputSchema(map[string]any{
+					"repo_id": map[string]any{"type": "string"},
+					"sha":     map[string]any{"type": "string", "description": "目标提交 SHA（十六进制）"},
+					"path":    map[string]any{"type": "string", "description": "仓库根相对路径（不得含 .. 或绝对路径）"},
+					"limit":   map[string]any{"type": "integer", "description": "字节上限，默认 262144"},
+				}, "repo_id", "sha", "path"),
+				Annotations: readOnlyAnnotations(),
+			},
+			Scopes: []string{ScopeSentinelRead},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.sentinelReadFile(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:        "sentinel_list_audit_sessions",
+				Title:       "列出仓级审计会话",
+				Description: "分页列出仓级 AI 审计会话（仓库@SHA、状态、模式、进度与 token 用量）。仅「全部资产组」的 key 可用。",
+				InputSchema: inputSchema(map[string]any{
+					"repo_id":   map[string]any{"type": "string"},
+					"status":    map[string]any{"type": "string", "enum": []string{"planning", "awaiting_approval", "running", "paused", "completed", "failed", "cancelled", "budget_exhausted"}},
+					"page":      map[string]any{"type": "integer", "minimum": 1, "default": 1},
+					"page_size": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
+				}),
+				Annotations: readOnlyAnnotations(),
+			},
+			Scopes: []string{ScopeSentinelRead},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.sentinelListAuditSessions(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:        "sentinel_get_audit_session",
+				Title:       "审计会话详情",
+				Description: "读取一个仓级审计会话：计划、预算、统计、链路计数与审计单元列表。仅「全部资产组」的 key 可用。",
+				InputSchema: inputSchema(map[string]any{
+					"session_id": map[string]any{"type": "integer", "minimum": 1},
+				}, "session_id"),
+				Annotations: readOnlyAnnotations(),
+			},
+			Scopes: []string{ScopeSentinelRead},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.sentinelGetAuditSession(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:        "sentinel_list_audit_chains",
+				Title:       "列出审计链路",
+				Description: "分页列出会话下的 Source→Sink 证据链（节点带 path/行号/代码快照），可按单元、结论（vulnerable/not_vulnerable/inconclusive）与复核状态过滤。仅「全部资产组」的 key 可用。",
+				InputSchema: inputSchema(map[string]any{
+					"session_id":   map[string]any{"type": "integer", "minimum": 1},
+					"unit_id":      map[string]any{"type": "integer"},
+					"verdict":      map[string]any{"type": "string", "enum": []string{"vulnerable", "not_vulnerable", "inconclusive"}},
+					"confirmation": map[string]any{"type": "string", "enum": []string{"ai_confirmed", "ai_refuted", "inconclusive", "needs_review"}},
+					"page":         map[string]any{"type": "integer", "minimum": 1, "default": 1},
+					"page_size":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+				}, "session_id"),
+				Annotations: readOnlyAnnotations(),
+			},
+			Scopes: []string{ScopeSentinelRead},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.sentinelListAuditChains(ctx, key, args)
+			},
+		},
+		{
+			Tool: mcpTool{
+				Name:  "sentinel_create_audit_session",
+				Title: "发起仓级 AI 审计",
+				Description: "对仓库@SHA 发起一次仓级 AI 审计（计划→Sink→链路→独立复核）。消耗平台 LLM；" +
+					"默认计划生成后等待人工批准（auto_approve=true 可跳过）。写操作且消耗平台 LLM。仅「全部资产组」的 key 可用。",
+				InputSchema: inputSchema(map[string]any{
+					"repo_id":      map[string]any{"type": "string"},
+					"sha":          map[string]any{"type": "string", "description": "目标提交 SHA（十六进制，mirror 内必须存在）"},
+					"mode":         map[string]any{"type": "string", "enum": []string{"full", "incremental"}, "default": "full"},
+					"base_sha":     map[string]any{"type": "string", "description": "增量基线（mode=incremental 必填）"},
+					"model":        map[string]any{"type": "string", "description": "可选会话级模型覆盖"},
+					"auto_approve": map[string]any{"type": "boolean", "default": false, "description": "跳过计划人工批准"},
+					"budgets":      map[string]any{"type": "object", "description": "可选预算覆盖 {max_tokens, max_tokens_per_chain, max_chains_per_unit, ...}"},
+				}, "repo_id", "sha"),
+				Annotations: writeAnnotations(true),
+			},
+			Scopes: []string{ScopeSentinelWrite, ScopeLLMInvoke},
+			Run: func(ctx context.Context, key *repo.APIKey, args json.RawMessage) *mcpToolResult {
+				return s.sentinelCreateAuditSession(ctx, key, args)
 			},
 		},
 	}
@@ -1167,6 +1281,7 @@ func (s *MCPService) sentinelSubmitJudgment(ctx context.Context, key *repo.APIKe
 		Reasoning        string   `json:"reasoning"`
 		Evidence         []string `json:"evidence"`
 		EvidenceSnippets []string `json:"evidence_snippets"`
+		EnqueuePipeline  bool     `json:"enqueue_pipeline"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return toolError(err.Error())
@@ -1267,16 +1382,30 @@ func (s *MCPService) sentinelSubmitJudgment(ctx context.Context, key *repo.APIKe
 	}
 	var findingID int64
 	if verdict.IsSecurityFix {
-		findingID, _ = store.CreateFinding(ctx, &repo.CommitFinding{
-			CommitID:   commit.ID,
-			JudgmentID: &judgment.ID,
-			VulnClass:  verdict.VulnClass,
-			Severity:   verdict.Severity,
-			Status:     "open",
-			Title:      verdict.Title,
-			Detail:     verdict.Reasoning,
-		})
-		notifyJudgeHit(commit, verdict, judgment.ID)
+		if args.EnqueuePipeline {
+			// 完整命中后处理（契约 sentinel-audit §5）：与内部判定同下游——
+			// grade / 异步富化（POC 命中、repro-guide、自动 nuclei 草拟）/
+			// 高危产物流水线入队 / 通知。人工 verified 与机器验证闸门不在这里触碰。
+			fid, ferr := finalizeSecurityFinding(ctx, store, commit, &judgment.ID, verdict, finalizeFindingOpts{})
+			if ferr != nil {
+				return toolOK(map[string]any{"inserted": true, "judgment": judgment,
+					"evidence_matched": evidenceMatched, "finding_id": int64(0),
+					"warning": "命中后处理失败: " + ferr.Error()})
+			}
+			findingID = fid
+		} else {
+			// 旧行为（默认）：仅建发现＋通知，富化/产物由外部 agent 显式驱动。
+			findingID, _ = store.CreateFinding(ctx, &repo.CommitFinding{
+				CommitID:   commit.ID,
+				JudgmentID: &judgment.ID,
+				VulnClass:  verdict.VulnClass,
+				Severity:   verdict.Severity,
+				Status:     "open",
+				Title:      verdict.Title,
+				Detail:     verdict.Reasoning,
+			})
+			notifyJudgeHit(commit, verdict, judgment.ID)
+		}
 	}
 	// 与内部判定同款批次化：前端批次视图可见 agent 提交轨迹。
 	if runID, rerr := store.CreateRun(ctx, &repo.SentinelRun{
@@ -1557,4 +1686,216 @@ func (s *MCPService) sentinelImportArchive(ctx context.Context, key *repo.APIKey
 			"纯源码包是合成单提交，判定以「整包初检」视角进行"
 	}
 	return toolOK(out)
+}
+
+// ---------------------------------------------------------------- 仓级审计（契约 sentinel-audit §7）
+
+// auditSourceOf 取审计源（mirror 文件树/读取）；服务未装配时报错。
+func auditSourceOf() (*SentinelSource, error) {
+	svc := DefaultSentinelAuditService()
+	if svc == nil {
+		return nil, fmt.Errorf("审计服务未初始化（Sentinel 未启用）")
+	}
+	return svc.Source(), nil
+}
+
+func (s *MCPService) sentinelListTree(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	if err := requireGlobalKey(key); err != nil {
+		return toolError(err.Error())
+	}
+	var args struct {
+		RepoID string `json:"repo_id"`
+		SHA    string `json:"sha"`
+		Path   string `json:"path"`
+		Limit  int    `json:"limit"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	source, err := auditSourceOf()
+	if err != nil {
+		return toolError(err.Error())
+	}
+	entries, truncated, err := source.ListTree(ctx, strings.TrimSpace(args.RepoID),
+		strings.TrimSpace(args.SHA), strings.TrimSpace(args.Path), args.Limit)
+	if err != nil {
+		return toolError("读取文件树失败: " + err.Error())
+	}
+	if entries == nil {
+		entries = []SentinelTreeEntry{}
+	}
+	return toolOK(map[string]any{"items": entries, "truncated": truncated})
+}
+
+func (s *MCPService) sentinelReadFile(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	if err := requireGlobalKey(key); err != nil {
+		return toolError(err.Error())
+	}
+	var args struct {
+		RepoID string `json:"repo_id"`
+		SHA    string `json:"sha"`
+		Path   string `json:"path"`
+		Limit  int64  `json:"limit"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	if args.Limit <= 0 {
+		args.Limit = 256 << 10
+	}
+	source, err := auditSourceOf()
+	if err != nil {
+		return toolError(err.Error())
+	}
+	content, err := source.ReadCommitFile(ctx, strings.TrimSpace(args.RepoID),
+		strings.TrimSpace(args.SHA), strings.TrimSpace(args.Path), args.Limit)
+	if err != nil {
+		return toolError("读取文件失败: " + err.Error())
+	}
+	return toolOK(map[string]any{"path": args.Path, "sha": args.SHA, "content": content})
+}
+
+func (s *MCPService) sentinelListAuditSessions(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	if err := requireGlobalKey(key); err != nil {
+		return toolError(err.Error())
+	}
+	var args struct {
+		RepoID   string `json:"repo_id"`
+		Status   string `json:"status"`
+		Page     int    `json:"page"`
+		PageSize int    `json:"page_size"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	store, err := sentinelStore()
+	if err != nil {
+		return toolError(err.Error())
+	}
+	items, total, err := store.ListAuditSessions(ctx, repo.AuditSessionFilter{
+		RepoID: strings.TrimSpace(args.RepoID),
+		Status: strings.TrimSpace(args.Status),
+		Page:   args.Page, Size: args.PageSize,
+	})
+	if err != nil {
+		return toolError("查询审计会话失败: " + err.Error())
+	}
+	if items == nil {
+		items = []*repo.AuditSession{}
+	}
+	return toolOK(map[string]any{"items": items, "total": total})
+}
+
+func (s *MCPService) sentinelGetAuditSession(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	if err := requireGlobalKey(key); err != nil {
+		return toolError(err.Error())
+	}
+	var args struct {
+		SessionID int64 `json:"session_id"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	if args.SessionID <= 0 {
+		return toolError("session_id 必填")
+	}
+	store, err := sentinelStore()
+	if err != nil {
+		return toolError(err.Error())
+	}
+	sess, err := store.GetAuditSession(ctx, args.SessionID)
+	if err != nil {
+		return toolError("审计会话不存在: " + err.Error())
+	}
+	counts, cerr := store.CountAuditChains(ctx, args.SessionID)
+	if cerr != nil {
+		return toolError("统计链路失败: " + cerr.Error())
+	}
+	units, _, uerr := store.ListAuditUnits(ctx, args.SessionID, 1, 200)
+	if uerr != nil {
+		return toolError("查询单元失败: " + uerr.Error())
+	}
+	return toolOK(map[string]any{"session": sess, "counts": counts, "units": units})
+}
+
+func (s *MCPService) sentinelListAuditChains(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	if err := requireGlobalKey(key); err != nil {
+		return toolError(err.Error())
+	}
+	var args struct {
+		SessionID    int64  `json:"session_id"`
+		UnitID       int64  `json:"unit_id"`
+		Verdict      string `json:"verdict"`
+		Confirmation string `json:"confirmation"`
+		Page         int    `json:"page"`
+		PageSize     int    `json:"page_size"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	if args.SessionID <= 0 {
+		return toolError("session_id 必填")
+	}
+	store, err := sentinelStore()
+	if err != nil {
+		return toolError(err.Error())
+	}
+	items, total, err := store.ListAuditChains(ctx, repo.AuditChainFilter{
+		SessionID:    args.SessionID,
+		UnitID:       args.UnitID,
+		Verdict:      strings.TrimSpace(args.Verdict),
+		Confirmation: strings.TrimSpace(args.Confirmation),
+		Page:         args.Page, Size: args.PageSize,
+	})
+	if err != nil {
+		return toolError("查询审计链路失败: " + err.Error())
+	}
+	if items == nil {
+		items = []*repo.AuditChain{}
+	}
+	return toolOK(map[string]any{"items": items, "total": total})
+}
+
+func (s *MCPService) sentinelCreateAuditSession(ctx context.Context, key *repo.APIKey, raw json.RawMessage) *mcpToolResult {
+	if err := requireGlobalKey(key); err != nil {
+		return toolError(err.Error())
+	}
+	svc := DefaultSentinelAuditService()
+	if svc == nil {
+		return toolError("审计服务未初始化（Sentinel 未启用）")
+	}
+	var args struct {
+		RepoID      string          `json:"repo_id"`
+		SHA         string          `json:"sha"`
+		Mode        string          `json:"mode"`
+		BaseSHA     string          `json:"base_sha"`
+		Model       string          `json:"model"`
+		AutoApprove bool            `json:"auto_approve"`
+		Budgets     json.RawMessage `json:"budgets"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return toolError(err.Error())
+	}
+	var budgets *AuditBudgets
+	if len(args.Budgets) > 0 {
+		budgets = &AuditBudgets{}
+		if err := json.Unmarshal(args.Budgets, budgets); err != nil {
+			return toolError("budgets 不合法: " + err.Error())
+		}
+	}
+	sess, err := svc.CreateSession(ctx, CreateAuditSessionInput{
+		RepoID:      strings.TrimSpace(args.RepoID),
+		SHA:         strings.TrimSpace(args.SHA),
+		Mode:        strings.TrimSpace(args.Mode),
+		BaseSHA:     strings.TrimSpace(args.BaseSHA),
+		Budgets:     budgets,
+		Model:       strings.TrimSpace(args.Model),
+		AutoApprove: args.AutoApprove,
+		Actor:       "mcp:" + key.Name,
+	})
+	if err != nil {
+		return toolError("创建审计会话失败: " + err.Error())
+	}
+	return toolOK(map[string]any{"session": sess,
+		"next": "计划生成后等待人工批准（auto_approve=true 除外）；approve 后可用 sentinel_list_audit_chains 跟踪进度"})
 }

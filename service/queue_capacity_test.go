@@ -82,7 +82,7 @@ func TestRunningJobsText(t *testing.T) {
 }
 
 // newTestCapacityManager 构造无 River 客户端的管理器：组全登记（客户端缺席按
-// 「未启用」处理），预算钳制逻辑与生产一致。基线总额恰好 50 = max_conns，
+// 「未启用」处理），预算钳制逻辑与生产一致。基线总额恰好 52 = max_conns（含仓级审计 2），
 // 留零余量便于构造超预算场景。
 func newTestCapacityManager(t *testing.T) *QueueCapacityManager {
 	t.Helper()
@@ -92,13 +92,13 @@ func newTestCapacityManager(t *testing.T) *QueueCapacityManager {
 	cfg.Sentinel.CollectWorkers = 4
 	cfg.Sentinel.JudgeWorkers = 8
 	cfg.Scanner.WorkerCount = 10
-	cfg.Postgres.MaxConns = 50
+	cfg.Postgres.MaxConns = 52 // 总额 52：含仓级审计队列 audit=2
 	return newQueueCapacityManager(cfg, ComputeConcurrencyBudget(cfg), nil)
 }
 
 func TestQueueCapacityPlanWithinBudget(t *testing.T) {
 	m := newTestCapacityManager(t)
-	// 基线总额 50 = max_conns：scan +3 必须挤其他队列，这里改用带余量的请求
+	// 基线总额 52 = max_conns：scan +3 必须挤其他队列，这里改用带余量的请求
 	// 单独验证「预算内不动别人」。先放大 max_conns 制造余量。
 	m.cfg.Postgres.MaxConns = 80
 	targets, notes, err := m.plan(map[string]int{QueueCapKeyScan: 8, QueueCapKeyGate: 4})
@@ -118,7 +118,7 @@ func TestQueueCapacityPlanWithinBudget(t *testing.T) {
 
 func TestQueueCapacityPlanSqueezesAuxWhenOverBudget(t *testing.T) {
 	m := newTestCapacityManager(t)
-	// scan 5→60 推高总额超 max_conns=50：夹紧顺序 Gate→情报队列→通用队列→探测，scan 不动。
+	// scan 5→60 推高总额超 max_conns=52：夹紧顺序 Gate→情报队列→仓级审计→通用队列→探测，scan 不动。
 	targets, notes, err := m.plan(map[string]int{QueueCapKeyScan: 60})
 	if err != nil {
 		t.Fatalf("不应报错: %v", err)
@@ -171,7 +171,7 @@ func TestQueueCapacityPlanKeepsPreviousTuneAsBaseline(t *testing.T) {
 	m := newTestCapacityManager(t)
 	// 先热调 generic 到 7（legacy 应用成功 → desired 落账），再单独请求 scan=8：
 	// 基线必须代入 desired（generic=7）而非 config（generic=10），否则总额算成
-	// 53 会把 Gate 挤到 1。正确代入时总额 50 ≤ max_conns，gate 保持 4。
+	// 55 会把 Gate 挤到 1。正确代入时总额 52 ≤ max_conns，gate 保持 4。
 	genericWorkers := 10
 	m.groups[QueueCapKeyGeneric].legacyApply = func(n int) error {
 		genericWorkers = n
@@ -288,8 +288,8 @@ func TestQueueCapacityStatusShape(t *testing.T) {
 			t.Fatalf("状态缺队列 %s: %v", want, keys)
 		}
 	}
-	if s.Budget.MaxConns != 50 {
-		t.Fatalf("预算上限应为 50: %d", s.Budget.MaxConns)
+	if s.Budget.MaxConns != 52 {
+		t.Fatalf("预算上限应为 52: %d", s.Budget.MaxConns)
 	}
 }
 

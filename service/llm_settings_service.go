@@ -39,14 +39,15 @@ const llmSettingsTTL = 10 * time.Second
 // 时逐字段下落全局；深审 ≥8192 / 模板生成 ≥16384 的输出下限由各调用方在覆盖之后
 // 自行套用（sentinel_deep / sentinel_finding），这里不做二次放大。
 const (
-	LLMPurposeChat        = "chat"         // 对话（内置助手与旧纯文本路径）
-	LLMPurposeIntelReport = "intel_report" // 情报研判
-	LLMPurposePipeline    = "pipeline"     // 流水线判定（哨兵判定/深审/发现/靶场/采集 gate 等）
+	LLMPurposeChat          = "chat"           // 对话（内置助手与旧纯文本路径）
+	LLMPurposeIntelReport   = "intel_report"   // 情报研判
+	LLMPurposePipeline      = "pipeline"       // 流水线判定（哨兵判定/深审/发现/靶场/采集 gate 等）
+	LLMPurposeSentinelAudit = "sentinel_audit" // 仓级 AI 审计（计划/Sink/链路/质疑者，可独立换模型）
 )
 
 // llmPurposeKeys 是用途的固定顺序，视图展示与入参校验都用它；
 // 库里出现别的键视为脏数据（保存入口已拒绝）。
-var llmPurposeKeys = []string{LLMPurposeChat, LLMPurposeIntelReport, LLMPurposePipeline}
+var llmPurposeKeys = []string{LLMPurposeChat, LLMPurposeIntelReport, LLMPurposePipeline, LLMPurposeSentinelAudit}
 
 func llmValidPurpose(p string) bool {
 	for _, k := range llmPurposeKeys {
@@ -492,6 +493,13 @@ func effectivePipelineLLMConfig(ctx context.Context, fallback config.LLMConfig) 
 // 同上；等价 EffectiveLLMConfigFor(ctx, fallback, LLMPurposeIntelReport)。
 func effectiveIntelReportLLMConfig(ctx context.Context, fallback config.LLMConfig) config.LLMConfig {
 	return EffectiveLLMConfigFor(ctx, fallback, LLMPurposeIntelReport)
+}
+
+// effectiveSentinelAuditLLMConfig 是仓级 AI 审计链（计划/Sink/链路/质疑者）的
+// 活配置解析缝；sentinel_audit 用途覆盖层缺省时逐字段下落全局配置。
+// 会话级 model 字段非空时再压一层（AuditSession.Model 覆盖解析在审计服务里做）。
+func effectiveSentinelAuditLLMConfig(ctx context.Context, fallback config.LLMConfig) config.LLMConfig {
+	return EffectiveLLMConfigFor(ctx, fallback, LLMPurposeSentinelAudit)
 }
 
 // probeTool 是工具能力探测的最小探针：只声明 schema 供模型调用，本身不被执行。

@@ -121,7 +121,9 @@ const pick = (arts: SentinelArtifact[], kind: string, title: string) =>
 
 export default function FindingArtifactsCard({ findingId }: { findingId: number }) {
   const artsQuery = useQuery({
-    queryKey: ['sentinel', 'artifacts', findingId],
+    // 与 ArtifactsPanel / CommitsPage 的 ['sentinel','finding-artifacts',id] 同前缀：
+    // 同一端点一份缓存，产物状态流转后一处失效处处刷新。
+    queryKey: ['sentinel', 'finding-artifacts', findingId],
     queryFn: () => sentinelApi.findingArtifacts(findingId),
   })
   const arts = artsQuery.data ?? []

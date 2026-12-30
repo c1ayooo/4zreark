@@ -375,6 +375,168 @@ function artifactFilename(title: string, id: number): string {
   return `${clean || `artifact-${id}`}.txt`
 }
 
+// ---------------------------------------------------------------- 仓级 AI 审计（契约 sentinel-audit.md）
+
+/** 仓级审计会话：对仓库@SHA 的一次审计运行 */
+export interface SentinelAuditSession {
+  id: number
+  repo_id: string
+  repo_full_name: string
+  sha: string
+  branch: string
+  mode: 'full' | 'incremental'
+  base_sha: string
+  scope: unknown
+  status:
+    | 'planning'
+    | 'awaiting_approval'
+    | 'running'
+    | 'paused'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'budget_exhausted'
+  plan: unknown
+  plan_status: 'pending' | 'approved' | 'rejected'
+  auto_approve: boolean
+  model: string
+  budgets: Record<string, number>
+  stats: {
+    tokens_used?: number
+    started_at?: string
+    finished_at?: string
+    units_total?: number
+    units_done?: number
+    chains_total?: number
+    chains_done?: number
+    findings?: number
+  }
+  run_id: number | null
+  error: string
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+/** 审计链路计数（GetSession 附带） */
+export interface SentinelAuditCounts {
+  total: number
+  pending: number
+  running: number
+  completed: number
+  failed: number
+  skipped: number
+  vulnerable: number
+  not_vulnerable: number
+  inconclusive: number
+  ai_confirmed: number
+  ai_refuted: number
+  tokens: number
+  findings: number
+}
+
+/** 审计单元：计划展开后的语言 × 风险类别 */
+export interface SentinelAuditUnit {
+  id: number
+  session_id: number
+  language: string
+  category: string
+  risk_description: string
+  reasoning_basis: string
+  priority: number
+  path_scope: string[]
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | 'carried_over'
+  sink_count: number
+  chain_count: number
+  carried_from: number | null
+  error: string
+  created_at: string
+  updated_at: string
+}
+
+/** 链路节点（与后端 AuditNode 同形）；snippet 带行号前缀 */
+export interface SentinelAuditNode {
+  kind: 'source' | 'flow' | 'guard' | 'sink' | 'entry'
+  path: string
+  sha: string
+  line_start: number
+  line_end: number
+  symbol?: string
+  snippet?: string
+  reason?: string
+}
+
+/** 链路：一条 Source→Sink 证据链 */
+export interface SentinelAuditChain {
+  id: number
+  session_id: number
+  unit_id: number
+  finding_id: number | null
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped'
+  verdict: '' | 'vulnerable' | 'not_vulnerable' | 'inconclusive'
+  confirmation_status: '' | 'not_run' | 'ai_confirmed' | 'ai_refuted' | 'inconclusive' | 'needs_review'
+  confidence: number
+  severity: string
+  vuln_title: string
+  vuln_detail: string
+  nodes: SentinelAuditNode[]
+  review: { latest?: Record<string, unknown>; history?: Record<string, unknown>[] }
+  tokens: number
+  error: string
+  created_at: string
+  updated_at: string
+}
+
+/** 会话事件（run_event 同形，kind 前缀 audit_*） */
+export interface SentinelAuditEvent {
+  id: number
+  run_id: number
+  seq: number
+  level: 'info' | 'warn' | 'error'
+  kind: string
+  message: string
+  payload: Record<string, unknown>
+  created_at: string
+}
+
+/** 新建审计会话入参（budgets 缺项走平台默认） */
+export interface SentinelAuditCreatePayload {
+  repo_id: string
+  sha: string
+  mode?: 'full' | 'incremental'
+  base_sha?: string
+  scope?: { include?: string[]; exclude?: string[] }
+  budgets?: Partial<{
+    max_tokens: number
+    max_tokens_per_chain: number
+    max_chains_per_unit: number
+    max_branch_fanout: number
+    max_chain_depth: number
+    max_wall_minutes: number
+    tool_iterations: number
+  }>
+  model?: string
+  auto_approve?: boolean
+}
+
+/** 仓库文件树条目 */
+export interface SentinelTreeEntry {
+  path: string
+  size: number
+}
+
+/** 压缩包导入结果 */
+export interface SentinelUploadResult {
+  repo_id: string
+  full_name: string
+  branch: string
+  synthesized: boolean
+  found: number
+  inserted: number
+  enqueued_judge: number
+  error: string
+}
+
 export const sentinelApi = {
   overview: () => unwrap(api.get<unknown, ApiResponse<SentinelOverview>>('/sentinel/overview')),
 
@@ -403,6 +565,18 @@ export const sentinelApi = {
   deleteRepo: (id: string) => api.delete<unknown, ApiResponse<null>>(`/sentinel/repos/${id}`),
 
   collectRepo: (id: string) => api.post<unknown, ApiResponse<null>>(`/sentinel/repos/${id}/collect`),
+
+  /** 压缩包导入（zip/tar.gz/tgz/bundle，≤32MiB）：后端解包建 mirror 并入队判定 */
+  importArchive: (name: string, file: File) => {
+    const form = new FormData()
+    form.append('name', name)
+    form.append('file', file)
+    return unwrap(
+      api.post<unknown, ApiResponse<SentinelUploadResult>>('/sentinel/repos/import-archive', form, {
+        timeout: 180_000,
+      }),
+    )
+  },
 
   commits: (params: CommitQuery = {}) =>
     paged(api.get<unknown, SentinelPagedRaw<SentinelCommit>>('/sentinel/commits', { params })),
@@ -538,4 +712,115 @@ export const sentinelApi = {
       // 模型推理可能几十秒，别被全局超时打断
       timeout: 180000,
     })),
+
+  // ---------------------------------------------------------------- 仓级 AI 审计
+
+  /** 会话分页列表 */
+  auditSessions: (params: { repo_id?: string; status?: string; page?: number; page_size?: number } = {}) =>
+    paged(
+      api.get<unknown, SentinelPagedRaw<SentinelAuditSession>>('/sentinel/audit/sessions', {
+        params: compactSentinelQuery(params),
+      }),
+    ),
+
+  /** 会话详情＋链路计数 */
+  auditSession: (id: number) =>
+    unwrap(
+      api.get<unknown, ApiResponse<{ session: SentinelAuditSession; counts: SentinelAuditCounts }>>(
+        `/sentinel/audit/sessions/${id}`,
+      ),
+    ),
+
+  /** 会话单元列表（分页） */
+  auditSessionUnits: (id: number, page = 1, pageSize = 100) =>
+    paged(
+      api.get<unknown, SentinelPagedRaw<SentinelAuditUnit>>(`/sentinel/audit/sessions/${id}/units`, {
+        params: { page, page_size: pageSize },
+      }),
+    ),
+
+  /** 会话链路列表（分页＋筛选） */
+  auditSessionChains: (
+    id: number,
+    params: { unit_id?: number; status?: string; verdict?: string; confirmation?: string; page?: number; page_size?: number } = {},
+  ) =>
+    paged(
+      api.get<unknown, SentinelPagedRaw<SentinelAuditChain>>(`/sentinel/audit/sessions/${id}/chains`, {
+        params: compactSentinelQuery(params),
+      }),
+    ),
+
+  /** 会话事件流（after_seq 续传；last_seq 供下次游标） */
+  auditSessionEvents: (id: number, afterSeq = 0) =>
+    unwrap(
+      api.get<unknown, ApiResponse<{ items: SentinelAuditEvent[]; last_seq: number }>>(
+        `/sentinel/audit/sessions/${id}/events`,
+        { params: afterSeq > 0 ? { after_seq: afterSeq } : undefined },
+      ),
+    ),
+
+  /** 创建审计会话并入队计划 */
+  createAuditSession: (body: SentinelAuditCreatePayload) =>
+    unwrap(api.post<unknown, ApiResponse<SentinelAuditSession>>('/sentinel/audit/sessions', body)),
+
+  /** 人工批准（可带编辑后的计划 JSON） */
+  approveAuditSession: (id: number, plan: unknown) =>
+    unwrap(api.post<unknown, ApiResponse<SentinelAuditSession>>(`/sentinel/audit/sessions/${id}/approve`, { plan })),
+
+  /** 暂停 / 恢复 / 取消 */
+  auditSessionAction: (id: number, action: 'pause' | 'resume' | 'cancel') =>
+    unwrap(api.post<unknown, ApiResponse<SentinelAuditSession>>(`/sentinel/audit/sessions/${id}/${action}`)),
+
+  /** 手动重跑单链（failed/skipped/completed） */
+  requeueAuditChain: (sessionId: number, chainId: number) =>
+    unwrap(
+      api.post<unknown, ApiResponse<SentinelAuditChain>>(
+        `/sentinel/audit/sessions/${sessionId}/chains/${chainId}/requeue`,
+      ),
+    ),
+
+  /** 第二意见（可选模型覆盖） */
+  recheckAuditChain: (sessionId: number, chainId: number, model?: string) =>
+    unwrap(
+      api.post<unknown, ApiResponse<SentinelAuditChain>>(
+        `/sentinel/audit/sessions/${sessionId}/chains/${chainId}/recheck`,
+        model ? { model } : {},
+      ),
+    ),
+
+  /** 仓库文件树（blob 列表；truncated 表示还有更多） */
+  repoTree: (repoId: string, sha: string, path?: string, limit = 2000) =>
+    unwrap(
+      api.get<unknown, ApiResponse<{ items: SentinelTreeEntry[]; truncated: boolean }>>(
+        `/sentinel/repos/${repoId}/tree`,
+        { params: { sha, path: path || undefined, limit } },
+      ),
+    ),
+
+  /** 读目标提交里的单个文件（256KiB 截断） */
+  repoFile: (repoId: string, sha: string, path: string) =>
+    unwrap(
+      api.get<unknown, ApiResponse<{ path: string; sha: string; content: string }>>(
+        `/sentinel/repos/${repoId}/file`,
+        { params: { sha, path } },
+      ),
+    ),
+
+  /** 某提交的全部判定（多模型比较视图数据源） */
+  commitJudgments: (id: number) =>
+    unwrap(
+      api.get<unknown, ApiResponse<{ items: SentinelJudgment[] }>>(`/sentinel/commits/${id}/judgments`),
+    ),
+
+  /** 发现关联的审计链路（后端按 finding_id 反查） */
+  findingAuditChains: (findingId: number) =>
+    unwrap(
+      api.get<unknown, ApiResponse<{ items: SentinelAuditChain[] }>>(
+        `/sentinel/findings/${findingId}/audit-chains`,
+      ),
+    ),
+
+  /** 差分复现（pocsmith 沙箱，串行队列）；此前仅 MCP 可触发，现补 UI 通道 */
+  reproFinding: (findingId: number) =>
+    unwrap(api.post<unknown, ApiResponse<unknown>>(`/sentinel/findings/${findingId}/repro`)),
 }

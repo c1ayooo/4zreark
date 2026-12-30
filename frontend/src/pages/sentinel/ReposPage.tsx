@@ -10,9 +10,11 @@
  */
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Card, Form, Input, InputNumber, Modal, Switch, Table } from 'antd'
+import { useNavigate } from 'react-router-dom'
+import { Button, Card, Form, Input, InputNumber, Modal, Switch, Table, Upload } from 'antd'
 import type { TableProps } from 'antd'
-import { PlayCircle, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import type { UploadFile } from 'antd/es/upload/interface'
+import { Inbox, PlayCircle, Plus, RefreshCw, ScanSearch, Search, Trash2 } from 'lucide-react'
 import { sentinelApi, SentinelRepo, SentinelRepoPayload } from '@/api/sentinel'
 import { formatDate } from '@/lib/utils'
 import { getErrorMessage } from '@/lib/errors'
@@ -23,6 +25,7 @@ import { ErrorPanel, Metric, fmtNumber } from './audit/shared'
 
 export default function SentinelReposPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const { toast } = useToast()
   const confirm = useConfirm()
   const [keyword, setKeyword] = useState('')
@@ -94,6 +97,25 @@ export default function SentinelReposPage() {
   const enabledCount = useMemo(() => repos.filter((r) => r.enabled).length, [repos])
   const metricsLoading = overviewQuery.isLoading || reposQuery.isLoading
 
+  // 压缩包导入（后端 /repos/import-archive 已存在，此前无 UI 入口）
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const uploadMutation = useMutation({
+    mutationFn: ({ name, file }: { name: string; file: File }) => sentinelApi.importArchive(name, file),
+    onSuccess: (res) => {
+      toast({
+        title: `导入完成：${res.full_name}`,
+        description: res.synthesized
+          ? `纯源码包合成单条提交，已入队 ${res.enqueued_judge} 条判定`
+          : `发现 ${res.found} 个提交，新增 ${res.inserted} 个，已入队 ${res.enqueued_judge} 条判定`,
+      })
+      setUploadOpen(false)
+      setUploadFile(null)
+      invalidate()
+    },
+    onError: (err) => toast({ title: getErrorMessage(err), variant: 'destructive' }),
+  })
+
   const columns: TableProps<SentinelRepo>['columns'] = [
     {
       title: '仓库',
@@ -153,7 +175,7 @@ export default function SentinelReposPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 190,
+      width: 250,
       render: (_, row) => (
         <div className="flex items-center gap-1">
           <Button
@@ -163,6 +185,14 @@ export default function SentinelReposPage() {
             onClick={() => collectMutation.mutate(row.id)}
           >
             立即检查
+          </Button>
+          <Button
+            type="link"
+            size="small"
+            icon={<ScanSearch className="h-3.5 w-3.5" />}
+            onClick={() => navigate(`/sentinel/audit?new=${row.id}`)}
+          >
+            发起审计
           </Button>
           <Button
             type="link"
@@ -196,6 +226,9 @@ export default function SentinelReposPage() {
             只允许 {cloneHosts.join('、')} 的 https 地址；clone 全程用 git 参数直传，不经 shell。
           </p>
         </div>
+        <Button icon={<Inbox className="h-4 w-4" />} onClick={() => setUploadOpen(true)}>
+          上传压缩包
+        </Button>
         <Button type="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setOpen(true)}>
           新增仓库
         </Button>
@@ -312,6 +345,45 @@ export default function SentinelReposPage() {
             <Switch />
           </Form.Item>
         </Form>
+      </Modal>
+
+      {/* 压缩包导入：zip / tar.gz / tgz / bundle（≤32MiB），带 .git 保留历史、纯源码合成单提交 */}
+      <Modal
+        title="上传代码压缩包"
+        open={uploadOpen}
+        onCancel={() => {
+          setUploadOpen(false)
+          setUploadFile(null)
+        }}
+        onOk={() => {
+          if (!uploadFile) {
+            toast({ title: '请选择压缩包', variant: 'destructive' })
+            return
+          }
+          const name = uploadFile.name.replace(/\.(zip|tar\.gz|tgz|bundle)$/i, '')
+          uploadMutation.mutate({ name, file: uploadFile })
+        }}
+        okText="导入并采集"
+        confirmLoading={uploadMutation.isPending}
+        destroyOnHidden
+      >
+        <Upload.Dragger
+          accept=".zip,.tar.gz,.tgz,.bundle"
+          maxCount={1}
+          beforeUpload={() => false}
+          onChange={({ fileList }: { fileList: UploadFile[] }) => {
+            const f = fileList[fileList.length - 1]?.originFileObj
+            setUploadFile(f ?? null)
+          }}
+          onRemove={() => setUploadFile(null)}
+        >
+          <p className="py-4 text-sm text-muted-foreground">
+            点击或拖拽压缩包到此处（zip / tar.gz / tgz / bundle，≤32MiB）
+          </p>
+        </Upload.Dragger>
+        <p className="mt-2 text-xs text-muted-foreground">
+          包内含 .git 时按提交历史逐提交判定；纯源码包会合成单条初始提交。导入后立即入队判定。
+        </p>
       </Modal>
     </div>
   )

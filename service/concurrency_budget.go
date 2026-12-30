@@ -15,6 +15,7 @@ type ConcurrencyBudget struct {
 	Judge     int
 	Artifacts int
 	Repro     int
+	Audit     int
 	TaskQueue int
 	Probe     int
 	// Intel 是情报模块六个 River 队列（归并 / 研判 / 审计 / 关注匹配 / 投递 / 信号同步）的
@@ -55,6 +56,12 @@ func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
 	}
 	b.Artifacts = 1
 	b.Repro = 2
+	// Audit 是仓级 AI 审计队列（sentinel_audit）：显式发起的重活，纳入预算并参与
+	// 夹紧（排在情报之后、通用队列之前——审计可以慢，不该挤占业务扫描）。
+	b.Audit = cfg.Sentinel.Audit.AuditWorkers
+	if b.Audit <= 0 {
+		b.Audit = 2
+	}
 	b.TaskQueue = cfg.Scanner.WorkerCount
 	if b.TaskQueue <= 0 {
 		b.TaskQueue = 10
@@ -68,14 +75,14 @@ func ComputeConcurrencyBudget(cfg *config.Config) ConcurrencyBudget {
 		b.MaxConns = 50
 	}
 
-	b.Total = b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe + b.Intel + b.Publish
+	b.Total = b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.Audit + b.TaskQueue + b.Probe + b.Intel + b.Publish
 	b.clampToMaxConns()
 	return b
 }
 
-// clampToMaxConns 把超出 pgxpool 上限的预算按「Gate → 情报队列 → 通用队列 → 探测」
-// 夹紧（扫描队列不动），告警写进 Warnings。启动预算与队列热调（queue_capacity.go）
-// 共用这一条夹紧路径，保证两处口径一致。调用前须先把 Total 算好。
+// clampToMaxConns 把超出 pgxpool 上限的预算按「Gate → 情报队列 → 仓级审计 → 通用队列 →
+// 探测」夹紧（扫描队列与哨兵 collect/judge/artifacts 不动），告警写进 Warnings。启动预算
+// 与队列热调（queue_capacity.go）共用这一条夹紧路径，保证两处口径一致。调用前须先把 Total 算好。
 func (b *ConcurrencyBudget) clampToMaxConns() {
 	if b.Total <= b.MaxConns {
 		return
@@ -83,13 +90,15 @@ func (b *ConcurrencyBudget) clampToMaxConns() {
 
 	original := b.Total
 	b.Warnings = append(b.Warnings, fmt.Sprintf(
-		"并发预算 %d 超过 pgxpool.max_conns=%d，开始按 Gate→情报队列→通用队列→探测 夹紧", b.Total, b.MaxConns))
+		"并发预算 %d 超过 pgxpool.max_conns=%d，开始按 Gate→情报队列→仓级审计→通用队列→探测 夹紧", b.Total, b.MaxConns))
 	for b.Total > b.MaxConns {
 		switch {
 		case b.Gate > 1:
 			b.Gate--
 		case b.Intel > intelBudgetFloor:
 			b.Intel--
+		case b.Audit > 1:
+			b.Audit--
 		case b.TaskQueue > 1:
 			b.TaskQueue--
 		case b.Probe > 1:
@@ -103,13 +112,13 @@ func (b *ConcurrencyBudget) clampToMaxConns() {
 		b.Total--
 	}
 	b.Warnings = append(b.Warnings, fmt.Sprintf(
-		"并发预算已从 %d 夹紧到 %d（gate=%d intel=%d task=%d probe=%d）",
-		original, b.Total, b.Gate, b.Intel, b.TaskQueue, b.Probe))
+		"并发预算已从 %d 夹紧到 %d（gate=%d intel=%d audit=%d task=%d probe=%d）",
+		original, b.Total, b.Gate, b.Intel, b.Audit, b.TaskQueue, b.Probe))
 }
 
 // budgetTotal 重新求和。热调代入请求值后用它重算 Total，再走 clampToMaxConns。
 func (b *ConcurrencyBudget) budgetTotal() int {
-	return b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.TaskQueue + b.Probe + b.Intel + b.Publish
+	return b.Scan + b.Gate + b.Collect + b.Judge + b.Artifacts + b.Repro + b.Audit + b.TaskQueue + b.Probe + b.Intel + b.Publish
 }
 
 // intelBudgetFloor 是情报队列被夹紧后的下限：六个队列各留 1 个 worker（River

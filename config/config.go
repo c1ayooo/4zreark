@@ -158,6 +158,32 @@ type SentinelConfig struct {
 	// 发行模板里 enabled/auto_enqueue 显式为 false（硬规则 4：危险能力默认关）；
 	// 代码默认值仅在两个键都缺省时生效。
 	PocVerify SentinelPocVerifyConfig `mapstructure:"poc_verify"`
+	// Audit 仓级 AI 审计（审计任务工作区）：会话默认预算与队列并发。
+	// 审计是显式发起的动作（创建会话即授权），预算只是成本护栏。
+	Audit SentinelAuditConfig `mapstructure:"audit"`
+}
+
+// SentinelAuditConfig 是仓级 AI 审计的参数。这里只是 yaml 缺省口径，
+// 每个会话可在创建时用 budgets（jsonb）逐项覆盖，缺项回落到本结构。
+type SentinelAuditConfig struct {
+	// AuditWorkers sentinel_audit 队列并发。作业是短检查点（10 分钟超时），
+	// 长跑由数据库状态机续排，不靠单个作业扛全程。
+	AuditWorkers int `mapstructure:"audit_workers"`
+	// MaxTokensPerSession 单会话 token 总预算（prompt+completion，超出即
+	// budget_exhausted，绝不把没跑完的链路写成 not_vulnerable）。
+	MaxTokensPerSession int `mapstructure:"max_tokens_per_session"`
+	// MaxTokensPerChain 单链路 token 预算。
+	MaxTokensPerChain int `mapstructure:"max_tokens_per_chain"`
+	// MaxChainsPerUnit 单审计单元（语言×风险类别）最多展开的链路数。
+	MaxChainsPerUnit int `mapstructure:"max_chains_per_unit"`
+	// MaxBranchFanout 链路分析单步最多分叉数。
+	MaxBranchFanout int `mapstructure:"max_branch_fanout"`
+	// MaxChainDepth 单条链路最多节点数。
+	MaxChainDepth int `mapstructure:"max_chain_depth"`
+	// MaxWallMinutes 会话墙钟上限（超时终态，已完成链路保留）。
+	MaxWallMinutes int `mapstructure:"max_wall_minutes"`
+	// ToolIterations 审计工具循环（读树/读文件/检索）单次调用上限。
+	ToolIterations int `mapstructure:"tool_iterations"`
 }
 
 // SentinelPocVerifyConfig 是 POC 靶场验证的参数。
@@ -251,6 +277,30 @@ func (s *SentinelConfig) Normalize() {
 	// 系统设置「模型接入」决定，避免两处配置各说各话。
 	if s.JudgeModel == "" {
 		s.JudgeModel = "gpt-4o-mini"
+	}
+	if s.Audit.AuditWorkers <= 0 {
+		s.Audit.AuditWorkers = 2
+	}
+	if s.Audit.MaxTokensPerSession <= 0 {
+		s.Audit.MaxTokensPerSession = 2_000_000
+	}
+	if s.Audit.MaxTokensPerChain <= 0 {
+		s.Audit.MaxTokensPerChain = 200_000
+	}
+	if s.Audit.MaxChainsPerUnit <= 0 {
+		s.Audit.MaxChainsPerUnit = 50
+	}
+	if s.Audit.MaxBranchFanout <= 0 {
+		s.Audit.MaxBranchFanout = 4
+	}
+	if s.Audit.MaxChainDepth <= 0 {
+		s.Audit.MaxChainDepth = 12
+	}
+	if s.Audit.MaxWallMinutes <= 0 {
+		s.Audit.MaxWallMinutes = 120
+	}
+	if s.Audit.ToolIterations <= 0 {
+		s.Audit.ToolIterations = 12
 	}
 }
 
