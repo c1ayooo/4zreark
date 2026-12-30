@@ -392,14 +392,14 @@ func (r *jobRepo) ActiveWorkers(ctx context.Context, kind string) ([]map[string]
 
 // RiverJobSnapshot 是 river_job 表的单行只读快照（队列页展示用）。
 type RiverJobSnapshot struct {
-	ID        int64      `json:"id"`
-	Queue     string     `json:"queue"`
-	Kind      string     `json:"kind"`
-	State     string     `json:"state"`
-	Attempt   int64      `json:"attempt"`
-	MaxAttempt int64     `json:"max_attempt"`
-	Error     string     `json:"error,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	ID          int64      `json:"id"`
+	Queue       string     `json:"queue"`
+	Kind        string     `json:"kind"`
+	State       string     `json:"state"`
+	Attempt     int64      `json:"attempt"`
+	MaxAttempt  int64      `json:"max_attempt"`
+	Error       string     `json:"error,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 	ScheduledAt *time.Time `json:"scheduled_at,omitempty"`
 }
 

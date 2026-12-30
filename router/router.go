@@ -1251,6 +1251,7 @@ func registerCruiseAndQueueRoutes(protected *gin.RouterGroup) {
 			queueGroup.GET("/workers", queueHandler.GetWorkerStatus)
 			queueGroup.GET("/tasks/:id/result", middleware.RequirePermission("task:read"), queueHandler.GetTaskResult)
 			queueGroup.GET("/tasks/pending", middleware.RequirePermission("task:read"), queueHandler.GetPendingTasks)
+			queueGroup.GET("/publish/log", middleware.RequirePermission("task:read"), queueHandler.GetPocPublishLog)
 			queueGroup.GET("/tasks/river", middleware.RequirePermission("task:read"), queueHandler.GetRiverJobs)
 			queueGroup.GET("/tasks/processing", middleware.RequirePermission("task:read"), queueHandler.GetProcessingTasks)
 			queueGroup.GET("/tasks/deadletter", middleware.RequirePermission("task:read"), queueHandler.GetDeadLetterTasks)

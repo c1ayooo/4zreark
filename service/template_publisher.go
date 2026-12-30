@@ -554,6 +554,21 @@ func (s *IntelPublishService) recordResult(ctx context.Context, res *IntelPublis
 	if err := r.Intels().SetSetting(dbCtx1, pocPublishLastKey, string(b)); err != nil {
 		log.Printf("[IntelPublish] 记录发布结果失败: %v", err)
 	}
+	// 发布日志落 poc_publish_log 表（此前只有 poc_publish.last_result 一个 key，
+	// 发布历史无处可查——E2E 实测发现发布日志页永远为空）
+	if r.Pool() != nil {
+		status := "ok"
+		if res.Skipped != "" {
+			status = "skipped"
+		} else if res.Commit == "" {
+			status = "failed"
+		}
+		_, _ = r.Pool().Exec(dbCtx1,
+			`insert into poc_publish_log (template_id, title, status, commit, path, error)
+			 values ($1,$2,$3,$4,$5,$6)`,
+			res.Path, res.Path, status, res.Commit, res.Path,
+			firstNonEmptyString(res.Skipped, ""))
+	}
 	return res
 }
 

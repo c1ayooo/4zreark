@@ -7,6 +7,7 @@ import (
 	"github.com/c1ayooo/4zreark/service"
 	"github.com/c1ayooo/4zreark/service/queue"
 	"github.com/c1ayooo/4zreark/utils"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -250,4 +251,44 @@ func (h *QueueHandler) GetRiverJobs(c *gin.Context) {
 		return
 	}
 	utils.Success(c, jobs)
+}
+
+// GetPocPublishLog 获取 PoC 发布日志（最近 N 条）。
+func (h *QueueHandler) GetPocPublishLog(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	r := repo.Default()
+	if r == nil || r.Pool() == nil {
+		utils.InternalError(c, "数据层未初始化")
+		return
+	}
+	rows, err := r.Pool().Query(c.Request.Context(),
+		`select id, coalesce(poc_id,0), coalesce(template_id,''), coalesce(title,''),
+		        coalesce(status,''), coalesce(commit,''), coalesce(path,''), coalesce(error,''), created_at
+		   from poc_publish_log order by id desc limit $1`, limit)
+	if err != nil {
+		utils.InternalError(c, err.Error())
+		return
+	}
+	defer rows.Close()
+	type PocPublishLogEntry struct {
+		ID         int64     `json:"id"`
+		PocID      int64     `json:"poc_id"`
+		TemplateID string    `json:"template_id"`
+		Title      string    `json:"title"`
+		Status     string    `json:"status"`
+		Commit     string    `json:"commit"`
+		Path       string    `json:"path"`
+		Error      string    `json:"error"`
+		CreatedAt  time.Time `json:"created_at"`
+	}
+	items := make([]PocPublishLogEntry, 0)
+	for rows.Next() {
+		var e PocPublishLogEntry
+		if err := rows.Scan(&e.ID, &e.PocID, &e.TemplateID, &e.Title, &e.Status, &e.Commit, &e.Path, &e.Error, &e.CreatedAt); err != nil {
+			utils.InternalError(c, err.Error())
+			return
+		}
+		items = append(items, e)
+	}
+	utils.Success(c, gin.H{"items": items})
 }
