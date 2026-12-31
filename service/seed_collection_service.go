@@ -290,8 +290,17 @@ func (s *SeedCollectionService) runJob(jobID string) {
 		s.finishJob(job.ID, "error", 0, "候选入库失败: "+err.Error())
 		return
 	}
+	autoAccepted := int64(0)
+	if inserted > 0 {
+		// 种子收集展开出的同根子域也自动转正；新根域仍停在候选池人工确认，
+		// 泛解析候选由 AcceptCandidates 在做转正前拒绝。
+		autoAccepted, err = GetDiscoveryService().autoAcceptSameRootCandidates(ctx, job.ProjectID)
+		if err != nil {
+			log.Printf("[SeedCollect] %s 同根候选自动入种失败: %v", job.Value, err)
+		}
+	}
 	s.finishJob(job.ID, "done", int(inserted), "")
-	log.Printf("[SeedCollect] %s (%s) 完成: 展开 %d 目标，新增候选 %d", job.Value, job.Kind, len(targets), inserted)
+	log.Printf("[SeedCollect] %s (%s) 完成: 展开 %d 目标，新增候选 %d，同根自动入种 %d", job.Value, job.Kind, len(targets), inserted, autoAccepted)
 }
 
 // CruiseStatus 巡航状态视图（前端可见性）：发现轮 + 站点巡检汇总。

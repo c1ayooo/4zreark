@@ -112,11 +112,12 @@ func (s *DiscoveryService) RunOnce(ctx context.Context) error {
 
 // DiscoverySummary 一轮发现的回执。
 type DiscoverySummary struct {
-	Sources     int   `json:"sources"`
-	FromCTLog   int   `json:"from_ctlog"`
-	FromEngines int   `json:"from_engines"`
-	FromPassive int   `json:"from_passive"`
-	NewCount    int64 `json:"new_count"`
+	Sources      int   `json:"sources"`
+	FromCTLog    int   `json:"from_ctlog"`
+	FromEngines  int   `json:"from_engines"`
+	FromPassive  int   `json:"from_passive"`
+	NewCount     int64 `json:"new_count"`
+	AutoAccepted int64 `json:"auto_accepted"`
 	// HistoryRecords 本轮写入 dns_history 的历史解析记录数（插入或合并）。
 	HistoryRecords int `json:"history_records"`
 }
@@ -335,6 +336,13 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 	}
 
 	// Diff：减去已有站点 host、种子值、pending 候选——只留真正的新内容。
+	// 在 diff 之前先处理上一轮遗留的 pending：已有启用 domain 种子的同根子域
+	// 自动转正（新根域保持 pending；泛解析候选在转正前一票否决）。
+	if accepted, err := s.autoAcceptSameRootCandidates(ctx, projectID); err != nil {
+		log.Printf("[AutoSeed] 发现轮同根候选自动入种失败（project=%d）: %v", projectID, err)
+	} else {
+		summary.AutoAccepted += accepted
+	}
 	existing, err := s.knownDomains(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -378,6 +386,13 @@ func (s *DiscoveryService) RunForProject(ctx context.Context, projectID int64) (
 	}
 	inserted := insertedHigh + insertedLow
 	summary.NewCount = inserted
+	if inserted > 0 {
+		if accepted, acceptErr := s.autoAcceptSameRootCandidates(ctx, projectID); acceptErr != nil {
+			log.Printf("[AutoSeed] 新发现候选同根自动入种失败（project=%d）: %v", projectID, acceptErr)
+		} else {
+			summary.AutoAccepted += accepted
+		}
+	}
 	if inserted > 0 {
 		pending, _ := s.candidates().CountPending(ctx, projectID)
 		name := ""
@@ -493,7 +508,7 @@ func (s *DiscoveryService) AcceptCandidates(ctx context.Context, projectID int64
 			acceptIDs = append(acceptIDs, id)
 			continue
 		}
-		if IsWildcardRoot(ctx, normalizeDiscoverDomain(value)) {
+		if isWildcardCandidateValue(value) || IsWildcardRoot(ctx, normalizeDiscoverDomain(value)) {
 			wildcardIDs = append(wildcardIDs, id)
 			continue
 		}
@@ -509,7 +524,7 @@ func (s *DiscoveryService) AcceptCandidates(ctx context.Context, projectID int64
 		if _, err := repo.Default().AssetCandidates().DecideCandidates(ctx, projectID, wildcardIDs, false); err != nil {
 			log.Printf("[Discovery] 泛解析候选拒绝失败（%d 个）: %v", len(wildcardIDs), err)
 		} else {
-			log.Printf("[Discovery] 泛解析一票否决：%d 个候选已拒绝，不建种子不入资产", len(wildcardIDs))
+			log.Printf("[Discovery] 泛解析/通配符一票否决：%d 个候选已拒绝，不建种子不入资产", len(wildcardIDs))
 		}
 	}
 	// 取全量 accepted 列表按 ids 精确过滤，避免列表截断漏掉较早的候选。
@@ -527,7 +542,7 @@ func (s *DiscoveryService) AcceptCandidates(ctx context.Context, projectID int64
 		if !accepted[c.ID] || c.Kind != "domain" {
 			continue
 		}
-		host := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(c.Value), "https://"), "http://")
+		host := normalizeDiscoverDomain(c.Value)
 		if host == "" {
 			continue
 		}
