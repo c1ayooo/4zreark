@@ -580,6 +580,7 @@ func (s *POCService) GetStatistics() (map[string]interface{}, error) {
 		"total":       stats.Total,
 		"enabled":     stats.Enabled,
 		"disabled":    stats.Total - stats.Enabled,
+		"with_cve":    stats.WithCVE,
 		"by_severity": stats.BySeverity,
 		"by_type":     stats.ByType,
 	}, nil

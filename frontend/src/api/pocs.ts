@@ -94,6 +94,8 @@ export interface POCStatistics {
   total: number
   enabled: number
   disabled: number
+  /** 带 CVE 编号的模板数（后端按 cve_id 非空聚合） */
+  with_cve: number
   bySeverity: Record<string, number>
   byType: Record<string, number>
 }

@@ -214,6 +214,7 @@ export default function PocImportDialog({ open, onClose, onImported }: PocImport
       })
       // POC 列表、统计卡（客户端按列表聚合）与其他 POC 相关查询统一以 ['pocs'] 为前缀
       await queryClient.invalidateQueries({ queryKey: ['pocs'] })
+      await queryClient.invalidateQueries({ queryKey: ['poc-stats'] })
       onImported?.(summary)
     } catch (error) {
       const message = getErrorMessage(error, '请检查文件格式与网络后重试')

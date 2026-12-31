@@ -123,6 +123,7 @@ export default function TemplateEditorModal({
     onSuccess: () => {
       toast({ title: editing ? '模板已更新' : '模板已创建' })
       queryClient.invalidateQueries({ queryKey: ['pocs'] })
+      queryClient.invalidateQueries({ queryKey: ['poc-stats'] })
       onSaved()
     },
     onError: (err) => {

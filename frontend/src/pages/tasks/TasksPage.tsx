@@ -27,8 +27,7 @@ import {
   ListChecks,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { Link } from 'react-router-dom'
-import TaskCreateDialog from '@/components/tasks/TaskCreateDialog'
+import { Link, useNavigate } from 'react-router-dom'
 import { SelectionTray, summarizeNames } from '@/components/common/list'
 import {
   TASK_STATUS_LABELS,
@@ -61,6 +60,7 @@ export default function TasksPage() {
   const { toast } = useToast()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
   // 筛选状态进 URL（?q=&status=&type=&project_id=，§6.9）：初始从 URL 读，
@@ -78,7 +78,6 @@ export default function TasksPage() {
   )
   const [projectFilter, setProjectFilter] = useState<string>(urlProjectId)
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined])
-  const [createDialogOpen, setCreateDialogOpen] = useState(false)
   // 批量选择：跨页、跨筛选保留（UI-DESIGN §6.9，2026-12-30）——行名随抓取累积到
   // selectedNames 供托盘与确认清单展示；批量动作后失败的行保留选中
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -470,15 +469,12 @@ export default function TasksPage() {
             <RefreshCw className="h-4 w-4 mr-2" />
             刷新
           </Button>
-          <Button type="primary" size="small" onClick={() => setCreateDialogOpen(true)}>
+          <Button type="primary" size="small" onClick={() => navigate('/tasks/new')}>
             <Plus className="h-4 w-4 mr-2" />
             创建任务
           </Button>
         </div>
       </div>
-
-      {/* 创建任务弹窗 */}
-      <TaskCreateDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen} />
 
       {/* 指标卡（UI-DESIGN §6.9）：整卡可点即筛选，激活卡描边高亮 */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
@@ -588,7 +584,19 @@ export default function TasksPage() {
           loading={isLoading}
           rowSelection={rowSelection}
           locale={{
-            emptyText: <EmptyState title="暂无数据" className="border-0" />,
+            emptyText: (
+              <EmptyState
+                title="还没有扫描任务"
+                hints={['先到资产组或「采集目标」添加域名/公司/证书种子', '再创建任务，对目标做一次信息收集或端口/漏洞扫描']}
+                actions={
+                  <>
+                    <Button size="small" onClick={() => navigate('/collection')}>去添加采集目标</Button>
+                    <Button size="small" type="primary" onClick={() => navigate('/tasks/new')}>创建任务</Button>
+                  </>
+                }
+                className="border-0"
+              />
+            ),
           }}
           pagination={false}
         />

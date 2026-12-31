@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import WorkbenchView from './WorkbenchView'
 import { Link } from 'react-router-dom'
 import { Activity, ArrowUpRight, Globe2, Layers, Server, TrendingUp } from 'lucide-react'
 import { Card, Table, Tag } from 'antd'
@@ -855,23 +856,33 @@ export default function AssetHomeView() {
 
   return (
     <div className="space-y-4">
-      <OverviewCards data={overview.data?.data} isLoading={overview.isLoading} isError={overview.isError} />
+      <WorkbenchView />
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <TrendPanel />
-        <AssetChangesPanel panels={panels} />
-      </div>
+      {/* 详细分析默认折叠：首屏只回答“现在该做什么”，想深挖趋势/技术栈再展开。 */}
+      <details className="rounded-card border border-line bg-s2 px-4 py-3">
+        <summary className="cursor-pointer select-none text-sm font-medium text-ink-3">
+          更多分析视图（资产概览、7 天趋势、资产组分布、技术栈与端口）
+        </summary>
+        <div className="space-y-4 pt-4">
+          <OverviewCards data={overview.data?.data} isLoading={overview.isLoading} isError={overview.isError} />
 
-      <ProjectBreakdownPanel panels={panels} />
+          <div className="grid gap-4 lg:grid-cols-3">
+            <TrendPanel />
+            <AssetChangesPanel panels={panels} />
+          </div>
 
-      <CollectionPanel panels={panels} />
+          <ProjectBreakdownPanel panels={panels} />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <RecentSitesPanel />
-        <TechPanel panels={panels} />
-        <PortPanel panels={panels} />
-        <SeverityDonutPanel />
-      </div>
+          <CollectionPanel panels={panels} />
+
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <RecentSitesPanel />
+            <TechPanel panels={panels} />
+            <PortPanel panels={panels} />
+            <SeverityDonutPanel />
+          </div>
+        </div>
+      </details>
     </div>
   )
 }

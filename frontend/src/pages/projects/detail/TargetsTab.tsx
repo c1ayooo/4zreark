@@ -1,25 +1,25 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Button, Input, Modal, Select, Switch, Table } from 'antd'
+import { Button, Switch, Table } from 'antd'
 import type { TableProps } from 'antd'
 import { Building2, RefreshCw } from 'lucide-react'
 import {
   projectApi,
-  seedKindLabel,
   type CollectJobRow,
   type Plan,
   type PlanTriggerMode,
   type Run,
   type SeedKind,
 } from '@/api/projects'
-import { seedsApi, type SeedBatchResult } from '@/api/seeds'
 import {
   buildPlanColumns,
   buildRunColumns,
   jobColumns,
 } from '../components/columns'
 import AddSeedDialog from '../components/AddSeedDialog'
+import BatchAddSeedDialog from '../components/BatchAddSeedDialog'
+import { createSeedEntry } from '../seedCreate'
 import { seedCollectionApi, type SeedCollectionJob } from '@/api/seedCollection'
 import TargetsPanel from '@/pages/collection/components/TargetsPanel'
 import { GitHubMonitorPanel } from '@/components/projects/GitHubMonitorPanel'
@@ -59,12 +59,7 @@ function SeedsPanel({
   const confirm = useConfirm()
   const { mutation: collectMutation, collectAll } = useCollectSeeds(projectId)
   const [seedOpen, setSeedOpen] = useState(false)
-  // 批量添加种子（POST /seeds/batch，逐条返回状态，不因一条失败中断整批）
   const [batchOpen, setBatchOpen] = useState(false)
-  const [batchKind, setBatchKind] = useState<SeedKind>('domain')
-  const [batchText, setBatchText] = useState('')
-  const [batchSubmitting, setBatchSubmitting] = useState(false)
-  const [batchResult, setBatchResult] = useState<SeedBatchResult | null>(null)
 
   const seedsQuery = useQuery({
     queryKey: ['project-seeds', projectId],
@@ -126,89 +121,42 @@ function SeedsPanel({
   })
 
   const addSeedMutation = useMutation({
-    mutationFn: async ({
-      kind,
-      value,
-      intervalHours,
-      capability,
-      triggerMode,
-      changeCooldownMinutes,
-    }: {
+    mutationFn: (input: {
       kind: SeedKind
       value: string
       intervalHours: number
       capability: Record<string, unknown>
       triggerMode: PlanTriggerMode
       changeCooldownMinutes: number
-    }) => {
-      const seedRes = await projectApi.createSeed({ project_id: projectId, kind, value, capability })
-      // 种子与计划分离记账：计划失败不算整体失败（种子已落库，重试会撞唯一键），由 onSuccess 如实播报
-      let planEnabled = false
-      let planError = ''
-      if (intervalHours > 0) {
-        try {
-          await projectApi.createPlan({
-            seed_id: seedRes.data.id,
-            interval_hours: intervalHours,
-            trigger_mode: triggerMode,
-            change_cooldown_minutes: changeCooldownMinutes,
-          })
-          planEnabled = true
-        } catch (e) {
-          planError = (e as { message?: string })?.message || '未知原因'
-        }
-      }
-      return { seed: seedRes.data, planEnabled, planError, planRequested: intervalHours > 0 }
-    },
-    onSuccess: ({ planEnabled, planError, planRequested }) => {
-      if (planEnabled) {
+    }) => createSeedEntry(projectId, input),
+    onSuccess: (outcome) => {
+      if (outcome.planEnabled) {
         toast({ title: '种子已添加，监控计划已启用' })
-      } else if (planRequested) {
+      } else if (outcome.planRequested) {
         toast({
           title: '种子已添加，但监控计划启用失败',
-          description: `${planError}。可稍后在「监控计划」列表手动补启。`,
+          description: `${outcome.planError}。可稍后在「监控计划」列表手动补启。`,
+          variant: 'destructive',
+        })
+      } else if (outcome.collectRequested && outcome.collectEnqueued > 0) {
+        toast({
+          title: '种子已添加，本轮采集已入队',
+          description: '可在下方「收集队列」查看进度；如需持续关注，可在种子行点击「重建计划」。',
+        })
+      } else if (outcome.collectRequested) {
+        toast({
+          title: '种子已添加，但采集入队失败',
+          description: `${outcome.collectError || '请稍后重试'}。可在列表里点击该种子的「采集」。`,
           variant: 'destructive',
         })
       } else {
-        toast({ title: '种子已添加（未启用监控计划）' })
+        toast({ title: '种子已添加', description: '该类型暂不支持立即采集，可在监控计划中安排。' })
       }
       invalidateMonitoring()
+      queryClient.invalidateQueries({ queryKey: ['collection-targets'] })
     },
     onError: fail('添加种子失败'),
   })
-
-  const submitBatch = async () => {
-    const values = batchText
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-    if (values.length === 0) return
-    setBatchSubmitting(true)
-    try {
-      const res = await seedsApi.createBatch({
-        project_id: projectId,
-        items: values.map((value) => ({ kind: batchKind, value })),
-      })
-      setBatchResult(res.data ?? null)
-      invalidateMonitoring()
-      if (res.data) {
-        toast({
-          title: `批量添加完成：新建 ${res.data.created} 个`,
-          description: [
-            res.data.duplicate ? `重复 ${res.data.duplicate}` : '',
-            res.data.invalid ? `非法 ${res.data.invalid}` : '',
-            res.data.failed ? `失败 ${res.data.failed}` : '',
-          ]
-            .filter(Boolean)
-            .join(' · ') || undefined,
-        })
-      }
-    } catch (e) {
-      toast({ title: '批量添加失败', description: (e as Error).message, variant: 'destructive' })
-    } finally {
-      setBatchSubmitting(false)
-    }
-  }
 
   const updatePlanMutation = useMutation({
     mutationFn: ({ planId, enabled }: { planId: number; enabled: boolean }) =>
@@ -260,8 +208,6 @@ function SeedsPanel({
           size="small"
           onClick={() => {
             setBatchOpen(true)
-            setBatchResult(null)
-            setBatchText('')
           }}
         >
           批量添加
@@ -416,56 +362,15 @@ function SeedsPanel({
         }
       />
 
-      {/* 批量添加种子：每行一个值，逐条入库（重复/非法不中断整批） */}
-      <Modal
+      <BatchAddSeedDialog
         open={batchOpen}
-        onCancel={() => setBatchOpen(false)}
-        title="批量添加种子"
-        width={560}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setBatchOpen(false)}>关闭</Button>
-            <Button type="primary" loading={batchSubmitting} disabled={!batchText.trim()} onClick={submitBatch}>
-              提交
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground">类型</span>
-            <Select
-              className="w-40"
-              value={batchKind}
-              onChange={(v) => setBatchKind(v)}
-              options={Object.entries(seedKindLabel).map(([value, label]) => ({ value, label }))}
-            />
-          </div>
-          <Input.TextArea
-            rows={6}
-            placeholder={'每行一个种子值，例如：\nexample.com\nfoo.example.org'}
-            value={batchText}
-            onChange={(e) => setBatchText(e.target.value)}
-          />
-          {batchResult && (
-            <div className="rounded-md border bg-muted/20 p-3 text-sm">
-              <p>
-                共 {batchResult.requested} 条：新建 <b>{batchResult.created}</b> · 重复{' '}
-                {batchResult.duplicate} · 非法 {batchResult.invalid} · 失败 {batchResult.failed}
-              </p>
-              {batchResult.items
-                .filter((it) => it.status !== 'created' && it.status !== 'created_plan_failed')
-                .slice(0, 8)
-                .map((it, i) => (
-                  <p key={i} className="text-muted-foreground text-xs">
-                    {it.value}: {it.status}
-                    {it.error ? `（${it.error}）` : ''}
-                  </p>
-                ))}
-            </div>
-          )}
-        </div>
-      </Modal>
+        onOpenChange={setBatchOpen}
+        projectId={projectId}
+        onAdded={() => {
+          invalidateMonitoring()
+          queryClient.invalidateQueries({ queryKey: ['collection-targets'] })
+        }}
+      />
     </div>
   )
 }

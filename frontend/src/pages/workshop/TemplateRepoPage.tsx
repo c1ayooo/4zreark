@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DownloadCloud, RefreshCw, Save } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { Button, Card, InputNumber, Table, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 
@@ -119,11 +120,16 @@ export default function TemplateRepoPage() {
           </span>
         }
         extra={
-          isAdmin && (
-            <Button size="small" type="primary" loading={trigger.isPending} onClick={doTrigger}>
-              立即同步
-            </Button>
-          )
+          <div className="flex items-center gap-2">
+            <Link to="/pocs">
+              <Button size="small">查看 POC 库</Button>
+            </Link>
+            {isAdmin && (
+              <Button size="small" type="primary" loading={trigger.isPending} onClick={doTrigger}>
+                立即同步
+              </Button>
+            )}
+          </div>
         }
         styles={{ body: { paddingTop: 12 } }}
       >
@@ -137,12 +143,10 @@ export default function TemplateRepoPage() {
               <span className="flex items-center gap-2">
                 {sync?.running ? (
                   <Tag color="processing">同步中{sync?.phase ? ` · ${sync.phase}` : ''}</Tag>
-                ) : (sync?.consecutive_failures ?? 0) > 0 ? (
-                  <Tooltip title={sync?.state_error}>
-                    <Tag color="error">连续失败 {sync?.consecutive_failures} 趟</Tag>
-                  </Tooltip>
+                ) : sync?.state_error ? (
+                  <Tag color="warning">上次同步失败</Tag>
                 ) : (
-                  <Tag color="success">空闲</Tag>
+                  <Tag color="success">最近同步正常</Tag>
                 )}
               </span>
               <span className="text-muted-foreground">
@@ -150,21 +154,38 @@ export default function TemplateRepoPage() {
                 <span className="font-mono">{sync?.ref}</span>
               </span>
               <span className="text-muted-foreground">
-                当前 commit{' '}
+                当前生效 commit{' '}
                 <span className="font-mono">{sync?.commit ? sync.commit.slice(0, 10) : '—（从未同步成功）'}</span>
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
               <span className="text-muted-foreground">
-                上次成功同步 <span className="text-foreground">{sync?.synced_at ? formatDate(sync.synced_at) : '—'}</span>
+                上次成功同步{' '}
+                <span className="text-foreground">
+                  {sync?.synced_at && !sync.synced_at.startsWith('0001') ? formatDate(sync.synced_at) : '—'}
+                </span>
               </span>
               <span className="text-muted-foreground">
                 上次远端检查 <span className="text-foreground">{sync?.last_check_at ? formatDate(sync.last_check_at) : '—'}</span>
               </span>
-              {sync?.state_error && (
-                <span className="text-rose-500">上一趟失败：{sync.state_error}</span>
-              )}
             </div>
+            {sync?.state_error && (
+              <div className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+                <div className="flex items-start gap-2">
+                  <Tooltip title="失败不会清空已落地的模板；系统会在后续拍自动重试并退避">
+                    <span className="font-medium">上次同步失败：{sync.state_error}</span>
+                  </Tooltip>
+                </div>
+                <p className="mt-1 text-xs opacity-90">
+                  {sync.commit
+                    ? `当前仍使用上次（${sync.synced_at ? formatDate(sync.synced_at) : '较早'}）成功的版本 ${sync.commit.slice(0, 10)}，已落地的模板与指纹不受影响。`
+                    : '尚无成功同步的版本，模板库与指纹库还没有来自模板仓的内容。请管理员检查仓库地址、访问凭据或网络后重试。'}
+                  {(sync.consecutive_failures ?? 0) > 0
+                    ? ` 已连续失败 ${sync.consecutive_failures} 趟，自动检查会按失败次数退避。`
+                    : ''}
+                </p>
+              </div>
+            )}
             {isAdmin && (
               <div className="flex items-center gap-2 border-t pt-3">
                 <span className="text-sm text-muted-foreground">自动检查间隔（分钟）</span>

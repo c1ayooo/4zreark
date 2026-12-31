@@ -73,25 +73,13 @@ function ModuleParamSection({
   )
 }
 
-// 页面入口默认配置：信息收集预设。
+// 所有入口统一的默认配置：信息收集预设。
 // scanTypes 留空表示「由后端 CollectionModuleSet 决定（除漏洞验证外全跑）」，
 // collection_mode=auto 让后端按工具可用性/目标规模决定单链还是分阶段。
-// 对话框入口保持旧的端口扫描默认，避免影响既有批量建任务流程。
-const PAGE_DEFAULT_CONFIG: TaskConfig = {
+const DEFAULT_TASK_CONFIG: TaskConfig = {
   scanTypes: [],
   collection_mode: 'auto',
   port_scan_mode: 'quick',
-  timeout: 30,
-  concurrent: 0,
-  rate_per_sec: 10,
-  target_delay_ms: 300,
-}
-
-// 对话框入口（原 TaskCreateDialog）默认配置：单模块 + 端口范围 + 扫描节奏
-const DIALOG_DEFAULT_CONFIG: TaskConfig = {
-  scanTypes: ['port_scan'],
-  port_scan_mode: 'quick',
-  portRange: '1-65535',
   timeout: 30,
   concurrent: 0,
   rate_per_sec: 10,
@@ -108,9 +96,7 @@ function detectTargetType(target: string): string {
 }
 
 export interface TaskCreateFormProps {
-  /** 入口差异（保持两种入口的提交行为不变）：
-   *  - dialog：config 额外补 snake_case 的 scan_types；提交时自动把输入框内未添加的目标并入
-   *  - page：config 原样提交；提交时只认已添加到列表的目标 */
+  /** 外壳类型：dialog 仅影响底部操作区吸底，不再改变默认配置或提交口径。 */
   variant?: 'dialog' | 'page'
   /** 预选归属项目：从项目详情 / URL project_id 进入时传入 */
   initialProjectId?: number
@@ -139,7 +125,7 @@ export default function TaskCreateForm({
   const [formData, setFormData] = useState(() => ({
     name: '',
     description: '',
-    config: variant === 'page' ? PAGE_DEFAULT_CONFIG : DIALOG_DEFAULT_CONFIG,
+    config: DEFAULT_TASK_CONFIG,
   }))
 
   // 直接输入的目标
@@ -167,7 +153,7 @@ export default function TaskCreateForm({
   const selectedScanTypes = formData.config.scanTypes || []
   const activeTemplate = templateId ? templates.find((item) => item.id === templateId) : undefined
   const templateScanCount = (activeTemplate?.config?.scan_types || activeTemplate?.config?.scanTypes || []).length
-  const isCollectionMode = variant !== 'dialog' && Boolean(formData.config.collection_mode)
+  const isCollectionMode = Boolean(formData.config.collection_mode)
   const modulesWithParams = selectedScanTypes.filter((id) => MODULES_WITH_PARAMS.has(id))
   // 模块参数面板里「爬虫 / 子域」依赖的参数开关
   const crawlerEnabled = selectedScanTypes.includes('crawler')
@@ -238,7 +224,7 @@ export default function TaskCreateForm({
     setFormData({
       name: '',
       description: '',
-      config: variant === 'page' ? PAGE_DEFAULT_CONFIG : DIALOG_DEFAULT_CONFIG,
+      config: DEFAULT_TASK_CONFIG,
     })
     setDirectTargets([])
     setTemplateId('')
@@ -292,8 +278,8 @@ export default function TaskCreateForm({
 
     // 验证目标 - 只支持直接输入模式
     let targets: string[] = directTargets
-    // 对话框旧行为：提交时把输入框内未添加的目标自动并入
-    if (variant === 'dialog' && targetInput.trim()) {
+    // 统一行为：提交时把输入框内尚未点“添加”的目标一并纳入，避免用户填了目标却被判空。
+    if (targetInput.trim()) {
       const newTargets = targetInput
         .split(/[\n,\s]+/)
         .map(t => t.trim())
@@ -329,9 +315,8 @@ export default function TaskCreateForm({
     const types = [...new Set(targets.map(detectTargetType))]
     const targetType = types.length === 1 ? types[0] : 'mixed'
 
-    // 转换配置字段为后端格式：对话框旧行为会额外补 snake_case 的 scan_types，页面旧行为原样提交
-    const configForBackend = (cfg: TaskConfig) =>
-      variant === 'dialog' ? { ...cfg, scan_types: cfg.scanTypes } : cfg
+    // 统一补齐后端 snake_case 的 scan_types。
+    const configForBackend = (cfg: TaskConfig) => ({ ...cfg, scan_types: cfg.scanTypes })
 
     // 独立执行器类型（服务识别/暴露面探测/存量线索）与流水线阶段不同执行器，
     // 勾选组合时自动拆成多个任务一次提交：流水线阶段合一个 custom 任务，
@@ -395,7 +380,7 @@ export default function TaskCreateForm({
         })
         queryClient.invalidateQueries({ queryKey: ['tasks'] })
         onCreated?.()
-        if (variant === 'dialog') resetForm()
+        resetForm()
       }
     } catch {
       // 不应到这里：内部已逐个兜底
@@ -544,38 +529,54 @@ export default function TaskCreateForm({
         )}
       </div>
 
-      {/* 信息收集执行模式：仅页面入口展示；对话框变体保持旧行为 */}
-      {variant !== 'dialog' && (
-        <div className="space-y-1.5">
-          <label className="text-sm font-medium">执行模式</label>
-          <Select
-            className="w-full"
-            value={formData.config.collection_mode || 'off'}
-            onChange={(v) =>
-              setFormData((prev) => ({
-                ...prev,
-                config: { ...prev.config, collection_mode: v === 'off' ? '' : v },
-              }))
-            }
-            options={[
-              { value: 'auto', label: '自动（推荐）：环境好走单链，工具缺失/目标过大时切分阶段' },
-              { value: 'full', label: '单链：一次流水线跑完（默认全量，除漏洞验证）' },
-              { value: 'staged', label: '分阶段：域名 → 探活 → 爬虫/端口 → 尾部刻画' },
-              { value: 'off', label: '关闭信息收集预设：按下方勾选模块执行' },
-            ]}
-          />
-          <p className="text-xs text-muted-foreground">
-            信息收集默认开启子域、接管、探活、端口、指纹、爬虫、JS/接口、目录、敏感；漏洞验证默认关闭。
-          </p>
-        </div>
-      )}
+      {/* 信息收集执行模式：所有入口一致 */}
+      <div className="space-y-1.5">
+        <label className="text-sm font-medium">执行模式</label>
+        <Select
+          className="w-full"
+          value={formData.config.collection_mode || 'off'}
+          onChange={(v) =>
+            setFormData((prev) => ({
+              ...prev,
+              config: { ...prev.config, collection_mode: v === 'off' ? '' : v },
+            }))
+          }
+          options={[
+            { value: 'auto', label: '信息收集预设 · 自动（推荐）' },
+            { value: 'full', label: '信息收集预设 · 单链一次跑完' },
+            { value: 'staged', label: '信息收集预设 · 分阶段执行' },
+            { value: 'off', label: '自定义模块（关闭预设，仅运行下方勾选的模块）' },
+          ]}
+        />
+        <p className="text-xs text-muted-foreground">
+          默认使用「信息收集预设」：子域、探活、端口、指纹、爬虫、JS/接口、目录、敏感等由后端自动组合；漏洞验证与主动探测模块默认关闭。选择「自定义模块」后才需要至少勾选 1 个模块。
+        </p>
+      </div>
 
-      {/* 扫描模块：分组卡片选择器（分组 / 图标 / 配色 / 说明 / 常用·可选·主动探测提示） */}
-      <ScanModulePicker
-        value={selectedScanTypes}
-        onChange={handleScanTypesChange}
-        collectionPresetActive={isCollectionMode}
-      />
+      {/* 扫描模块：预设开启时可折叠，作为高级覆盖；关闭预设时必选并展开 */}
+      {isCollectionMode ? (
+        <Collapse
+          items={[
+            {
+              key: 'custom-modules',
+              label: '自定义扫描模块（可选，默认由信息收集预设决定）',
+              children: (
+                <ScanModulePicker
+                  value={selectedScanTypes}
+                  onChange={handleScanTypesChange}
+                  collectionPresetActive
+                />
+              ),
+            },
+          ]}
+        />
+      ) : (
+        <ScanModulePicker
+          value={selectedScanTypes}
+          onChange={handleScanTypesChange}
+          collectionPresetActive={false}
+        />
+      )}
 
       {/* 模块专属参数：只展示已选模块（或信息收集预设）真正用到的既有 config 字段 */}
       <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">

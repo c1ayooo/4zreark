@@ -364,6 +364,23 @@ export default function AssetsPage() {
     if (c && c !== 'all') return true
     return !!searchParams.get('view')
   })
+  // 默认只给任务视图 + 简单搜索；范围、11 个维度、DSL 快捷视图和更多筛选收进「高级筛选」抽屉。
+  // 外部深链带了任何高级条件时自动展开，避免链接进来后筛选条件不可见。
+  const [advancedOpen, setAdvancedOpen] = useState(() => {
+    const sc = searchParams.get('scope_tier') ?? searchParams.get('scope')
+    return !!(
+      searchParams.get('dim') ||
+      searchParams.get('df') ||
+      (searchParams.get('kind') && searchParams.get('kind') !== 'site') ||
+      (searchParams.get('catalog') && searchParams.get('catalog') !== 'all') ||
+      searchParams.get('view') ||
+      (sc && sc !== 'project') ||
+      searchParams.get('has_note') ||
+      searchParams.get('starred') === '1' ||
+      searchParams.get('sort') === 'risk'
+    )
+  })
+  const [taskView, setTaskView] = useState<'all' | 'new' | 'lost' | 'pending'>('all')
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined])
   const [detailSite, setDetailSite] = useState<Site | null>(null)
   const [detailTab, setDetailTab] = useState<DrawerTab>('overview')
@@ -393,6 +410,26 @@ export default function AssetsPage() {
     setAppliedQ(expr)
     setKind('site')
     setView('')
+    setPage(1)
+  }
+  // 任务视图：把日常最常用的四种目的放在首屏，其它维度/视图仍在高级筛选里。
+  const applyTaskView = (v: 'all' | 'new' | 'lost' | 'pending') => {
+    setTaskView(v)
+    setDim('')
+    setKind('site')
+    setSiteGroup(true)
+    setStarredOnly(false)
+    setSort('first_seen')
+    if (v === 'lost') {
+      setView('lost')
+      setCatalog('all')
+    } else if (v === 'pending') {
+      setView('')
+      setCatalog('candidates')
+    } else {
+      setView('')
+      setCatalog('all')
+    }
     setPage(1)
   }
   const cursorMode = !clusterView && !riskSort && (kind === 'site' ? siteGroup : true)
@@ -1240,35 +1277,58 @@ export default function AssetsPage() {
               <Bookmark className="mr-2 h-4 w-4" /> 保存的视图
             </Button>
           </Dropdown>
-          <Button onClick={() => exportCurrent()} disabled={items.length === 0}>
-            <Download className="mr-2 h-4 w-4" /> 导出本页
-          </Button>
-          {/* 导出全部＝当前筛选的全量导出：CSV 单文件或 XLSX 多工作簿（按当前范围+页签口径） */}
+          {/* 统一导出入口：不再把「本页」和「全部」拆成两个按钮。
+              默认按当前范围 + 查询条件导出全量；XLSX 额外带目录/视图口径。
+              选中站点后的「导出所选」保留在选中条上，范围一目了然。 */}
           <Dropdown
             trigger={['click']}
             menu={{
               items: [
                 {
                   key: 'csv',
-                  label: 'CSV（站点明细）',
+                  label: '按当前筛选导出 CSV（站点明细）',
                   icon: <Download className="h-4 w-4" style={{ fontSize: 0 }} />,
                   onClick: () => exportAll.mutate(),
                 },
                 {
                   key: 'xlsx',
-                  label: 'XLSX 工作簿（全维度）',
+                  label: '按当前筛选导出 XLSX（多工作表）',
                   icon: <FileSpreadsheet className="h-4 w-4" style={{ fontSize: 0 }} />,
                   onClick: () => exportXlsx.mutate(),
+                },
+                ...(kind === 'site' && selectedHosts.size > 0
+                  ? [
+                      { type: 'divider' as const },
+                      {
+                        key: 'selected',
+                        label: `导出已选 ${selectedHosts.size} 个站点（CSV）`,
+                        icon: <Download className="h-4 w-4" style={{ fontSize: 0 }} />,
+                        onClick: () =>
+                          exportCurrent((items as Site[]).filter((s) => selectedHosts.has(s.host))),
+                      },
+                    ]
+                  : []),
+                { type: 'divider' as const },
+                {
+                  key: 'export-center',
+                  label: '导出中心（异步工作簿与历史记录）',
+                  icon: <FileSpreadsheet className="h-4 w-4" style={{ fontSize: 0 }} />,
+                  onClick: () => navigate('/exports'),
                 },
               ],
             }}
           >
             <Button
-              disabled={exportAll.isPending || exportXlsx.isPending || !groupTierReady}
+              disabled={
+                exportAll.isPending ||
+                exportXlsx.isPending ||
+                !groupTierReady ||
+                (items.length === 0 && selectedHosts.size === 0)
+              }
               title={groupTierReady ? undefined : '按集团导出前先选择集团'}
             >
               <Download className="mr-2 h-4 w-4" />
-              {exportAll.isPending || exportXlsx.isPending ? '导出中…' : '导出全部'}
+              {exportAll.isPending || exportXlsx.isPending ? '导出中…' : '导出'}
               <ChevronDown className="ml-1 h-3.5 w-3.5 text-muted-foreground" />
             </Button>
           </Dropdown>
@@ -1302,6 +1362,31 @@ export default function AssetsPage() {
             </div>
           </div>
         ))}
+      </div>
+
+      {/* 首屏任务视图：先回答“我现在要处理什么”，高级筛选默认收起。 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] text-muted-foreground">快捷视图</span>
+        <Segmented
+          value={taskView}
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'new', label: '新发现' },
+            { value: 'lost', label: '失联' },
+            { value: 'pending', label: '待确认' },
+          ]}
+          onChange={(v) => applyTaskView(v as 'all' | 'new' | 'lost' | 'pending')}
+        />
+        <Button
+          className="ml-auto"
+          onClick={() => setAdvancedOpen((v) => !v)}
+          aria-expanded={advancedOpen}
+          title="范围、维度、DSL 快捷视图与字段级筛选"
+        >
+          <Filter className="mr-2 h-4 w-4" />
+          {advancedOpen ? '收起高级筛选' : '高级筛选'}
+          {!advancedOpen && activeMoreCount > 0 ? ` · ${activeMoreCount}` : ''}
+        </Button>
       </div>
 
       {/* 视图域 tab：仅作导航条（内容区隐藏），工具区/表格仍由下方统一承载 */}
@@ -1341,13 +1426,6 @@ export default function AssetsPage() {
         >
           清空
         </Button>
-        {/* 维度页签没有「视图」概念（聚类/线索视图只作用于资产列表） */}
-        {!dim && (
-          <div className="flex items-center gap-2">
-            <span className="text-[13px] text-muted-foreground">视图</span>
-            <Segmented value={view} options={viewOptions} onChange={changeView} />
-          </div>
-        )}
         {!dim && (
           <span className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
             {list.isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="加载中" />}
@@ -1355,14 +1433,6 @@ export default function AssetsPage() {
           </span>
         )}
         {dim && list.isFetching && <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin" aria-label="加载中" />}
-        <Button
-          onClick={() => setMoreFiltersOpen((v) => !v)}
-          aria-expanded={moreFiltersOpen}
-          aria-controls="assets-more-filters"
-        >
-          <Filter className="mr-2 h-4 w-4" />
-          更多筛选{activeMoreCount > 0 ? ` · ${activeMoreCount}` : ''}
-        </Button>
       </div>
 
       {/* 三段式字段/操作符/值帮助：随输入片段实时过滤，↑↓ 选择、Enter / Tab 填入、Esc 关闭 */}
@@ -1378,9 +1448,14 @@ export default function AssetsPage() {
         <AssetQueryTags query={appliedQ} label="已应用条件" tone="applied" onRemove={removeQueryCondition} />
       )}
 
-      {/* 主筛选条（§6.10）：四档范围胶囊筛选条最左、12 维页签是页面主形态——
-          常驻不收进「更多筛选」，默认访问 /assets 两个主控件直接可见 */}
+      {/* 高级筛选：范围、11 维、视图与字段级筛选默认收起，常用任务视图在首屏直接可选。 */}
+      {advancedOpen && (
+      <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[13px] text-muted-foreground">视图</span>
+          <Segmented value={view} options={viewOptions} onChange={changeView} />
+        </div>
         {/* 全库档仅 admin/operator 可见（与后端 403 同口径） */}
         <div className="flex items-center gap-2">
           <span className="text-[13px] text-muted-foreground">范围</span>
@@ -1433,6 +1508,16 @@ export default function AssetsPage() {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          onClick={() => setMoreFiltersOpen((v) => !v)}
+          aria-expanded={moreFiltersOpen}
+          aria-controls="assets-more-filters"
+        >
+          <Filter className="mr-2 h-4 w-4" />
+          更多字段筛选{activeMoreCount > 0 ? ` · ${activeMoreCount}` : ''}
+        </Button>
+      </div>
       {/* 更多筛选：次要筛选项默认收起，深链 q/kind/catalog/view 进来时自动展开 */}
       {moreFiltersOpen && (
         <div id="assets-more-filters" className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -1489,6 +1574,8 @@ export default function AssetsPage() {
             />
           </div>
         </div>
+      )}
+      </div>
       )}
 
       {/* 聚类面板只在「聚类与治理」段渲染：曾无条件渲染，而聚类查询 enabled
@@ -1557,6 +1644,7 @@ export default function AssetsPage() {
             <X className="mr-1 h-4 w-4" />
             清空选择
           </Button>
+          <span className="text-xs text-muted-foreground">导出范围仅限本页已选站点；全部导出见右上角「导出」</span>
         </div>
       )}
 

@@ -257,7 +257,9 @@ func (h *POCHandler) GetPOCStatistics(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, stats)
+	// 与前端 pocApi.getStatistics 的 ApiResponse 约定保持一致；
+	// 此前直接返回裸统计对象，前端拿不到 data，页面一直显示占位符。
+	utils.Success(c, stats)
 }
 
 // BatchDeletePOCs godoc

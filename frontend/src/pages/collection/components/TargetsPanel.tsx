@@ -3,12 +3,13 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Input, Modal, Select, Table } from 'antd'
 import type { TableProps } from 'antd'
-import { Crosshair, RefreshCw, Search } from 'lucide-react'
+import { Crosshair, ListPlus, Plus, RefreshCw, Search } from 'lucide-react'
 import { SelectionTray } from '@/components/common/list'
 
 import { collectionApi, type CollectionTarget, type CollectionTargetSrc } from '@/api/collection'
 import { discoveryApi } from '@/api/discovery'
 import { seedsApi, type SeedRestartPreview } from '@/api/seeds'
+import { projectApi, type PlanTriggerMode, type SeedKind } from '@/api/projects'
 import { enterpriseApi } from '@/api/enterprise'
 import { SegmentedControl } from '@/components/intel'
 import { useConfirm } from '@/components/common/confirm-provider'
@@ -29,6 +30,9 @@ import {
 import { getErrorMessage } from '@/lib/errors'
 import { useAuthStore } from '@/store/auth'
 import { formatDate } from '@/lib/utils'
+import AddSeedDialog from '@/pages/projects/components/AddSeedDialog'
+import BatchAddSeedDialog from '@/pages/projects/components/BatchAddSeedDialog'
+import { createSeedEntry } from '@/pages/projects/seedCreate'
 import { ALL_PROJECTS, usePatchParams, useProjectFilter, useProjects } from '../projectFilter'
 
 // 采集目标合并表（UI-DESIGN §6.24）：种子 / 企业候选 / 发现候选三类「盯什么」合成一张表。
@@ -241,6 +245,40 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
   }, [rows])
 
   const [detail, setDetail] = useState<CollectionTarget | null>(null)
+  const canWrite = ROLE_OPS.includes(role)
+
+  // —— 新增种子：全部资产组视图先选归属，固定资产组直接打开 ——
+  const [seedOpen, setSeedOpen] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [entryProjectId, setEntryProjectId] = useState(0)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerMode, setPickerMode] = useState<'seed' | 'batch'>('seed')
+  const [pickerProject, setPickerProject] = useState('')
+  const openSeedEntry = (mode: 'seed' | 'batch') => {
+    const pid = fixedProjectId ?? (Number(projectId) > 0 ? Number(projectId) : 0)
+    if (pid > 0) {
+      setEntryProjectId(pid)
+      if (mode === 'batch') setBatchOpen(true)
+      else setSeedOpen(true)
+      return
+    }
+    if (projects.length === 0) {
+      toast({ title: '还没有资产组', description: '请先创建一个资产组，再添加采集目标。', variant: 'destructive' })
+      return
+    }
+    setPickerMode(mode)
+    setPickerProject(String(projects[0].id))
+    setPickerOpen(true)
+  }
+  const confirmSeedProject = () => {
+    const pid = Number(pickerProject)
+    if (!pid) return
+    setProjectId(String(pid))
+    setEntryProjectId(pid)
+    setPickerOpen(false)
+    if (pickerMode === 'batch') setBatchOpen(true)
+    else setSeedOpen(true)
+  }
 
   const invalidate = () => {
     for (const key of [
@@ -258,6 +296,70 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
   const seedDelete = useSeedDelete()
   const seedSetEnabled = useSeedSetEnabled()
   const seedCollect = useSeedCollect()
+
+  const previewSeedMutation = useMutation({
+    mutationFn: async ({
+      kind,
+      value,
+      capability,
+      live,
+    }: {
+      kind: SeedKind
+      value: string
+      capability: Record<string, unknown>
+      live: boolean
+    }) => {
+      const res = await projectApi.previewSeed({
+        project_id: entryProjectId,
+        kind,
+        value,
+        capability,
+        live,
+      })
+      return res.data
+    },
+    onError: (e) =>
+      toast({ title: '预览种子失败', description: getErrorMessage(e, '未知错误'), variant: 'destructive' }),
+  })
+
+  const addSeedMutation = useMutation({
+    mutationFn: (input: {
+      kind: SeedKind
+      value: string
+      intervalHours: number
+      capability: Record<string, unknown>
+      triggerMode: PlanTriggerMode
+      changeCooldownMinutes: number
+    }) => createSeedEntry(entryProjectId, input),
+    onSuccess: (outcome) => {
+      if (outcome.planEnabled) {
+        toast({ title: '种子已添加，监控计划已启用' })
+      } else if (outcome.planRequested) {
+        toast({
+          title: '种子已添加，但监控计划启用失败',
+          description: `${outcome.planError}。可稍后在监控计划里手动补启。`,
+          variant: 'destructive',
+        })
+      } else if (outcome.collectRequested && outcome.collectEnqueued > 0) {
+        toast({
+          title: '种子已添加，本轮采集已入队',
+          description: '可在资产组详情的收集队列或任务管理里查看进度。',
+        })
+      } else if (outcome.collectRequested) {
+        toast({
+          title: '种子已添加，但采集入队失败',
+          description: `${outcome.collectError || '请稍后重试'}。可在列表里点击该种子的「采集」。`,
+          variant: 'destructive',
+        })
+      } else {
+        toast({ title: '种子已添加', description: '该类型暂不支持立即采集，可在监控计划中安排。' })
+      }
+      invalidate()
+      queryClient.invalidateQueries({ queryKey: ['project-seed-collect-jobs'] })
+    },
+    onError: (e) =>
+      toast({ title: '添加种子失败', description: getErrorMessage(e, '未知错误'), variant: 'destructive' }),
+  })
 
   const promoteCand = useMutation({
     mutationFn: (targets: CollectionTarget[]) =>
@@ -576,14 +678,21 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
       icon={Crosshair}
       title="这里还没有采集目标"
       hints={[
-        '种子在资产组详情页添加',
+        '点击上方「添加种子」，可直接开始采集一次，或启用周期监控',
+        '已有多个域名时用「批量添加」一次录入',
         '企业候选由「企业」页签的深度采集产出',
         '发现候选由巡航的发现轮产出',
       ]}
       actions={
-        <Button size="small" onClick={() => navigate('/projects')}>
-          打开资产组
-        </Button>
+        canWrite ? (
+          <Button size="small" type="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => openSeedEntry('seed')}>
+            添加第一个种子
+          </Button>
+        ) : (
+          <Button size="small" onClick={() => navigate('/projects')}>
+            查看资产组
+          </Button>
+        )
       }
     />
   )
@@ -654,6 +763,19 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
 
   return (
     <div className="space-y-3">
+      {canWrite && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="primary" icon={<Plus className="h-4 w-4" />} onClick={() => openSeedEntry('seed')}>
+            添加种子
+          </Button>
+          <Button icon={<ListPlus className="h-4 w-4" />} onClick={() => openSeedEntry('batch')}>
+            批量添加
+          </Button>
+          <span className="text-muted-foreground text-xs">
+            添加时可选择「仅本次采集」或「周期监控」；已有种子可直接勾选后点「收集种子」。
+          </span>
+        </div>
+      )}
       {/* 工具行：资产组筛选 ｜ 类型 ｜ 状态（单类型时）｜ 搜索 ｜ 总数 */}
       <div className="flex flex-wrap items-center gap-2">
         {fixedProjectId == null && (
@@ -843,6 +965,71 @@ export default function TargetsPanel({ projectId: fixedProjectId }: { projectId?
               </p>
             </div>
           )}
+        </div>
+      </Modal>
+
+      <AddSeedDialog
+        open={seedOpen}
+        onOpenChange={setSeedOpen}
+        defaultMode="once"
+        defaultIntervalHours={Math.max(
+          1,
+          Math.min(720, (projects.find((p) => p.id === entryProjectId)?.cycle_interval_days ?? 7) * 24)
+        )}
+        onPreview={(kind, value, capability, live) =>
+          previewSeedMutation.mutateAsync({ kind, value, capability, live })
+        }
+        onSubmit={(kind, value, intervalHours, capability, triggerMode, cooldownMinutes) =>
+          addSeedMutation.mutateAsync({
+            kind,
+            value,
+            intervalHours,
+            capability,
+            triggerMode,
+            changeCooldownMinutes: cooldownMinutes,
+          })
+        }
+      />
+      <BatchAddSeedDialog
+        open={batchOpen}
+        onOpenChange={setBatchOpen}
+        projectId={entryProjectId}
+        onAdded={() => {
+          invalidate()
+          queryClient.invalidateQueries({ queryKey: ['project-seed-collect-jobs'] })
+        }}
+      />
+      <Modal
+        open={pickerOpen}
+        onCancel={() => setPickerOpen(false)}
+        title={pickerMode === 'batch' ? '批量添加种子' : '添加种子'}
+        width={440}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setPickerOpen(false)}>取消</Button>
+            <Button type="primary" disabled={!pickerProject} onClick={confirmSeedProject}>
+              下一步
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-muted-foreground text-sm">
+            当前查看的是「全部资产组」。请选择要添加种子的归属资产组；之后仍可在列表里切换查看范围。
+          </p>
+          <div className="space-y-1.5">
+            <label className="text-sm font-medium" htmlFor="seed-entry-project">
+              归属资产组
+            </label>
+            <Select
+              id="seed-entry-project"
+              className="w-full"
+              value={pickerProject || undefined}
+              onChange={setPickerProject}
+              options={projects.map((p) => ({ value: String(p.id), label: p.name }))}
+              placeholder="选择资产组"
+            />
+          </div>
         </div>
       </Modal>
     </div>

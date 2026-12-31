@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
@@ -10,7 +10,8 @@ import { cn } from '@/lib/utils'
 
 // 统一首页（docs/UI-DESIGN.md §6.1，2026-12-24 合并）：全平台只保留一个首页——
 // 顶部跨域「需要处理」条 ＋ 信息收集 / 代码审计 / 威胁情报三个视角（2026-12-25 改名，
-// localStorage 键与 ?view= 值不变）；旧 /dashboard、/asset-overview、/sentinel 重定向
+// ?view= 值不变）；默认落在信息收集工作台（任务导向），不再把上次停留的
+// 威胁情报视角带到下一次打开；旧 /dashboard、/asset-overview、/sentinel 重定向
 // 到对应视角（App.tsx）。
 
 const IntelHomeView = lazy(() => import('@/pages/intel/OverviewPage'))
@@ -25,8 +26,6 @@ const VIEW_OPTIONS: { value: HomeView; label: string }[] = [
   { value: 'vuln', label: '威胁情报' },
 ]
 
-const VIEW_STORAGE_KEY = 'home-view'
-
 // 每个视角的刷新键前缀（invalidateQueries 前缀匹配）：刷新只影响当前视角的数据
 const REFRESH_KEYS: Record<HomeView, string[][]> = {
   vuln: [['intel-stats']],
@@ -37,6 +36,8 @@ const REFRESH_KEYS: Record<HomeView, string[][]> = {
     ['dashboard-recent-assets'],
     ['asset-overview'],
     ['asset-projects'],
+    ['workbench-tasks'],
+    ['poc-stats'],
   ],
   sentinel: [['sentinel-overview'], ['sentinel-recent-hits']],
 }
@@ -54,17 +55,13 @@ export default function HomePage() {
   const { user } = useAuthStore()
   const role = user?.role ?? 'viewer'
 
-  // 初值：?view=（重定向带来）> 上次选择 > 默认漏洞（P01 是产品主口径）
+  // 初值：显式 ?view=（旧链接/重定向带来）> 默认「信息收集」工作台。
+  // 不再读取 localStorage 的上次视角：不同角色回访时不应被上次的大屏带偏。
   const [view, setView] = useState<HomeView>(() => {
     const param = new URLSearchParams(location.search).get('view')
     if (param === 'assets' || param === 'sentinel' || param === 'vuln') return param
-    const saved = localStorage.getItem(VIEW_STORAGE_KEY)
-    return saved === 'assets' || saved === 'sentinel' ? saved : 'vuln'
+    return 'assets'
   })
-
-  useEffect(() => {
-    localStorage.setItem(VIEW_STORAGE_KEY, view)
-  }, [view])
 
   // —— 需要处理（§6.1）：跨域待办汇总，各域的待办不埋在各自页面最底下 ——
   // dashboard-stats 与资产视角共用缓存；离线节点是管理员页面，非管理员不提示。
@@ -107,7 +104,9 @@ export default function HomePage() {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-ink-1">总览</h1>
-          <p className="mt-1 text-xs text-ink-5">信息收集、代码审计与威胁情报的统一态势 · 记住上次视角</p>
+          <p className="mt-1 text-xs text-ink-5">
+            默认进入信息收集工作台；需要看漏洞态势或代码审计时，可在右侧切换视角
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <SegmentedControl

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Button,
@@ -311,12 +312,18 @@ export default function ExportCenterPage() {
         <div>
           <h1 className="text-xl font-semibold">导出中心</h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            导出工作簿在线程池中异步构建，不阻塞扫描任务；完成后可在此下载，过期或不再需要的记录可删除。
+            任务工作簿按任务导出结果明细，资产工作簿按资产组导出多工作表，二者在后台异步生成，完成后在此下载并保留历史。
+            资产搜索右上角的「导出」是即时下载（CSV/XLSX），不等队列、不会在本页留下记录。
           </p>
         </div>
-        <Button icon={<RefreshCw className="size-4" />} onClick={invalidateJobs} loading={jobs.isFetching}>
-          刷新
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/assets">
+            <Button icon={<Download className="size-4" />}>去资产搜索即时导出</Button>
+          </Link>
+          <Button icon={<RefreshCw className="size-4" />} onClick={invalidateJobs} loading={jobs.isFetching}>
+            刷新
+          </Button>
+        </div>
       </div>
 
       <Card
@@ -432,7 +439,17 @@ export default function ExportCenterPage() {
             onChange: setPage,
             showTotal: (t) => `共 ${t} 条`,
           }}
-          locale={{ emptyText: '暂无导出记录，提交一个任务或资产工作簿开始吧' }}
+          locale={{
+            emptyText: (
+              <div className="space-y-2 py-4 text-center">
+                <div className="text-muted-foreground">暂无导出记录。可以提交上方的工作簿，或去资产搜索即时导出。</div>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Link to="/assets"><Button size="small" type="primary">去资产搜索导出</Button></Link>
+                  <Link to="/tasks"><Button size="small">查看任务并导出任务工作簿</Button></Link>
+                </div>
+              </div>
+            ),
+          }}
         />
       </Card>
     </div>

@@ -1,18 +1,20 @@
 import { useEffect, useState, useRef } from 'react'
 import {keepPreviousData, useQuery, useMutation, useQueryClient} from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { pocApi, POC } from '@/api/pocs'
-import { Button, Dropdown, Input, Modal, Select, Switch, Table, Tag } from 'antd'
+import { Button, Dropdown, Input, Modal, Select, Switch, Table, Tag, Tooltip } from 'antd'
 import type { TableProps } from 'antd'
 import { useConfirm } from '@/components/common/confirm-provider'
 import EmptyState from '@/components/common/EmptyState'
 import ErrorPanel from '@/components/common/ErrorPanel'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatDate, getSeverityColor } from '@/lib/utils'
-import { Search, Plus, Eye, Upload, RefreshCw, Trash2, FileArchive, FileText, ChevronDown, Play, PenLine } from 'lucide-react'
+import { Search, Plus, Eye, Upload, RefreshCw, Trash2, FileArchive, FileText, ChevronDown, Play, PenLine, MoreHorizontal, GitBranch, Settings2, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { statusTagClass } from '@/components/ui/StatusTag'
-import { ROLE_OPS } from '@/components/layout/nav'
+import { ROLE_ADMIN, ROLE_OPS } from '@/components/layout/nav'
 import { useAuthStore } from '@/store/auth'
+import { templateSyncApi } from '@/api/templateSync'
 import PocImportDialog from '@/components/pocs/PocImportDialog'
 import TemplateEditorModal, { emptyTemplate, type TemplateEditorInitial } from './components/TemplateEditorModal'
 import DebugPanelModal from './components/DebugPanelModal'
@@ -26,7 +28,9 @@ export default function POCsPage() {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   // 在线调试是真实探测（§6.18），入口只对 operator+ 展示
-  const canDebug = ROLE_OPS.includes(useAuthStore((s) => s.user?.role ?? 'viewer'))
+  const role = useAuthStore((s) => s.user?.role ?? 'viewer')
+  const canDebug = ROLE_OPS.includes(role)
+  const isAdmin = ROLE_ADMIN.includes(role)
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebouncedValue(search)
   useEffect(() => { setPage(1) }, [debouncedSearch])
@@ -55,11 +59,43 @@ export default function POCsPage() {
       }),
   })
 
+  // 全局统计走 /pocs/statistics：不能用当前页（10 条）冒充全库。
+  const statsQuery = useQuery({
+    queryKey: ['poc-stats'],
+    queryFn: () => pocApi.getStatistics(),
+  })
+  const stats = statsQuery.data?.data
+
+  // 模板仓同步状态：POC 的来源与新鲜度一眼可见，不再和“模板仓”页签各说各话。
+  // 需要 settings:read；没有该权限的账号静默隐藏状态条，不影响 POC 列表。
+  const syncQuery = useQuery({
+    queryKey: ['template-sync-status', 'pocs'],
+    queryFn: () => templateSyncApi.status(),
+    retry: false,
+    refetchInterval: 30000,
+  })
+  const syncData = syncQuery.data?.data
+  const sync = syncData?.sync
+  const syncAvailable = Boolean(syncData?.available && sync)
+
+  const syncTriggerMutation = useMutation({
+    mutationFn: () => templateSyncApi.trigger(),
+    onSuccess: () => {
+      toast({ title: '已触发模板仓同步', description: '同步在后台执行，完成状态会自动刷新。' })
+      queryClient.invalidateQueries({ queryKey: ['template-sync-status'] })
+    },
+    onError: (e: unknown) => {
+      const detail = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+      toast({ title: '触发同步失败', description: detail || '请稍后重试，或到模板仓页面查看当前状态。', variant: 'destructive' })
+    },
+  })
+
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       pocApi.toggleEnabled(id, enabled),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['pocs'] })
+      queryClient.invalidateQueries({ queryKey: ['poc-stats'] })
     },
     onError: () => {
       toast({ title: '切换状态失败', variant: 'destructive' })
@@ -71,6 +107,7 @@ export default function POCsPage() {
     onSuccess: () => {
       toast({ title: '删除成功' })
       queryClient.invalidateQueries({ queryKey: ['pocs'] })
+      queryClient.invalidateQueries({ queryKey: ['poc-stats'] })
     },
     onError: () => {
       toast({ title: '删除失败', variant: 'destructive' })
@@ -87,6 +124,7 @@ export default function POCsPage() {
       })
       setSelectedIds([])
       queryClient.invalidateQueries({ queryKey: ['pocs'] })
+      queryClient.invalidateQueries({ queryKey: ['poc-stats'] })
     },
     onError: () => {
       toast({ title: '批量删除失败', variant: 'destructive' })
@@ -113,6 +151,7 @@ export default function POCsPage() {
       })
       setSelectedIds([])
       queryClient.invalidateQueries({ queryKey: ['pocs'] })
+      queryClient.invalidateQueries({ queryKey: ['poc-stats'] })
     },
     onError: () => {
       toast({ title: '清除失败', variant: 'destructive' })
@@ -286,6 +325,7 @@ export default function POCsPage() {
 
   const pocs = data?.data?.list || []
   const total = data?.data?.total || 0
+  const filtering = Boolean(debouncedSearch || origin)
 
   const getSeverityLabel = (severity: string) => {
     const labels: Record<string, string> = {
@@ -379,51 +419,38 @@ export default function POCsPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 220,
       render: (_, poc) => (
-        <div className="flex gap-1">
-          <Button
-            type="text"
-            size="small"
-            aria-label="查看POC"
-            title="查看"
-            icon={<Eye className="h-4 w-4" />}
-            onClick={() => setSelectedPOC(poc)}
-          />
+        <div className="flex items-center gap-0.5">
+          <Button type="text" size="small" icon={<Eye className="h-3.5 w-3.5" />} onClick={() => setSelectedPOC(poc)}>
+            查看
+          </Button>
           {/* 在线调试（§6.18）：真实探测，operator+ 可见；nuclei 专属——
               xray/custom 模板缺 info.severity/YAML 形态，后端守卫必拒，
               不渲染必败入口 */}
           {canDebug && poc.type === 'nuclei' && (
-            <Button
-              type="text"
-              size="small"
-              aria-label="调试POC"
-              title="在线调试"
-              icon={<Play className="h-4 w-4" />}
-              onClick={() => setDebugPOC(poc)}
-            />
+            <Tooltip title="在单个目标上真实探测（需 operator 及以上）">
+              <Button type="text" size="small" icon={<Play className="h-3.5 w-3.5" />} onClick={() => setDebugPOC(poc)}>
+                调试
+              </Button>
+            </Tooltip>
           )}
-          <Button
-            type="text"
-            size="small"
-            aria-label="编辑POC源码"
-            title="编辑源码"
-            icon={<PenLine className="h-4 w-4" />}
-            onClick={() => openEditor(poc)}
-          />
+          <Button type="text" size="small" icon={<PenLine className="h-3.5 w-3.5" />} onClick={() => openEditor(poc)}>
+            编辑
+          </Button>
           <Button
             type="text"
             size="small"
             danger
-            aria-label="删除POC"
-            title="删除"
-            icon={<Trash2 className="h-4 w-4" />}
+            icon={<Trash2 className="h-3.5 w-3.5" />}
             onClick={async () => {
               if (await confirm({ title: `确定删除「${poc.name}」吗？`, destructive: true })) {
                 deleteMutation.mutate(poc.id)
               }
             }}
-          />
+          >
+            删除
+          </Button>
         </div>
       ),
     },
@@ -431,18 +458,93 @@ export default function POCsPage() {
 
   return (
     <div className="space-y-6">
-      {/* 模板统计卡（客户端聚合，无需后端端点） */}
+      {syncAvailable && sync && (
+        <div className="flex flex-wrap items-start gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/10 text-sky-600">
+            <GitBranch className="h-4 w-4" />
+          </div>
+          <div className="min-w-[240px] flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">模板仓同步</span>
+              {sync.running ? (
+                <Tag color="processing" icon={<Loader2 className="inline h-3 w-3 animate-spin" />}>
+                  同步中{sync.phase ? ` · ${sync.phase}` : ''}
+                </Tag>
+              ) : sync.state_error ? (
+                <Tag color="warning" icon={<AlertTriangle className="inline h-3 w-3" />}>
+                  上次同步失败
+                </Tag>
+              ) : sync.commit ? (
+                <Tag color="success" icon={<CheckCircle2 className="inline h-3 w-3" />}>正常</Tag>
+              ) : (
+                <Tag>尚未成功同步</Tag>
+              )}
+              <span className="text-muted-foreground">
+                当前生效版本：
+                <code className="ml-1 rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                  {sync.commit ? sync.commit.slice(0, 12) : '无'}
+                </code>
+              </span>
+              <span className="text-muted-foreground">
+                {sync.repo}
+                {sync.ref ? `@${sync.ref}` : ''}
+              </span>
+            </div>
+            <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span>
+                上次成功同步：
+                {sync.synced_at && !sync.synced_at.startsWith('0001') ? formatDate(sync.synced_at) : '暂无'}
+              </span>
+              <span>每 {sync.interval_minutes || 30} 分钟检查一次</span>
+              {syncData?.counts && (
+                <span>
+                  已落地：精选 POC {syncData.counts.pocs_curated ?? 0} · 镜像 POC {syncData.counts.pocs_mirror ?? 0}
+                </span>
+              )}
+            </div>
+            {sync.state_error && (
+              <div className="rounded-md bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+                上次同步失败：{sync.state_error}
+                {sync.commit
+                  ? `。当前仍使用上次成功的版本 ${sync.commit.slice(0, 8)}，已落地的模板不受影响。`
+                  : '。尚无成功同步的版本，因此模板库还没有来自模板仓的内容。'}
+                {sync.consecutive_failures > 0 ? ` 已连续失败 ${sync.consecutive_failures} 趟，系统会自动退避重试。` : ''}
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {isAdmin && (
+              <Button
+                size="small"
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                loading={syncTriggerMutation.isPending}
+                disabled={sync.running}
+                onClick={() => syncTriggerMutation.mutate()}
+              >
+                立即同步
+              </Button>
+            )}
+            {canDebug && (
+              <Link to="/workshop/repo">
+                <Button size="small" icon={<Settings2 className="h-3.5 w-3.5" />}>管理模板仓</Button>
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 统计卡：全部取 /pocs/statistics 的全库聚合，不是当前页 10 条 */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
-          { label: '模板总数', value: pocs.length, tone: 'text-sky-600' },
-          { label: '有 CVE', value: pocs.filter((p) => (p.cveId?.length ?? 0) > 0).length, tone: 'text-rose-600' },
-          { label: '启用', value: pocs.filter((p) => p.enabled).length, tone: 'text-emerald-600' },
+          { label: '模板总数', value: stats ? stats.total : '…', tone: 'text-sky-600' },
+          { label: '有 CVE', value: stats ? (stats.with_cve ?? 0) : '…', tone: 'text-rose-600' },
+          { label: '启用', value: stats ? stats.enabled : '…', tone: 'text-emerald-600' },
           { label: '已选', value: selectedIds.length, tone: 'text-amber-600' },
         ].map((c) => (
           <div key={c.label} className="rounded-xl border border-border bg-card px-3.5 py-3 shadow-sm">
             <div className="text-xs text-muted-foreground">{c.label}</div>
             <div className={cn('mt-1.5 font-mono text-2xl font-semibold tabular-nums', c.tone)}>
-              {c.value.toLocaleString()}
+              {typeof c.value === 'number' ? c.value.toLocaleString() : c.value}
             </div>
           </div>
         ))}
@@ -496,15 +598,25 @@ export default function POCsPage() {
             <Plus className="h-4 w-4 mr-2" />
             新建模板
           </Button>
-          <Button
-            danger
-            size="small"
-            onClick={handleClearAll}
-            disabled={clearAllMutation.isPending || total === 0}
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                {
+                  key: 'clear',
+                  danger: true,
+                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                  label: clearAllMutation.isPending ? '清除中…' : '清除全部 POC（不可恢复）',
+                  disabled: clearAllMutation.isPending || total === 0,
+                  onClick: () => handleClearAll(),
+                },
+              ],
+            }}
           >
-            <Trash2 className="h-4 w-4 mr-2" />
-            {clearAllMutation.isPending ? '清除中...' : '清除所有'}
-          </Button>
+            <Button size="small" icon={<MoreHorizontal className="h-4 w-4" />}>
+              更多
+            </Button>
+          </Dropdown>
         </div>
       </div>
 
@@ -557,7 +669,31 @@ export default function POCsPage() {
           dataSource={pocs}
           rowKey="id"
           loading={isLoading}
-          locale={{ emptyText: <EmptyState title="暂无数据" className="border-0" /> }}
+          locale={{
+            emptyText: filtering ? (
+              <EmptyState
+                title="没有符合条件的 POC"
+                hints={['换个关键词，或把来源筛选切回「全部来源」']}
+                className="border-0"
+              />
+            ) : (
+              <EmptyState
+                title="POC 库为空"
+                hints={[
+                  '模板仓同步成功后会按目录自动落地精选与镜像模板',
+                  '也可以点右上角「新建模板」手工录入，或用「导入」上传已有 YAML/JSON',
+                ]}
+                className="border-0"
+                actions={
+                  canDebug ? (
+                    <Link to="/workshop/repo">
+                      <Button size="small" icon={<Settings2 className="h-3.5 w-3.5" />}>查看模板仓同步状态</Button>
+                    </Link>
+                  ) : undefined
+                }
+              />
+            ),
+          }}
           pagination={{
             current: page,
             pageSize: 10,

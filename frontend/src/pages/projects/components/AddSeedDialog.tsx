@@ -8,6 +8,7 @@ import {
   type PlanTriggerMode,
 } from '@/api/projects'
 import { dictionaryApi } from '@/api/sources'
+import { SegmentedControl } from '@/components/intel'
 import { statusTagClass } from '@/components/ui/StatusTag'
 
 const PLAN_TRIGGER_MODES: { value: PlanTriggerMode; label: string }[] = [
@@ -19,6 +20,7 @@ const PLAN_TRIGGER_MODES: { value: PlanTriggerMode; label: string }[] = [
 interface AddSeedDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  defaultMode?: SeedAddMode
   defaultIntervalHours: number
   onPreview: (
     kind: SeedKind,
@@ -36,6 +38,11 @@ interface AddSeedDialogProps {
   ) => Promise<unknown>
 }
 
+export type SeedAddMode = 'once' | 'monitor'
+
+/** 与后端 liveCapableKinds 对齐：只有这些类型支持“保存后立即收集一轮”。 */
+const COLLECT_ONCE_KINDS: SeedKind[] = ['domain', 'company', 'cert']
+
 // app（商店）暂无展开数据源，先不暴露创建入口，避免建出永远空跑的计划。
 const SEED_KINDS: SeedKind[] = ['domain', 'cidr', 'company', 'cert', 'repo', 'dict']
 
@@ -43,9 +50,11 @@ export default function AddSeedDialog({
   open,
   onOpenChange,
   defaultIntervalHours,
+  defaultMode = 'once',
   onPreview,
   onSubmit,
 }: AddSeedDialogProps) {
+  const [mode, setMode] = useState<SeedAddMode>(defaultMode)
   const [kind, setKind] = useState<SeedKind>('domain')
   const [value, setValue] = useState('')
   const [interval, setInterval] = useState(defaultIntervalHours)
@@ -69,13 +78,17 @@ export default function AddSeedDialog({
     if (!open) return
     setKind('domain')
     setValue('')
+    setMode(defaultMode)
     setInterval(defaultIntervalHours)
     setTriggerMode('interval')
     setCooldown(10)
     setDictionaryId('')
     setLive(false)
     setPreview(null)
-  }, [open, defaultIntervalHours])
+  }, [open, defaultIntervalHours, defaultMode])
+
+  const canCollectOnce = COLLECT_ONCE_KINDS.includes(kind)
+  const effectiveMode: SeedAddMode = canCollectOnce ? mode : 'monitor'
 
   // 输入变化后旧的预览结果不再可信，强制重新预览才能保存。
   const resetPreview = () => setPreview(null)
@@ -106,13 +119,13 @@ export default function AddSeedDialog({
     e?.preventDefault()
     if (!value.trim() || !preview || preview.total === 0) return
     // 间隔必填：清空静默建「无计划种子」+ 成功提示谎称已启用，是既定修复项
-    const intervalNum = Number(interval) || 0
-    if (intervalNum < 1 || intervalNum > 720) {
+    const intervalNum = effectiveMode === 'monitor' ? Number(interval) || 0 : 0
+    if (effectiveMode === 'monitor' && (intervalNum < 1 || intervalNum > 720)) {
       setSubmitError('检查间隔需为 1-720 小时')
       return
     }
     setSubmitError('')
-    setSubmitting(true)
+      setSubmitting(true)
     try {
       await onSubmit(
         kind,
@@ -136,8 +149,9 @@ export default function AddSeedDialog({
     <Modal
       open={open}
       onCancel={() => onOpenChange(false)}
-      title="添加监控种子"
-      width={512}
+      title="添加种子"
+      width={540}
+      destroyOnClose={false}
       footer={
         <div className="flex justify-end gap-2">
           <Button onClick={() => onOpenChange(false)}>取消</Button>
@@ -149,15 +163,40 @@ export default function AddSeedDialog({
             onClick={() => submit()}
             disabled={submitting || previewBlocked || !preview || preview.total === 0}
           >
-            {submitting ? '添加中…' : '添加并启用监控'}
+            {submitting
+              ? '添加中…'
+              : effectiveMode === 'once'
+                ? '添加并开始采集'
+                : '添加并启用监控'}
           </Button>
         </div>
       }
     >
-      <p className="text-muted-foreground mb-4 text-sm">
-        种子是持续监控的起点（域名 / 网段 / 公司等）。保存后会按间隔自动生成采集批次。
-      </p>
+      <div className="mb-4 space-y-2">
+        <SegmentedControl<SeedAddMode>
+          ariaLabel="添加方式"
+          value={effectiveMode}
+          onChange={(next) => {
+            setMode(next)
+            setSubmitError('')
+          }}
+          options={[
+            {
+              value: 'once',
+              label: '仅本次采集',
+              disabled: !canCollectOnce,
+            },
+            { value: 'monitor', label: '周期监控' },
+          ]}
+        />
+        <p className="text-muted-foreground text-sm">
+          {effectiveMode === 'once'
+            ? '保存后立即发起一轮收集，不创建周期计划；可随时在采集目标里再次收集或转为周期监控。'
+            : '保存后按监控间隔自动生成采集批次，适合持续关注的目标。'}
+        </p>
+      </div>
       <form onSubmit={(e) => submit(e)} className="space-y-4">
+        {effectiveMode === 'monitor' ? (
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="text-sm font-medium">种子类型</label>
@@ -190,6 +229,30 @@ export default function AddSeedDialog({
             )}
           </div>
         </div>
+        ) : (
+          <div className="space-y-1.5">
+            <label className="text-sm font-medium">种子类型</label>
+            <Select
+              className="w-full"
+              value={kind}
+              onChange={(v) => {
+                setKind(v as SeedKind)
+                setDictionaryId('')
+                setLive(false)
+                resetPreview()
+              }}
+              options={SEED_KINDS.filter((k) => COLLECT_ONCE_KINDS.includes(k)).map((k) => ({
+                value: k,
+                label: seedKindLabel[k],
+              }))}
+            />
+            <p className="text-muted-foreground text-xs">
+              仅支持域名 / 公司(ICP) / 证书组织；其他类型请切换到「周期监控」或先添加种子。
+            </p>
+          </div>
+        )}
+        {effectiveMode === 'monitor' && (
+        <>
         <div className="space-y-1.5">
           <label htmlFor="seed-trigger" className="text-sm font-medium">
             触发方式
@@ -226,6 +289,8 @@ export default function AddSeedDialog({
               两次变化触发之间至少间隔这么久，避免一次采集风暴刷出一串批次。
             </p>
           </div>
+        )}
+        </>
         )}
         <div className="space-y-1.5">
           <label htmlFor="seed-value" className="text-sm font-medium">

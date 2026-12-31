@@ -212,7 +212,7 @@ export default function DetailHeader({
                 {project.name}
               </h1>
               <Tag tone={project.collection_paused ? 'core' : running ? 'green' : 'neutral'}>
-                {project.collection_paused ? '已暂停' : running ? '采集中' : '未在采集'}
+                {project.collection_paused ? '已暂停' : running ? '采集中' : '空闲 · 可立即采集'}
               </Tag>
               {/* 暂停原因是用户填的数据，暂停时紧跟状态显示；采集中不留位 */}
               {project.collection_paused && project.collection_pause_reason && (
@@ -237,7 +237,8 @@ export default function DetailHeader({
               <span aria-hidden>·</span>
               <span>{regionLabel(project.region)}</span>
               <span aria-hidden>·</span>
-              <span className="tabular-nums">周期 {project.cycle_interval_days} 天</span>
+              <span className="tabular-nums">采集周期 {project.cycle_interval_days} 天</span>
+              <span className="text-ink-4">（周期巡航{project.collection_paused ? '已暂停' : cruiseLabel === '未开启' ? '未开启' : '已开启'}）</span>
               <span aria-hidden>·</span>
               <span className="tabular-nums">更新 {formatDate(project.updated_at)}</span>
               {project.description && (
@@ -278,9 +279,9 @@ export default function DetailHeader({
             className={cn(secondaryBtn, 'h-8 px-3')}
             disabled={cruiseLoading}
             onClick={onCruise}
-            title="巡航：新建、改周期、启停、查看最近运行"
+            title="周期巡航：新建、改周期、启停、查看最近运行（与上方「立即采集」的一次性执行相互独立）"
           >
-            巡航
+            周期巡航
             <span className={cn('font-mono', cruiseLoading ? 'text-ink-6' : 'text-ink-1')}>
               {cruiseLoading ? '…' : cruiseLabel}
             </span>

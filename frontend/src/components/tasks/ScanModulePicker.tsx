@@ -252,22 +252,26 @@ export default function ScanModulePicker({
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <label className="text-sm font-medium">
-              扫描模块 <span className="text-destructive">*</span>
+              扫描模块 {!collectionPresetActive && <span className="text-destructive">*</span>}
             </label>
             <span
               className={cn(
                 'rounded-full border px-2 py-px text-[11px] font-medium tabular-nums',
-                value.length > 0
+                value.length > 0 || collectionPresetActive
                   ? 'border-primary/30 bg-primary/10 text-primary'
                   : 'border-destructive/30 bg-destructive/10 text-destructive',
               )}
             >
-              {value.length > 0 ? `已选 ${value.length} 个` : '必填：至少选 1 个'}
+              {value.length > 0
+                ? `已选 ${value.length} 个，覆盖预设`
+                : collectionPresetActive
+                  ? '由信息收集预设决定，可不勾选'
+                  : '必填：至少选 1 个'}
             </span>
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
             {collectionPresetActive
-              ? '信息收集预设已开启：不勾选模块时由后端按预设决定组合；勾选流水线模块会作为高级覆盖提交，独立任务模块仍会单独拆单。'
+              ? '不勾选表示完全交给预设；如勾选了流水线模块，则以所选模块覆盖预设；独立任务模块（服务识别/暴露面探测/存量线索）始终单独拆单。'
               : '至少选择 1 个模块。标「常用」为推荐组合，标「可选 / 主动探测」的模块按需勾选；主动探测模块默认不勾选。'}
           </p>
         </div>

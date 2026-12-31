@@ -30,6 +30,7 @@ type POCFilter struct {
 type POCStats struct {
 	Total      int64
 	Enabled    int64
+	WithCVE    int64
 	BySeverity map[string]int64
 	ByType     map[string]int64
 }
@@ -487,13 +488,14 @@ func (r *pocRepo) InsertBatch(ctx context.Context, pocs []*models.POC) (int, []s
 
 func (r *pocRepo) Stats(ctx context.Context) (*POCStats, error) {
 	var (
-		total, enabled                    int64
+		total, enabled, withCVE           int64
 		critical, high, medium, low, info int64
 		nuclei, xray, custom              int64
 	)
 	err := r.r.pool.QueryRow(ctx,
 		`select count(*),
 		        count(*) filter (where enabled),
+		        count(*) filter (where cardinality(cve_id) > 0),
 		        count(*) filter (where severity = 'critical'),
 		        count(*) filter (where severity = 'high'),
 		        count(*) filter (where severity = 'medium'),
@@ -502,7 +504,7 @@ func (r *pocRepo) Stats(ctx context.Context) (*POCStats, error) {
 		        count(*) filter (where type = 'nuclei'),
 		        count(*) filter (where type = 'xray'),
 		        count(*) filter (where type = 'custom')
-		   from pocs`).Scan(&total, &enabled, &critical, &high, &medium, &low, &info,
+		   from pocs`).Scan(&total, &enabled, &withCVE, &critical, &high, &medium, &low, &info,
 		&nuclei, &xray, &custom)
 	if err != nil {
 		return nil, err
@@ -511,6 +513,7 @@ func (r *pocRepo) Stats(ctx context.Context) (*POCStats, error) {
 	return &POCStats{
 		Total:   total,
 		Enabled: enabled,
+		WithCVE: withCVE,
 		BySeverity: map[string]int64{
 			"critical": critical, "high": high, "medium": medium, "low": low, "info": info,
 		},
