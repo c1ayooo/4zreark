@@ -113,3 +113,88 @@ func TestBuildRelationPairsSelfRedirectSkipped(t *testing.T) {
 		}
 	}
 }
+
+// 扩展边：证书组织、API 引用、环境兄弟域，以及 fpmine 语义的 body/cookie/js 聚类。
+func TestBuildRelationPairsExtended(t *testing.T) {
+	r1, r2, r3 := int64(1), int64(2), int64(3)
+	sites := []relationSite{
+		{ID: 1, ProjectID: 1, Host: "api.example.com", CertOrg: "Acme  Corp",
+			CookieNames: []string{"SESSION", "JSESSIONID"}, JSFrameworks: []string{"vue@3.2"},
+			BodyHash: "body-h1", Tech: []string{"Spring"}, RecordID: &r1},
+		{ID: 2, ProjectID: 1, Host: "test-api.example.com", CertOrg: "acme corp",
+			CookieNames: []string{"jsessionid", "session"}, JSFrameworks: []string{"vue@3.2"},
+			BodyHash: "body-h1", Tech: []string{"Spring"},
+			APIHosts: []string{"API.EXAMPLE.COM"}, RecordID: &r2},
+		{ID: 3, ProjectID: 1, Host: "api-uat.example.com",
+			Tech: []string{"Spring"}, RecordID: &r3},
+	}
+	got := map[string]int{}
+	for _, p := range buildRelationPairs(sites) {
+		got[p.Type]++
+		if p.Left.ID >= p.Right.ID {
+			t.Errorf("边方向错误: %s %d->%d", p.Type, p.Left.ID, p.Right.ID)
+		}
+	}
+	for _, typ := range []string{"same_cert_org", "api_ref", "env_sibling", "same_body", "same_cookie", "same_js", "same_fp"} {
+		if got[typ] == 0 {
+			t.Errorf("缺少关系类型 %s（实际 %v）", typ, got)
+		}
+	}
+	if got["same_cert_org"] != 1 {
+		t.Errorf("同证书组织应只连 1 组（1-2），实际 %d", got["same_cert_org"])
+	}
+	if got["api_ref"] != 1 {
+		t.Errorf("api_ref 应只连 1 条（2→1），实际 %d", got["api_ref"])
+	}
+	if got["env_sibling"] != 2 {
+		t.Errorf("env_sibling 应连 2 条（2→1、3→1），实际 %d", got["env_sibling"])
+	}
+}
+
+// 弱指纹过连保护：same_fp 分组超过 maxRelationFPGroup 时整组不建边。
+func TestBuildRelationPairsSameFPSuppressesLargeGroups(t *testing.T) {
+	mk := func(n int) []relationSite {
+		sites := make([]relationSite, 0, n)
+		for i := 0; i < n; i++ {
+			id := int64(i + 1)
+			rec := int64(i + 100)
+			sites = append(sites, relationSite{
+				ID: id, ProjectID: 1, Host: "s" + string(rune('a'+i%26)) + ".test",
+				Tech: []string{"nginx"}, RecordID: &rec,
+			})
+		}
+		return sites
+	}
+	count := func(sites []relationSite) int {
+		n := 0
+		for _, p := range buildRelationPairs(sites) {
+			if p.Type == "same_fp" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(mk(maxRelationFPGroup)); n != maxRelationFPGroup-1 {
+		t.Fatalf("组内 %d 站应生成 %d 条 same_fp，实际 %d", maxRelationFPGroup, maxRelationFPGroup-1, n)
+	}
+	if n := count(mk(maxRelationFPGroup + 1)); n != 0 {
+		t.Fatalf("超过上限的通用技术栈不应建 same_fp，实际 %d 条", n)
+	}
+}
+
+func TestEnvHostSibling(t *testing.T) {
+	cases := []struct{ host, want string }{
+		{"test-api.example.com", "api.example.com"},
+		{"api-uat.example.com", "api.example.com"},
+		{"api-test.example.com", "api.example.com"},
+		{"test.example.com", "example.com"},
+		{"test2.example.com", "example.com"},
+		{"api.example.com", ""},
+		{"contest.example.com", ""},
+	}
+	for _, c := range cases {
+		if got := envHostSibling(c.host); got != c.want {
+			t.Errorf("envHostSibling(%q) = %q，期望 %q", c.host, got, c.want)
+		}
+	}
+}

@@ -16,8 +16,9 @@ import (
 // 由 WihProbe 模块产出：从目标页面/JS 词法提取接口候选，
 // 并在同源范围内受控探测后得到的结论列表。
 type WihResult struct {
-	Target    string              `json:"target"`    // 被提取分析的页面 URL
-	Endpoints []wih.ProbeEndpoint `json:"endpoints"` // 探测结论列表
+	Target    string              `json:"target"`              // 被提取分析的页面 URL
+	Endpoints []wih.ProbeEndpoint `json:"endpoints"`           // 探测结论列表
+	EnvHosts  []string            `json:"env_hosts,omitempty"` // JS 中残留的测试/预发/灰度等环境 origin（只登记不探测）
 }
 
 // WihConfig WihProbe 模块配置
@@ -245,6 +246,7 @@ func (m *WihProbeModule) dispatchJSEndpoints(evt JSEndpoints) {
 	for _, p := range evt.Endpoints {
 		cands = append(cands, wih.EndpointCandidate{Path: p, Source: "js"})
 	}
+	cands = mergeSemanticDerived(cands, wih.DeriveSemanticCandidates(cands))
 	m.workerWg.Add(1)
 	go func() {
 		defer m.workerWg.Done()
@@ -255,7 +257,7 @@ func (m *WihProbeModule) dispatchJSEndpoints(evt JSEndpoints) {
 				log.Printf("[%s] Recovered from panic while probing JS candidates: %v", m.name, r)
 			}
 		}()
-		m.probeCandidates(evt.Target, cands)
+		m.probeCandidates(evt.Target, cands, evt.EnvHosts)
 	}()
 }
 
@@ -276,6 +278,8 @@ func (m *WihProbeModule) process(target string) {
 	}
 
 	candidates := wih.ExtractEndpoints(target, body)
+	// API 文档/契约常用端点：探测命中后解析其 paths，继续走同一受控预算。
+	candidates = append(candidates, wih.APIDocProbeCandidates()...)
 	// chunk 瀑布展开（§3.3）：同源 JS 正文喂给同一套提取器，HTML → chunk
 	// → chunk 四级展开 Webpack/Vite/Next 按需加载产物，把藏在深层 chunk 里
 	// 的接口候选捞出来。入口页候选优先、瀑布候选按路径去重追加；预算在
@@ -298,13 +302,37 @@ func (m *WihProbeModule) process(target string) {
 			candidates = append(candidates, c)
 		}
 	}
-	m.probeCandidates(target, candidates)
+	// 业务语义推导（文章 §3.4）：从已提取的实体路径推导 list/detail/create/update…
+	// 动作路径与数字 ID 邻居，按 3:1 穿插进候选顺序，让推导候选能进入单站探测预算。
+	candidates = mergeSemanticDerived(candidates, wih.DeriveSemanticCandidates(candidates))
+	m.probeCandidates(target, candidates, nil)
+}
+
+// mergeSemanticDerived 把语义推导候选按「每 3 个基础候选后插 1 个推导候选」的比例
+// 穿插进基础候选，既保持基础候选（页面/JS 直接提取）的优先级，又保证推导候选在
+// ProbeSite 的 MaxCandidatesPerSite 截断前有机会被探测。
+func mergeSemanticDerived(base, derived []wih.EndpointCandidate) []wih.EndpointCandidate {
+	if len(derived) == 0 {
+		return base
+	}
+	out := make([]wih.EndpointCandidate, 0, len(base)+len(derived))
+	di := 0
+	for i, c := range base {
+		out = append(out, c)
+		if (i+1)%3 == 0 && di < len(derived) {
+			out = append(out, derived[di])
+			di++
+		}
+	}
+	// 基础候选不足 3 个时也把剩余推导候选补在后面。
+	out = append(out, derived[di:]...)
+	return out
 }
 
 // probeCandidates 受控探测一组候选并把结论推给下游。页面流程与 JS 事件
 // 共用；模块级 probed 去重保证同站同路径只探测一次。
-func (m *WihProbeModule) probeCandidates(target string, candidates []wih.EndpointCandidate) {
-	if len(candidates) == 0 {
+func (m *WihProbeModule) probeCandidates(target string, candidates []wih.EndpointCandidate, envHosts []string) {
+	if len(candidates) == 0 && len(envHosts) == 0 {
 		return
 	}
 	host := hostOfURL(target)
@@ -325,7 +353,51 @@ func (m *WihProbeModule) probeCandidates(target string, candidates []wih.Endpoin
 
 	result := m.prober.ProbeSite(m.ctx, target, filtered)
 	if result == nil || len(result.Endpoints) == 0 {
+		// 没有可验证接口时，环境域名仍值得登记（只登记不探测）。
+		if len(envHosts) > 0 && host != "" {
+			select {
+			case <-m.ctx.Done():
+			case m.resultChan <- WihResult{Target: target, EnvHosts: envHosts}:
+			}
+		}
 		return
+	}
+	// API 文档解析：首轮验证过的 swagger/openapi 端点再抓取一次正文，
+	// 解析 paths 生成候选，经同一 probed 去重后走第二轮预算探测。
+	if extra := m.discoverAPIDocEndpoints(target, result.Endpoints); len(extra) > 0 {
+		second := make([]wih.EndpointCandidate, 0, len(extra))
+		for _, c := range extra {
+			k := host + "|" + c.Path
+			if _, loaded := m.probed.LoadOrStore(k, struct{}{}); loaded {
+				continue
+			}
+			second = append(second, c)
+		}
+		if len(second) > 0 {
+			second = mergeSemanticDerived(second, wih.DeriveSemanticCandidates(second))
+			if res2 := m.prober.ProbeSite(m.ctx, target, second); res2 != nil && len(res2.Endpoints) > 0 {
+				result.Endpoints = append(result.Endpoints, res2.Endpoints...)
+				result.Probed += res2.Probed
+			}
+		}
+	}
+	// 报错 sibling（文章 §3.5）：仅当 4xx/5xx 响应正文回显了被测路径时才推导 sibling
+	// 候选，再走一轮同一受控预算探测；没有回显不推导，不盲扫。
+	if echo := m.errorEchoCandidates(target, host, result.Endpoints); len(echo) > 0 {
+		third := make([]wih.EndpointCandidate, 0, len(echo))
+		for _, c := range echo {
+			k := host + "|" + c.Path
+			if _, loaded := m.probed.LoadOrStore(k, struct{}{}); loaded {
+				continue
+			}
+			third = append(third, c)
+		}
+		if len(third) > 0 {
+			if res3 := m.prober.ProbeSite(m.ctx, target, third); res3 != nil && len(res3.Endpoints) > 0 {
+				result.Endpoints = append(result.Endpoints, res3.Endpoints...)
+				result.Probed += res3.Probed
+			}
+		}
 	}
 
 	log.Printf("[%s] %s: %d candidates, %d probed, %d verified",
@@ -334,8 +406,88 @@ func (m *WihProbeModule) probeCandidates(target string, candidates []wih.Endpoin
 	m.ReportOutput(1)
 	select {
 	case <-m.ctx.Done():
-	case m.resultChan <- WihResult{Target: target, Endpoints: result.Endpoints}:
+	case m.resultChan <- WihResult{Target: target, Endpoints: result.Endpoints, EnvHosts: envHosts}:
 	}
+}
+
+// discoverAPIDocEndpoints 对首轮验证通过且属于 API 文档探测路径的端点抓取正文，
+// 解析 OpenAPI/Swagger paths 作为第二轮探测候选。只读 GET，受同源与响应体上限约束。
+func (m *WihProbeModule) discoverAPIDocEndpoints(target string, endpoints []wih.ProbeEndpoint) []wih.EndpointCandidate {
+	docPaths := make(map[string]struct{}, len(wih.APIDocProbePaths))
+	for _, p := range wih.APIDocProbePaths {
+		docPaths[p] = struct{}{}
+	}
+	var out []wih.EndpointCandidate
+	base, err := url.Parse(strings.TrimSpace(target))
+	if err != nil || base.Host == "" {
+		return nil
+	}
+	limit := m.cfg.MaxPageBytes * 4
+	if limit <= 0 {
+		limit = 2 << 20
+	}
+	for _, ep := range endpoints {
+		if !ep.Verified {
+			continue
+		}
+		u, perr := url.Parse(ep.URL)
+		if perr != nil || !strings.EqualFold(u.Host, base.Host) {
+			continue
+		}
+		if _, ok := docPaths[u.Path]; !ok {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+		body, _, ok := m.prober.FetchPage(ctx, ep.URL, limit)
+		cancel()
+		if !ok || body == "" {
+			continue
+		}
+		parsed := wih.ParseOpenAPIDoc([]byte(body))
+		if len(parsed) == 0 {
+			continue
+		}
+		out = append(out, parsed...)
+	}
+	return out
+}
+
+// errorEchoCandidates 对首轮探测里 4xx/5xx 的端点抓取少量正文（GET），检查是否回显
+// 了被测路径；最多检查 wih.MaxErrorEchoChecks 个端点、最多推导
+// wih.MaxErrorEchoSiblings 个 sibling 候选。正文只用于回显判断，不落库。
+func (m *WihProbeModule) errorEchoCandidates(target, host string, endpoints []wih.ProbeEndpoint) []wih.EndpointCandidate {
+	base, err := url.Parse(strings.TrimSpace(target))
+	if err != nil || base.Host == "" {
+		return nil
+	}
+	var out []wih.EndpointCandidate
+	checked := 0
+	for _, ep := range endpoints {
+		if checked >= wih.MaxErrorEchoChecks || len(out) >= wih.MaxErrorEchoSiblings {
+			break
+		}
+		if ep.StatusCode < 400 || ep.StatusCode > 599 || ep.OffSite || strings.TrimSpace(ep.URL) == "" {
+			continue
+		}
+		u, perr := url.Parse(ep.URL)
+		if perr != nil || !strings.EqualFold(u.Host, base.Host) {
+			continue
+		}
+		checked++
+		ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
+		body, _, ok := m.prober.FetchPage(ctx, ep.URL, 16<<10)
+		cancel()
+		if !ok || body == "" {
+			continue
+		}
+		for _, c := range wih.ErrorEchoSiblings(ep.URL, ep.StatusCode, body) {
+			if len(out) >= wih.MaxErrorEchoSiblings {
+				break
+			}
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // hostOfURL 取 URL 的小写 host（解析失败返回空串）。

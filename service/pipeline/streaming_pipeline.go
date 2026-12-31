@@ -119,6 +119,9 @@ type PipelineConfig struct {
 
 	// Throttle 运行期共享旋钮；不进 JSON、不随派单物化，由执行器在本地/节点各自维护。
 	Throttle *RuntimeThrottle `json:"-"`
+	// NodeProfile 是平台按执行节点资源推导的力度基线；由执行器在 prepare 阶段注入，
+	// 不随任务 JSON 物化（任务侧以 TaskConfig.NodeProfile 下发）。
+	NodeProfile *models.ScanProfile `json:"-"`
 
 	// UASeed 是 UA 会话的站点级种子。由 master 按项目派生后随任务下发，
 	// worker 不持库也能复现同一站点在跨阶段/跨任务使用同一 UA。

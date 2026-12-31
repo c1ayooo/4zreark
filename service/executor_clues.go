@@ -38,6 +38,14 @@ func (e *TaskExecutor) executeClueHunt(parent context.Context, task *models.Task
 	defer e.unregisterRunningTask(task.ID.Hex())
 
 	results := e.runClueHunt(ctx, task)
+	// 存量线索回流：Wayback 史里出现过的历史端点 / 遗留框架 URL 是真实业务的
+	// 历史入口（当前 404 不代表以后不存在），归一成路径热词喂给项目字典学习，
+	// 后续目录扫描会自动带上这批路径——线索任务不再是一锤子买卖。
+	if paths := clueLearningPaths(results); len(paths) > 0 && e.assets != nil {
+		if err := e.assets.ReportLearning(ctx, task, nil, paths); err != nil {
+			log.Printf("[TaskExecutor] Clue hunt %s 学习路径回流失败: %v", task.ID.Hex(), err)
+		}
+	}
 	e.saveResults(task, results)
 	if ctx.Err() != nil {
 		return
@@ -218,4 +226,32 @@ func clueResult(task *models.Task, domain, kind, value, detail, source string, e
 		Data:        data,
 		CreatedAt:   time.Now(),
 	}
+}
+
+// clueLearningPaths 从线索结果里提取可回灌字典学习的历史路径。
+// 只取 legacy_endpoint（ep.Path）与 legacy_framework（URL 中的路径）；
+// 走 ExtractLearnedPath 归一，具体资源（文件/ID/UUID 段）会被自动剥掉。
+func clueLearningPaths(results []models.ScanResult) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	for _, r := range results {
+		if r.Type != models.ResultTypeClue {
+			continue
+		}
+		kind, _ := r.Data["kind"].(string)
+		if kind != "legacy_endpoint" && kind != "legacy_framework" {
+			continue
+		}
+		value, _ := r.Data["value"].(string)
+		p := ExtractLearnedPath(value)
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out
 }

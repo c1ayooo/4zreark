@@ -90,6 +90,12 @@ type nodeConn struct {
 	active       int
 	max          int
 	capabilities []string
+	// systemInfo 缓存节点最近一次 hello/heartbeat 上报的硬件与负载，
+	// 供派单时推导扫描力度画像，避免每次选节点都查库。
+	systemInfo models.NodeSystemInfo
+	// lastSeen 是最近一次收到节点消息的时间；连接读超时之外再兜底一层，
+	// 防止半开连接仍被派单。
+	lastSeen time.Time
 }
 
 type scanReply struct {
@@ -111,6 +117,9 @@ type wsCommand struct {
 	// 指令下发；worker 不连库，这是唯一通道）。含 SOCKS 凭据：只进 worker 内存里的
 	// 任务 ctx，绝不落盘、不进日志。
 	Egress string `json:"egress,omitempty"`
+	// MaxTasks 在 hello_ack/heartbeat_ack 里回显 DB 里的管理端配置（节点管理页可改），
+	// 让远程 agent 与平台保持同一并发上限。
+	MaxTasks int `json:"max_tasks,omitempty"`
 }
 
 type wsNodeMessage struct {
@@ -182,7 +191,24 @@ func (h *NodeHub) Dispatch(ctx context.Context, taskID string) error {
 
 	// 先落 node_id 再发指令：worker 抓取任务时会校验「任务是否分配给自己」。
 	// 上一次执行节点崩溃后重试到新节点时，这里会覆盖旧 node_id。
-	if err := h.tasks.UpdateTask(taskID, map[string]interface{}{"node_id": c.nodeID}); err != nil {
+	updates := map[string]interface{}{"node_id": c.nodeID}
+	// 节点硬件画像：按该连接最近上报的 CPU/内存/负载与当前占用推导扫描力度，
+	// 随 task.Config.NodeProfile 落库后由拿到任务的 worker 消费（worker 不连库，
+	// 看不到执行节点上采集的信息，只能靠 master 盖章）。
+	if service.AutoProfileEnabled() {
+		info := c.systemInfoSnapshot()
+		if info.CPUCores == 0 {
+			if node, nerr := h.nodes.GetNodeByID(c.nodeID); nerr == nil && node != nil {
+				info = node.SystemInfo
+			}
+		}
+		profile := service.DeriveScanProfile(info, c.load(), c.maxTasks(), nil)
+		profile.NodeID = c.nodeID
+		cfg := task.Config
+		cfg.NodeProfile = &profile
+		updates["config"] = cfg
+	}
+	if err := h.tasks.UpdateTask(taskID, updates); err != nil {
 		return err
 	}
 
@@ -249,7 +275,7 @@ func (h *NodeHub) pick(capability string, preferNodeID string) (*nodeConn, error
 	h.mu.RLock()
 	candidates := make([]*nodeConn, 0, len(h.conns))
 	for _, c := range h.conns {
-		if !c.available() {
+		if !c.available() || !c.fresh(90*time.Second) {
 			continue
 		}
 		if capability != "" && len(c.capabilities) > 0 && !contains(c.capabilities, capability) {
@@ -275,8 +301,10 @@ func (h *NodeHub) pick(capability string, preferNodeID string) (*nodeConn, error
 	}
 	// 优先派给负载最低的节点；数据库里被停用/吊销的节点跳过，继续看下一台。
 	// 不能因为排序第一的节点不可用就整体报「无节点」，否则本机节点一停用整套派单就瘫痪。
+	// 负载最低：先看槽位占用率，再叠加 load1/核数 因子，避免把任务堆到
+	// 「槽位空但 CPU 已打满」的节点。
 	sort.SliceStable(candidates, func(i, j int) bool {
-		return candidates[i].load() < candidates[j].load()
+		return candidates[i].dispatchScore() < candidates[j].dispatchScore()
 	})
 	for _, c := range candidates {
 		if h.nodeUsable(c.nodeID) {
@@ -308,6 +336,8 @@ func (h *NodeHub) Serve(c *gin.Context, node *models.ScannerNode, ws *websocket.
 		done:         make(chan struct{}),
 		max:          node.MaxTasks,
 		capabilities: node.Capabilities,
+		systemInfo:   node.SystemInfo,
+		lastSeen:     time.Now(),
 	}
 	h.register(nc)
 	defer h.unregister(nc)
@@ -378,8 +408,10 @@ func (c *nodeConn) readPump(h *NodeHub) {
 		if err := json.Unmarshal(data, &msg); err != nil {
 			continue
 		}
+		c.touch()
 		switch msg.Type {
 		case "hello":
+			existing, _ := h.nodes.GetNodeByID(c.nodeID)
 			updates := map[string]interface{}{
 				"status":         models.NodeStatusOnline,
 				"last_heartbeat": time.Now(),
@@ -392,7 +424,11 @@ func (c *nodeConn) readPump(h *NodeHub) {
 			if msg.Version != "" {
 				updates["version"] = msg.Version
 			}
-			if msg.MaxTasks > 0 {
+			effectiveMax := msg.MaxTasks
+			if existing != nil && existing.MaxTasks > 0 {
+				// 管理端在节点管理页改过并发上限时以 DB 为准，不被 agent 本地配置覆盖。
+				effectiveMax = existing.MaxTasks
+			} else if msg.MaxTasks > 0 {
 				updates["max_tasks"] = msg.MaxTasks
 			}
 			if msg.Capabilities != nil {
@@ -402,8 +438,9 @@ func (c *nodeConn) readPump(h *NodeHub) {
 				updates["tags"] = msg.Tags
 			}
 			_ = h.nodes.UpdateNode(c.nodeID, updates)
-			c.setCapacity(msg.MaxTasks, msg.Capabilities)
-			helloAck := wsCommand{Type: "hello_ack", NodeID: c.nodeID, Status: string(models.NodeStatusOnline)}
+			c.setSystemInfo(msg.SystemInfo)
+			c.setCapacity(effectiveMax, msg.Capabilities)
+			helloAck := wsCommand{Type: "hello_ack", NodeID: c.nodeID, Status: string(models.NodeStatusOnline), MaxTasks: effectiveMax}
 			if v := h.workerBinaryVersion(); v != "" {
 				helloAck.ServerVersion = v
 				helloAck.BinaryURL = "/api/node/binary"
@@ -433,7 +470,14 @@ func (c *nodeConn) readPump(h *NodeHub) {
 				"system_info":    msg.SystemInfo,
 				"last_heartbeat": time.Now(),
 			})
-			ack := wsCommand{Type: "heartbeat_ack", Status: string(status)}
+			c.setSystemInfo(msg.SystemInfo)
+			effectiveMax := existing.MaxTasks
+			if effectiveMax > 0 {
+				c.setCapacity(effectiveMax, nil)
+			} else {
+				effectiveMax = c.maxTasks()
+			}
+			ack := wsCommand{Type: "heartbeat_ack", Status: string(status), MaxTasks: effectiveMax}
 			if v := h.workerBinaryVersion(); v != "" {
 				ack.ServerVersion = v
 				ack.BinaryURL = "/api/node/binary"
@@ -509,6 +553,58 @@ func (c *nodeConn) load() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.active
+}
+
+func (c *nodeConn) maxTasks() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.max
+}
+
+// touch 记录最近一次收到节点消息的时间。
+func (c *nodeConn) touch() {
+	c.mu.Lock()
+	c.lastSeen = time.Now()
+	c.mu.Unlock()
+}
+
+// fresh 判断连接在给定窗口内是否仍活跃（兜底半开连接）。
+func (c *nodeConn) fresh(window time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastSeen) <= window
+}
+
+func (c *nodeConn) setSystemInfo(info models.NodeSystemInfo) {
+	if info.CPUCores == 0 && info.MemoryTotal == 0 && len(info.OS) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.systemInfo = info
+	c.mu.Unlock()
+}
+
+func (c *nodeConn) systemInfoSnapshot() models.NodeSystemInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.systemInfo
+}
+
+// dispatchScore 越小越优先：槽位占用率为主，load1/核数 为次。
+func (c *nodeConn) dispatchScore() float64 {
+	c.mu.Lock()
+	active, max := c.active, c.max
+	info := c.systemInfo
+	c.mu.Unlock()
+	util := 1.0
+	if max > 0 {
+		util = float64(active+1) / float64(max)
+	}
+	loadRatio := 0.0
+	if info.CPUCores > 0 && info.Load1 > 0 {
+		loadRatio = info.Load1 / float64(info.CPUCores)
+	}
+	return util + 0.25*loadRatio
 }
 
 func (c *nodeConn) available() bool {

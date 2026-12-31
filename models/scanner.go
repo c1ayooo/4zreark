@@ -54,6 +54,8 @@ type ScannerNode struct {
 
 	// System Info
 	SystemInfo NodeSystemInfo `json:"system_info" bson:"system_info"`
+	// ScanProfile 由服务层按节点 SystemInfo/当前负载/并发槽位实时推导，仅用于展示与下发参考，不落库。
+	ScanProfile *ScanProfile `json:"scan_profile,omitempty" bson:"-"`
 
 	// Heartbeat
 	LastHeartbeat     time.Time `json:"last_heartbeat" bson:"last_heartbeat"`
@@ -79,9 +81,39 @@ type NodeSystemInfo struct {
 	MemoryTotal int64   `json:"memory_total" bson:"memory_total"` // bytes
 	MemoryUsed  int64   `json:"memory_used" bson:"memory_used"`   // bytes
 	MemoryUsage float64 `json:"memory_usage" bson:"memory_usage"` // percent
-	DiskTotal   int64   `json:"disk_total" bson:"disk_total"`     // bytes
-	DiskUsed    int64   `json:"disk_used" bson:"disk_used"`       // bytes
-	DiskUsage   float64 `json:"disk_usage" bson:"disk_usage"`     // percent
+	// MemoryAvailable 是可用内存（含可回收缓存），推导扫描画像时比 MemoryUsage 更准确。
+	MemoryAvailable int64 `json:"memory_available,omitempty" bson:"memory_available,omitempty"` // bytes
+	// Load1/5/15 是 1/5/15 分钟平均负载；非 Linux 平台读不到时保持 0。
+	Load1     float64 `json:"load1,omitempty" bson:"load1,omitempty"`
+	Load5     float64 `json:"load5,omitempty" bson:"load5,omitempty"`
+	Load15    float64 `json:"load15,omitempty" bson:"load15,omitempty"`
+	DiskTotal int64   `json:"disk_total" bson:"disk_total"` // bytes
+	DiskUsed  int64   `json:"disk_used" bson:"disk_used"`   // bytes
+	DiskUsage float64 `json:"disk_usage" bson:"disk_usage"` // percent
+}
+
+// ScanProfile 是平台按节点硬件与当前负载推导出的扫描力度画像。
+// 由 master 在派单时写入 tasks.config.node_profile（远程 worker 不连库，只能随任务下发）；
+// 也用于本机执行时在执行器内按本机采集值推导。用户显式任务参数与运行期
+// Throttle 覆盖优先级始终高于本画像，AutoThrottle 再在其上做最后自保缩放。
+type ScanProfile struct {
+	Tier                   string  `json:"tier,omitempty"` // small / medium / large
+	NodeID                 string  `json:"node_id,omitempty"`
+	CPUCores               int     `json:"cpu_cores,omitempty"`
+	MemoryTotal            int64   `json:"memory_total,omitempty"`
+	Load1                  float64 `json:"load1,omitempty"`
+	ActiveTasks            int     `json:"active_tasks,omitempty"`
+	MaxTasks               int     `json:"max_tasks,omitempty"`
+	RatePerSec             int     `json:"rate_per_sec,omitempty"`
+	TargetDelayMs          int     `json:"target_delay_ms,omitempty"`
+	ModuleConcurrency      int     `json:"module_concurrency,omitempty"`
+	HostConcurrency        int     `json:"host_concurrency,omitempty"`
+	ToolProcessLimit       int     `json:"tool_process_limit,omitempty"`
+	ToolThreads            int     `json:"tool_threads,omitempty"`
+	FingerprintConcurrency int     `json:"fingerprint_concurrency,omitempty"`
+	FingerprintDelayMs     int     `json:"fingerprint_delay_ms,omitempty"`
+	PortMode               string  `json:"port_mode,omitempty"`
+	Reason                 string  `json:"reason,omitempty"`
 }
 
 // Plugin represents a scanner plugin

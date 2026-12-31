@@ -216,12 +216,17 @@ func (s *CycleService) ExpandSeed(ctx context.Context, seed *repo.Seed, live boo
 		}
 
 	case "app":
-		warnings = append(warnings, "app 种子的展开需要商店数据源，当前版本尚未接入；本次预览不会产生目标")
-		if live {
-			warnings = append(warnings, "live 展开尚未实现，仍在 P1 排期")
+		normalized := strings.TrimSpace(value)
+		result.NormalizedValue = normalized
+		if !live {
+			warnings = append(warnings, "app 种子的展开需要 App Store 元数据（live）；请打开 live 后再试")
+			emptyWhy = "app_live_source_required"
+			break
 		}
-		emptyWhy = "app_live_source_required"
-		result.NormalizedValue = value
+		targets, warnings, err = s.expandAppLive(ctx, seed.ProjectID, normalized, seed.Capability, maxTargets)
+		if len(targets) == 0 && err == nil {
+			emptyWhy = "app_no_domains"
+		}
 	}
 
 	if err != nil {
@@ -454,6 +459,9 @@ func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, ro
 	warnings := []string{}
 	domains := map[string]bool{root: true}
 	used := []string{}
+	// icon 反查结果单独收集：撞图可能命中不同主体的资产，不属于当前项目种子
+	// 的授权边界，不能并入 domains 自动展开下发扫描；只进候选池等人工确认。
+	iconDomains := map[string]bool{}
 
 	queryCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -509,7 +517,9 @@ func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, ro
 					hits++
 					for _, row := range rows {
 						for _, d := range icpquery.DomainsFromRow(engine, row) {
-							domains[d] = true
+							if d = strings.ToLower(strings.TrimSpace(d)); d != "" {
+								iconDomains[d] = true
+							}
 						}
 					}
 				}
@@ -518,9 +528,19 @@ func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, ro
 				}
 			}
 			if iconUsed != "" {
-				used = append(used, iconUsed+"-icon")
 				warnings = append(warnings, fmt.Sprintf("icon 反查: %d 个同图标指纹（引擎 %s）", len(iconFPs), iconUsed))
 			}
+		}
+	}
+
+	// icon 反查候选入池：只写 asset_candidates（source=icon_expand）等人工确认，
+	// 不参与本轮自动展开。已属于本轮展开集合的域名不重复入池。
+	if len(iconDomains) > 0 {
+		newCount, candidateErr := recordIconReverseCandidates(ctx, projectID, iconDomains, domains)
+		if candidateErr != nil {
+			warnings = append(warnings, fmt.Sprintf("icon 反查候选入池失败：%v", candidateErr))
+		} else {
+			warnings = append(warnings, fmt.Sprintf("icon 反查 %d 个域名写入候选池（已存在/本轮已展开的不计，新增 %d 个），需人工确认后才会进入资产域", len(iconDomains), newCount))
 		}
 	}
 
@@ -586,6 +606,38 @@ func (s *CycleService) expandDomainLive(ctx context.Context, projectID int64, ro
 	warnings = append(warnings, fmt.Sprintf(
 		"从 %s 反查 %d 个域名，展开 %d 个目标", strings.Join(used, ", "), len(list), len(targets)))
 	return targets, warnings, nil
+}
+
+// recordIconReverseCandidates 把同图标反查到、但不属于当前授权域的直接域名
+// 写入发现候选池（kind=domain, source=icon_expand）。返回实际新增条数；
+// 数据层未初始化时静默跳过（与 engineDomainScope 同口径）。
+func recordIconReverseCandidates(ctx context.Context, projectID int64, iconDomains, expanded map[string]bool) (int64, error) {
+	r := repo.Default()
+	if r == nil || len(iconDomains) == 0 {
+		return 0, nil
+	}
+	known, err := r.KnownSiteHosts(ctx, projectID)
+	if err != nil {
+		return 0, err
+	}
+	knownSet := make(map[string]bool, len(known))
+	for _, h := range known {
+		knownSet[strings.ToLower(strings.TrimSpace(h))] = true
+	}
+	items := make([]repo.AssetCandidate, 0, len(iconDomains))
+	for d := range iconDomains {
+		if expanded[d] || knownSet[d] || strings.ContainsAny(d, " /\\@") {
+			continue
+		}
+		items = append(items, repo.AssetCandidate{
+			Kind: "domain", Value: d, Source: "icon_expand", Confidence: 50,
+		})
+	}
+	if len(items) == 0 {
+		return 0, nil
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Value < items[j].Value })
+	return r.AssetCandidates().UpsertCandidates(ctx, projectID, items)
 }
 
 // discoveryIconReverseEnabled favicon 反查开关：env ZRE_DISCOVERY_ICON_REVERSE

@@ -31,6 +31,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// devBodySampleLimit 响应正文样本上限：供二开特征静态分析，控制内存与结果体积。
+const devBodySampleLimit = 256 << 10
+
 // FingerprintResult represents fingerprint detection result
 type FingerprintResult struct {
 	Target     string            `json:"target"`
@@ -48,6 +51,9 @@ type FingerprintResult struct {
 	IconData   []byte            `json:"-"`
 	BodyHash   string            `json:"body_hash,omitempty"`
 	BodyLength int               `json:"body_length,omitempty"`
+	// BodySample 响应正文样本（截断至 256KiB）：仅供下游二开特征静态分析
+	// （internal/recon/devfinger）使用，不序列化进接口响应。
+	BodySample string `json:"-"`
 	// 响应富化：一次扫描顺带采集的画像字段（fpmine 挖掘与资产分级用）
 	CertOrg      string        `json:"cert_org,omitempty"`       // TLS 证书 Subject.Organization
 	CertNotAfter time.Time     `json:"cert_not_after,omitempty"` // TLS 证书到期时间（证书到期提醒用）
@@ -202,6 +208,11 @@ func (s *FingerprintScanner) ScanFingerprint(ctx context.Context, target string)
 	}
 	bodyStr := string(body)
 	result.BodyLength = len(body)
+	if len(bodyStr) > devBodySampleLimit {
+		result.BodySample = bodyStr[:devBodySampleLimit]
+	} else {
+		result.BodySample = bodyStr
+	}
 
 	// Calculate body hash
 	bodyMD5 := md5.Sum(body)

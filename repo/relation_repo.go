@@ -17,10 +17,22 @@ import (
 // 边类型（与 relations_type_chk 对齐）：
 //   same_ip        同 IP
 //   same_icon      同图标 sha256
-//   same_fp        同技术栈（每个 tech 一条关系）
+//   same_fp        同技术栈（每个 tech 一条关系；组内站点超过 maxRelationFPGroup 时
+//                  视为通用技术栈过连，不建边）
+//   same_cert      同证书 sha256
+//   same_cert_org  同证书组织（Subject O；跨根域的企业归属强信号）
+//   same_c_segment 同 /24 网段
+//   redirect       A 的落地页是 B
 //   domain_parent  父域 → 子域（同一项目内）
+//   api_ref        站点 A 的 JS/指纹引用了项目内站点 B（api_hosts，跨站资产归属）
+//   env_sibling    测试/预发/灰度等环境域名与其同名正式域名（test-api → api）
+//   same_body      同响应体 hash（同模板/默认页；大组视为通用错误页不建边）
+//   same_cookie    同 cookie 名集合（同后端框架/网关；大组不建边）
+//   same_js        同 JS 框架集合（同前端技术栈；大组不建边）
+//   same_icp_owner 同 ICP 备案主办单位（跨根域的企业归属，来自 icp_filings.unit_name）
+//   same_person    同 ICP 备案负责人（人员同源：同一负责人备案的站点，来自 icp_filings.leader_name）
 //
-// same_cert / cname 目前没有数据来源（sites 不存证书、CNAME），不生成。
+// cname 仍无直接数据来源，不生成。
 //
 // 证据口径：每条边必须挂两侧站点各自的原始记录；没有 raw_record 的站点
 // 不参与建边（无证据不出边）。
@@ -28,16 +40,34 @@ import (
 const maxRelationGroup = 200
 
 type relationSite struct {
-	ID         int64
-	ProjectID  int64
-	Host       string
-	IP         string
-	IconSHA256 string
-	CertSHA256 string
-	FinalHost  string
-	Tech       []string
-	RecordID   *int64
+	ID           int64
+	ProjectID    int64
+	Host         string
+	IP           string
+	IconSHA256   string
+	CertSHA256   string
+	CertOrg      string
+	FinalHost    string
+	Tech         []string
+	APIHosts     []string
+	BodyHash     string
+	CookieNames  []string
+	JSFrameworks []string
+	ICPUnit      string // ICP 主办单位（归一化后）
+	ICPPerson    string // ICP 负责人（归一化后）
+	RecordID     *int64
 }
+
+// icpOwner 单个备案域名的归属信息。
+type icpOwner struct {
+	Unit   string
+	Person string
+}
+
+// 分组上限：通用的 same_ip / same_cert 等仍用 maxRelationGroup；
+// 容易"过连"的弱特征（技术栈、body hash、cookie 集合、JS 框架集合）用更小的上限，
+// 超过上限说明是 nginx/通用错误页这类通用特征，星形建边只会制造噪声。
+const maxRelationFPGroup = 20
 
 type relationPair struct {
 	Type       string
@@ -108,7 +138,9 @@ func (r *Repo) Relations() RelationRepo { return &relationRepo{r: r} }
 func (r *relationRepo) Rebuild(ctx context.Context, projectID int64) (map[string]int64, error) {
 	rows, err := r.r.pool.Query(ctx, `
 SELECT s.id, s.project_id, lower(s.host), coalesce(s.ip::text, ''), coalesce(s.icon_sha256, ''),
-       coalesce(s.cert_sha256, ''), coalesce(s.final_host, ''), s.tech,
+       coalesce(s.cert_sha256, ''), coalesce(s.cert_org, ''), coalesce(s.final_host, ''),
+       s.tech, s.api_hosts, coalesce(s.body_hash, ''), coalesce(s.cookie_names, '[]'::jsonb),
+       coalesce(s.js_frameworks, '[]'::jsonb),
        (SELECT rr.id FROM raw_records rr WHERE rr.site_id = s.id ORDER BY rr.observed_at DESC LIMIT 1)
   FROM sites s
  WHERE ($1 = 0 OR s.project_id = $1)`, projectID)
@@ -118,20 +150,37 @@ SELECT s.id, s.project_id, lower(s.host), coalesce(s.ip::text, ''), coalesce(s.i
 	sites := make([]relationSite, 0, 256)
 	for rows.Next() {
 		var s relationSite
-		var tech []byte
+		var tech, apiHosts, cookieNames, jsFrameworks []byte
 		if err := rows.Scan(&s.ID, &s.ProjectID, &s.Host, &s.IP, &s.IconSHA256,
-			&s.CertSHA256, &s.FinalHost, &tech, &s.RecordID); err != nil {
+			&s.CertSHA256, &s.CertOrg, &s.FinalHost, &tech, &apiHosts, &s.BodyHash,
+			&cookieNames, &jsFrameworks, &s.RecordID); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if len(tech) > 0 {
 			_ = json.Unmarshal(tech, &s.Tech)
 		}
+		if len(apiHosts) > 0 {
+			_ = json.Unmarshal(apiHosts, &s.APIHosts)
+		}
+		if len(cookieNames) > 0 {
+			_ = json.Unmarshal(cookieNames, &s.CookieNames)
+		}
+		if len(jsFrameworks) > 0 {
+			_ = json.Unmarshal(jsFrameworks, &s.JSFrameworks)
+		}
 		sites = append(sites, s)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	icpOwners, err := r.loadICPOwners(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if len(icpOwners) > 0 {
+		applyICPOwners(sites, icpOwners)
 	}
 
 	pairs := buildRelationPairs(sites)
@@ -179,6 +228,90 @@ VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, relationID, *s.RecordID, p.Type+" evi
 	return stats, nil
 }
 
+// loadICPOwners 读取项目内的 ICP 备案快照，按域名整理主办单位与负责人。
+// 同一个域名可能出现在多次查询快照里：后查到的非空字段覆盖旧值，空值不覆盖。
+func (r *relationRepo) loadICPOwners(ctx context.Context, projectID int64) (map[string]icpOwner, error) {
+	rows, err := r.r.pool.Query(ctx, `
+SELECT lower(btrim(domain)), lower(btrim(unit_name)), lower(btrim(leader_name))
+  FROM icp_filings
+ WHERE ($1 = 0 OR project_id = $1) AND btrim(domain) <> ''`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]icpOwner{}
+	for rows.Next() {
+		var domain, unit, person string
+		if err := rows.Scan(&domain, &unit, &person); err != nil {
+			return nil, err
+		}
+		domain = normalizeICPOwnerDomain(domain)
+		if domain == "" {
+			continue
+		}
+		cur := out[domain]
+		if u := normalizeICPUnit(unit); u != "" {
+			cur.Unit = u
+		}
+		if p := normalizePersonName(person); p != "" {
+			cur.Person = p
+		}
+		if cur.Unit != "" || cur.Person != "" {
+			out[domain] = cur
+		}
+	}
+	return out, rows.Err()
+}
+
+func normalizeICPUnit(unit string) string {
+	u := normalizeOrg(unit)
+	switch u {
+	case "", "-", "—", "--", "无", "暂无", "未知", "不详", "none", "null", "n/a", "na":
+		return ""
+	}
+	return u
+}
+
+func normalizeICPOwnerDomain(d string) string {
+	d = strings.ToLower(strings.TrimSpace(d))
+	d = strings.TrimPrefix(d, "www.")
+	d = strings.TrimSuffix(d, ".")
+	return d
+}
+
+// normalizePersonName 归一化负责人姓名；占位符与单字姓名（误抽）不参与人员同源。
+func normalizePersonName(name string) string {
+	n := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(name)), " "))
+	switch n {
+	case "", "-", "—", "--", "无", "暂无", "未知", "不详", "none", "null", "n/a", "na":
+		return ""
+	}
+	if len([]rune(n)) < 2 {
+		return ""
+	}
+	return n
+}
+
+// applyICPOwners 把 ICP 备案归属按最长后缀匹配到站点 host 上。
+// 例：备案 domain=example.com 可匹配 api.example.com；同时存在 a.example.com 的备案时优先更长的。
+func applyICPOwners(sites []relationSite, owners map[string]icpOwner) {
+	for i := range sites {
+		host := normalizeICPOwnerDomain(sites[i].Host)
+		for host != "" {
+			if owner, ok := owners[host]; ok {
+				sites[i].ICPUnit = owner.Unit
+				sites[i].ICPPerson = owner.Person
+				break
+			}
+			idx := strings.Index(host, ".")
+			if idx < 0 {
+				break
+			}
+			host = host[idx+1:]
+		}
+	}
+}
+
 func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 
 // buildRelationPairs 是纯函数：给定站点快照产出关系边。
@@ -186,12 +319,15 @@ func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 func buildRelationPairs(sites []relationSite) []relationPair {
 	out := make([]relationPair, 0)
 	seen := map[string]bool{}
-	add := func(typ, key string, group []relationSite, confidence float64) {
+	addCapped := func(typ, key string, group []relationSite, confidence float64, maxGroup int) {
 		if len(group) < 2 {
 			return
 		}
 		sort.Slice(group, func(i, j int) bool { return group[i].ID < group[j].ID })
-		if len(group) > maxRelationGroup {
+		if len(group) > maxGroup {
+			if maxGroup != maxRelationGroup {
+				return
+			}
 			group = group[:maxRelationGroup]
 		}
 		hub := group[0]
@@ -211,12 +347,21 @@ func buildRelationPairs(sites []relationSite) []relationPair {
 			out = append(out, relationPair{Type: typ, Key: key, Left: left, Right: right, Confidence: confidence})
 		}
 	}
+	add := func(typ, key string, group []relationSite, confidence float64) {
+		addCapped(typ, key, group, confidence, maxRelationGroup)
+	}
 
 	byIP := map[string][]relationSite{}
 	byIcon := map[string][]relationSite{}
 	byTech := map[string][]relationSite{}
 	byCert := map[string][]relationSite{}
 	byCSeg := map[string][]relationSite{}
+	byCertOrg := map[string][]relationSite{}
+	byBody := map[string][]relationSite{}
+	byCookie := map[string][]relationSite{}
+	byJS := map[string][]relationSite{}
+	byICPUnit := map[string][]relationSite{}
+	byPerson := map[string][]relationSite{}
 	byHost := map[int64]map[string]relationSite{}
 
 	for _, s := range sites {
@@ -237,6 +382,10 @@ func buildRelationPairs(sites []relationSite) []relationPair {
 			k := fmt.Sprintf("%d|%s", s.ProjectID, s.CertSHA256)
 			byCert[k] = append(byCert[k], s)
 		}
+		if org := normalizeOrg(s.CertOrg); org != "" {
+			k := fmt.Sprintf("%d|%s", s.ProjectID, org)
+			byCertOrg[k] = append(byCertOrg[k], s)
+		}
 		for _, t := range s.Tech {
 			t = strings.ToLower(strings.TrimSpace(t))
 			if t == "" {
@@ -244,6 +393,26 @@ func buildRelationPairs(sites []relationSite) []relationPair {
 			}
 			k := fmt.Sprintf("%d|%s", s.ProjectID, t)
 			byTech[k] = append(byTech[k], s)
+		}
+		if bh := strings.ToLower(strings.TrimSpace(s.BodyHash)); bh != "" {
+			k := fmt.Sprintf("%d|%s", s.ProjectID, bh)
+			byBody[k] = append(byBody[k], s)
+		}
+		if sig := normalizedNameSet(s.CookieNames); sig != "" {
+			k := fmt.Sprintf("%d|%s", s.ProjectID, sig)
+			byCookie[k] = append(byCookie[k], s)
+		}
+		if sig := normalizedNameSet(s.JSFrameworks); sig != "" {
+			k := fmt.Sprintf("%d|%s", s.ProjectID, sig)
+			byJS[k] = append(byJS[k], s)
+		}
+		if unit := normalizeICPUnit(s.ICPUnit); unit != "" {
+			k := fmt.Sprintf("%d|%s", s.ProjectID, unit)
+			byICPUnit[k] = append(byICPUnit[k], s)
+		}
+		if person := normalizePersonName(s.ICPPerson); person != "" {
+			k := fmt.Sprintf("%d|%s", s.ProjectID, person)
+			byPerson[k] = append(byPerson[k], s)
 		}
 		if byHost[s.ProjectID] == nil {
 			byHost[s.ProjectID] = map[string]relationSite{}
@@ -264,7 +433,25 @@ func buildRelationPairs(sites []relationSite) []relationPair {
 		add("same_icon", strings.SplitN(k, "|", 2)[1], g, 0.8)
 	}
 	for k, g := range byTech {
-		add("same_fp", strings.SplitN(k, "|", 2)[1], g, 0.6)
+		addCapped("same_fp", strings.SplitN(k, "|", 2)[1], g, 0.6, maxRelationFPGroup)
+	}
+	for k, g := range byCertOrg {
+		add("same_cert_org", strings.SplitN(k, "|", 2)[1], g, 0.85)
+	}
+	for k, g := range byBody {
+		addCapped("same_body", strings.SplitN(k, "|", 2)[1], g, 0.55, maxRelationFPGroup)
+	}
+	for k, g := range byCookie {
+		addCapped("same_cookie", strings.SplitN(k, "|", 2)[1], g, 0.6, maxRelationFPGroup)
+	}
+	for k, g := range byJS {
+		addCapped("same_js", strings.SplitN(k, "|", 2)[1], g, 0.55, maxRelationFPGroup)
+	}
+	for k, g := range byICPUnit {
+		add("same_icp_owner", strings.SplitN(k, "|", 2)[1], g, 0.8)
+	}
+	for k, g := range byPerson {
+		addCapped("same_person", strings.SplitN(k, "|", 2)[1], g, 0.85, maxRelationFPGroup)
 	}
 
 	// redirect：A 的落地页是 B 的 host。每个源站各自成边（多个源跳同一目标时
@@ -275,6 +462,31 @@ func buildRelationPairs(sites []relationSite) []relationPair {
 		}
 		if dst, ok := byHost[s.ProjectID][s.FinalHost]; ok && dst.ID != s.ID {
 			add("redirect", s.FinalHost, []relationSite{s, dst}, 0.7)
+		}
+	}
+
+	// api_ref：A 的 JS/指纹里引用了项目内站点 B 的 host（跨站 API 归属线索）。
+	for _, s := range sites {
+		for _, raw := range s.APIHosts {
+			h := strings.TrimSpace(strings.ToLower(raw))
+			if h == "" || h == s.Host {
+				continue
+			}
+			if dst, ok := byHost[s.ProjectID][h]; ok && dst.ID != s.ID {
+				add("api_ref", h, []relationSite{s, dst}, 0.75)
+			}
+		}
+	}
+
+	// env_sibling：测试/预发/灰度域名的"去环境标记"同名正式站点。
+	// 只在正式站点也存在于项目内时建边，不跨项目、不向外猜域。
+	for _, s := range sites {
+		sib := envHostSibling(s.Host)
+		if sib == "" || sib == s.Host {
+			continue
+		}
+		if dst, ok := byHost[s.ProjectID][sib]; ok && dst.ID != s.ID {
+			add("env_sibling", sib, []relationSite{s, dst}, 0.65)
 		}
 	}
 
@@ -296,6 +508,102 @@ func buildRelationPairs(sites []relationSite) []relationPair {
 		}
 	}
 	return out
+}
+
+// normalizeOrg 归一化证书组织名，用于同组织建边。
+func normalizeOrg(org string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(org)), " "))
+}
+
+// normalizedNameSet 返回排序、去空白、小写化后的名字集合签名。
+func normalizedNameSet(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if n == "" {
+			continue
+		}
+		if _, dup := seen[n]; dup {
+			continue
+		}
+		seen[n] = struct{}{}
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// relationEnvMarkers 与 wih 的环境域名标记保持一致（避免 repo 依赖 recon 包）。
+var relationEnvMarkers = map[string]struct{}{
+	"test": {}, "dev": {}, "staging": {}, "stage": {}, "uat": {}, "pre": {},
+	"preprod": {}, "gray": {}, "grey": {}, "sit": {}, "beta": {}, "qa": {},
+	"demo": {}, "internal": {}, "sandbox": {}, "mock": {},
+}
+
+func envMarkerToken(tok string) bool {
+	if _, ok := relationEnvMarkers[tok]; ok {
+		return true
+	}
+	for marker := range relationEnvMarkers {
+		if strings.HasPrefix(tok, marker) && len(tok) > len(marker) {
+			rest := tok[len(marker):]
+			allDigit := true
+			for _, r := range rest {
+				if r < '0' || r > '9' {
+					allDigit = false
+					break
+				}
+			}
+			if allDigit {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// envHostSibling 去掉 host 标签里的环境标记词，得到同名正式域名。
+// 例：test-api.example.com → api.example.com；api-uat.example.com → api.example.com；
+// test.example.com → example.com。没有环境标记时返回空串。
+func envHostSibling(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return ""
+	}
+	labels := strings.Split(host, ".")
+	changed := false
+	out := make([]string, 0, len(labels))
+	for _, label := range labels {
+		parts := strings.FieldsFunc(label, func(r rune) bool { return r == '-' || r == '_' })
+		if len(parts) <= 1 {
+			if envMarkerToken(label) {
+				changed = true
+				continue
+			}
+			out = append(out, label)
+			continue
+		}
+		kept := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if envMarkerToken(p) {
+				changed = true
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if len(kept) == 0 {
+			continue // 整个标签就是环境词（如 test.example.com），去掉该标签
+		}
+		out = append(out, strings.Join(kept, "-"))
+	}
+	if !changed || len(out) < 2 {
+		return ""
+	}
+	return strings.Join(out, ".")
 }
 
 func (r *relationRepo) List(ctx context.Context, projectID int64, typ string, limit int) (*RelationGraph, error) {

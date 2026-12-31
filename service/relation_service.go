@@ -79,6 +79,16 @@ func (s *RelationService) Graph(ctx context.Context, projectID int64, typ string
 	return r.List(ctx, projectID, typ, limit)
 }
 
+// AttackPaths 基于当前关系图谱生成“边缘入口 → 核心资产”的攻击路径建议。
+// 路径为启发式优先级推荐，不是已证实的攻击链。
+func (s *RelationService) AttackPaths(ctx context.Context, projectID int64, limit int) ([]repo.AttackPath, error) {
+	graph, err := s.Graph(ctx, projectID, "", 5000)
+	if err != nil {
+		return nil, err
+	}
+	return repo.BuildAttackPaths(graph.Nodes, graph.Edges, limit), nil
+}
+
 func (s *RelationService) Status(ctx context.Context, projectID int64) (*repo.RelationIndexStatus, error) {
 	r, err := s.repo()
 	if err != nil {

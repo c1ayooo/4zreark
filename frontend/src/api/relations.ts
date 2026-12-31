@@ -29,6 +29,14 @@ export const relationTypeLabel: Record<string, string> = {
   same_c_segment: '同 C 段',
   redirect: '跳转关系',
   cname: 'CNAME',
+  api_ref: 'API 引用',
+  same_cert_org: '同证书组织',
+  env_sibling: '环境兄弟域',
+  same_body: '同响应体',
+  same_cookie: '同 Cookie 集',
+  same_js: '同 JS 框架',
+  same_icp_owner: '同 ICP 主体',
+  same_person: '同 ICP 负责人',
 }
 
 // 边类型配色：明暗两套主题都可读的中饱和度色；图例/画布/抽屉共用。
@@ -41,6 +49,14 @@ export const relationTypeColor: Record<string, string> = {
   same_c_segment: '#eab308',
   redirect: '#ec4899',
   cname: '#64748b',
+  api_ref: '#14b8a6',
+  same_cert_org: '#f43f5e',
+  env_sibling: '#a855f7',
+  same_body: '#84cc16',
+  same_cookie: '#f59e0b',
+  same_js: '#38bdf8',
+  same_icp_owner: '#0d9488',
+  same_person: '#d946ef',
 }
 
 export const eventTypeLabel: Record<string, string> = {
@@ -132,6 +148,32 @@ export interface RelationIndexStatus {
   sites: number
 }
 
+/** 攻击路径上的一跳（关系边） */
+export interface AttackPathStep {
+  relation_id: number
+  type: string
+  key: string
+  confidence: number
+  from: RelationNode
+  to: RelationNode
+}
+
+/** 攻击路径建议：边缘入口 → 核心资产的启发式优先级推荐 */
+export interface AttackPath {
+  id: string
+  from: RelationNode
+  to: RelationNode
+  steps: AttackPathStep[]
+  score: number
+  priority: 'high' | 'medium' | 'low' | string
+  reasons: string[]
+}
+
+export interface AttackPathResult {
+  items: AttackPath[]
+  total: number
+}
+
 export const relationApi = {
   /** 图谱。type 可选：domain_parent / same_ip / same_cert / same_icon / same_fp / same_c_segment / redirect 之一 */
   list: (params: { project_id?: number; type?: string; limit?: number } = {}) =>
@@ -153,5 +195,14 @@ export const relationApi = {
   edgeEvidence: (relationId: number) =>
     api.get<unknown, ApiResponse<{ evidence: RelationEvidenceItem[] }>>('/relations/evidence', {
       params: { relation_id: relationId },
+    }),
+
+  /** 攻击路径推荐（边缘入口 → 核心资产，启发式建议） */
+  attackPaths: (params: { project_id?: number; limit?: number } = {}) =>
+    api.get<unknown, ApiResponse<AttackPathResult>>('/relations/attack-paths', {
+      params: {
+        project_id: params.project_id || undefined,
+        limit: params.limit || undefined,
+      },
     }),
 }

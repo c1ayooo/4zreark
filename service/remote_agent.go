@@ -34,6 +34,8 @@ type agentCommand struct {
 	// 指令下发；worker 不连库，这是唯一通道）。含 SOCKS 凭据：只进内存里的任务 ctx，
 	// 绝不落盘、不进日志。
 	Egress string `json:"egress,omitempty"`
+	// MaxTasks 只在 hello_ack/heartbeat_ack 出现：平台节点管理页维护的并发上限。
+	MaxTasks int `json:"max_tasks,omitempty"`
 }
 
 type agentMessage struct {
@@ -183,8 +185,15 @@ func (a *RemoteAgent) connectAndServe(ctx context.Context) error {
 				a.executor.SetIdentity(msg.NodeID, a.cfg.Name)
 				log.Printf("[RemoteAgent] 平台节点 ID=%s", msg.NodeID)
 			}
+			if msg.MaxTasks > 0 {
+				a.executor.SetMaxTasks(msg.MaxTasks)
+			}
 			a.maybeSyncTools(msg.ToolsHash)
 		case "heartbeat_ack":
+			// 节点管理页改的并发上限随心跳回显，agent 侧执行器在线生效。
+			if msg.MaxTasks > 0 {
+				a.executor.SetMaxTasks(msg.MaxTasks)
+			}
 			if msg.Status == string(models.NodeStatusDisabled) {
 				a.executor.SetPaused(true)
 			} else {

@@ -190,14 +190,25 @@ func (m *JSAuditModule) ModuleRun() error {
 				m.mu.Unlock()
 				// restoreSourceMap 内部自己持 m.mu——绝不能在持锁状态下调用
 				//（Mutex 不可重入，否则 fetch goroutine 死锁、任务永久卡 running）。
-				restored := m.restoreSourceMap(workDir, u, filepath.Join(workDir, name))
+				restored, restoredSrc := m.restoreSourceMapWithContents(workDir, u, filepath.Join(workDir, name))
 				if restored > 0 {
 					m.Logf("info", "%s source map 还原 %d 个源文件进审计", u, restored)
 				}
 				// 接口候选随事件发给下游 WIH（只发提取结果，不转发 JS 本体，
-				// 与密钥检测共用这一次下载）。
+				// 与密钥检测共用这一次下载）。还原出的源文件同样要送提取：
+				// 业务源码里的 fetch/axios 调用往往不在压缩后的 bundle 字面量里，
+				// 只扫 bundle 会漏掉大量接口。
 				if m.emitEndpoints {
 					m.emitEndpointCandidates(u, body)
+				}
+				// C 端→B 端权限线索：不依赖 WIH 是否开启，纯词法提取后独立发事件，
+				// 由执行器落结果并把 admin_host 回流候选池（人工确认，不自动探测）。
+				m.emitAuthHints(u, body)
+				for _, src := range restoredSrc {
+					if m.emitEndpoints {
+						m.emitEndpointCandidates(u, src.content)
+					}
+					m.emitAuthHints(u, src.content)
 				}
 			}(rawURL)
 		}
@@ -301,14 +312,41 @@ func (m *JSAuditModule) emitEndpointCandidates(jsURL string, body []byte) {
 		return
 	}
 	cands := wih.ExtractEndpoints(jsURL, string(body))
-	if len(cands) == 0 {
+	// 前端路由表（path/to/redirect 配置）与 API 路径同属"读出来的目录"：
+	// 与词法候选合并后统一交给 WIH 受控探测。
+	cands = append(cands, wih.ExtractSPARoutes(jsURL, string(body))...)
+	envHosts := wih.ExtractEnvHosts(jsURL, string(body))
+	if len(cands) == 0 && len(envHosts) == 0 {
 		return
 	}
+	seen := make(map[string]struct{}, len(cands))
 	paths := make([]string, 0, len(cands))
 	for _, c := range cands {
+		if _, dup := seen[c.Path]; dup {
+			continue
+		}
+		seen[c.Path] = struct{}{}
 		paths = append(paths, c.Path)
 	}
-	m.forward(JSEndpoints{Target: jsURL, Endpoints: paths})
+	m.forward(JSEndpoints{Target: jsURL, Endpoints: paths, EnvHosts: envHosts})
+}
+
+// emitAuthHints 把 JS/HTML 中的角色/权限字段、管理端路径与推导出的同根
+// B 端子域候选作为线索事件发给下游。纯词法提取：不执行 JS、不探测、
+// 不自动把候选加入授权范围；执行器只登记 scan_results 并回流候选池。
+func (m *JSAuditModule) emitAuthHints(jsURL string, body []byte) {
+	if len(body) == 0 {
+		return
+	}
+	hints := wih.ExtractBEndHints(jsURL, string(body))
+	if len(hints) == 0 {
+		return
+	}
+	out := make([]JSAuthHint, 0, len(hints))
+	for _, h := range hints {
+		out = append(out, JSAuthHint{Kind: h.Kind, Value: h.Value, Evidence: h.Evidence})
+	}
+	m.forward(JSAuthHintResult{Target: jsURL, Hints: out})
 }
 
 // sourcemap 还原的限额：单个 map 的还原源文件数、全局还原文件总数。
@@ -320,14 +358,28 @@ const (
 	sourcemapMaxSourcePathLogs = 10
 )
 
+// restoredSource 是一条从 source map 还原出来的原始源码（内存副本用于
+// 接口候选提取，落盘副本供密钥审计使用）。
+type restoredSource struct {
+	path    string
+	content []byte
+}
+
 // restoreSourceMap 尝试还原 JS 产物对应的 source map 原始源码并落盘进
 // workDir，与 JS 一起被 nuclei 审计。返回还原的源文件数。
 // 两条发现路径：JS 尾部 sourceMappingURL 注释（含 data URI 内联）；
 // 注释缺席时探测同路径 .map（部分构建产物不写注释但 map 一起部署了）。
 func (m *JSAuditModule) restoreSourceMap(workDir, jsURL, localPath string) int {
+	n, _ := m.restoreSourceMapWithContents(workDir, jsURL, localPath)
+	return n
+}
+
+// restoreSourceMapWithContents 与 restoreSourceMap 相同，并返回本次新还原
+// 源文件的内容副本（供调用方在释放锁之后送接口候选提取）。
+func (m *JSAuditModule) restoreSourceMapWithContents(workDir, jsURL, localPath string) (int, []restoredSource) {
 	data, err := os.ReadFile(localPath)
 	if err != nil || len(data) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	ref := sourcemap.ExtractSourceMappingURL(string(data))
@@ -336,13 +388,13 @@ func (m *JSAuditModule) restoreSourceMap(workDir, jsURL, localPath string) int {
 		mapData = m.probeAdjacentMap(jsURL)
 	}
 	if mapData == nil {
-		return 0
+		return 0, nil
 	}
 
 	sm, err := sourcemap.Parse(mapData)
 	if err != nil {
 		log.Printf("[%s] %s source map 解析失败: %v", m.name, jsURL, err)
-		return 0
+		return 0, nil
 	}
 
 	restored := sm.Restore()
@@ -357,18 +409,19 @@ func (m *JSAuditModule) restoreSourceMap(workDir, jsURL, localPath string) int {
 			log.Printf("[%s] %s source map 无源码内容，但泄露 %d 个源路径: %s...",
 				m.name, jsURL, len(paths), strings.Join(preview, ", "))
 		}
-		return 0
+		return 0, nil
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.restoredTotal >= sourcemapMaxRestoredTotal {
-		return 0
+		return 0, nil
 	}
 
 	h := sha1.Sum([]byte(jsURL))
 	prefix := hex.EncodeToString(h[:8])
 	count := 0
+	contents := make([]restoredSource, 0, len(restored))
 	for _, r := range restored {
 		if count >= sourcemapMaxRestoredPerMap || m.restoredTotal >= sourcemapMaxRestoredTotal {
 			break
@@ -385,10 +438,11 @@ func (m *JSAuditModule) restoreSourceMap(workDir, jsURL, localPath string) int {
 		}
 		// 命中线索带源路径：JS URL + 还原文件在源码树里的位置。
 		m.files[name] = jsURL + " [source: " + r.Path + "]"
+		contents = append(contents, restoredSource{path: r.Path, content: []byte(r.Content)})
 		count++
 		m.restoredTotal++
 	}
-	return count
+	return count, contents
 }
 
 // fetchInlineOrRemoteMap 处理 sourceMappingURL 引用：data URI 直接解码，

@@ -27,6 +27,13 @@ type soft404Signature struct {
 	title       string
 	contentType string
 	bodyLen     int64
+	// 归属判定辅助：响应头与正文前 8KB（仅用于识别 Web 服务器/应用框架/网关/WAF，
+	// 不参与软 404 基线比较）。
+	server     string
+	powered    string
+	via        string
+	cfRay      string
+	bodySample string
 }
 
 type soft404Filter struct {
@@ -231,12 +238,9 @@ func firstNonEmptyString(values ...string) string {
 	return ""
 }
 
-// UniformSoft404 报告 origin 是否对任意路径都返回一致响应（统一错误页/
-// 全站 200 同页/WAF 挑战页/网关错误页）。复用软 404 基线探测：2 个以上
-// 随机路径的状态/标题/正文长度一致即判定为真——成功形态与错误态统一响应
-// （soft404ErrorStatuses）都算。
-// 目录扫描/文件探测开始前调用：为真时整站早退——继续爆破只会得到一屏相同
-// 的假命中（事后过滤也能剔，但省下的是整轮扫描的时间与流量）。
+// UniformSoft404 报告 origin 是否应整站跳过路径扫描：委托给 ClassifyOrigin，
+// 统一 2xx/3xx/401/403/错误页均为真；统一原生 404（可扫）为假。
+// 判定细节与分类原因见 origin_verdict.go；新代码应直接用 ClassifyOrigin 拿完整 verdict。
 func UniformSoft404(ctx context.Context, origin string, client *http.Client) bool {
-	return buildSoft404Signature(ctx, origin, client) != nil
+	return ClassifyOrigin(ctx, origin, client).SkipDirScan()
 }

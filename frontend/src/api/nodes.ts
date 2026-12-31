@@ -13,6 +13,7 @@ interface BackendPaginatedResponse<T> {
 // Transform backend node to frontend format
 const transformNode = (n: Record<string, unknown>): ScannerNode => {
   const systemInfo = (n.system_info as Record<string, unknown>) || {}
+  const rawProfile = (n.scan_profile as Record<string, unknown>) || null
   return {
     id: n.id as string,
     nodeId: (n.node_id as string) || '',
@@ -30,6 +31,29 @@ const transformNode = (n: Record<string, unknown>): ScannerNode => {
     currentTasks: (n.current_tasks as number) || 0,
     cpuUsage: Number(systemInfo.cpu_usage) || 0,
     memoryUsage: Number(systemInfo.memory_usage) || 0,
+    cpuCores: Number(systemInfo.cpu_cores) || 0,
+    os: (systemInfo.os as string) || '',
+    arch: (systemInfo.arch as string) || '',
+    memoryTotal: Number(systemInfo.memory_total) || 0,
+    memoryAvailable: Number(systemInfo.memory_available) || 0,
+    load1: Number(systemInfo.load1) || 0,
+    load5: Number(systemInfo.load5) || 0,
+    load15: Number(systemInfo.load15) || 0,
+    scanProfile: rawProfile && rawProfile.tier
+      ? {
+          tier: String(rawProfile.tier),
+          ratePerSec: Number(rawProfile.rate_per_sec) || 0,
+          targetDelayMs: Number(rawProfile.target_delay_ms) || 0,
+          moduleConcurrency: Number(rawProfile.module_concurrency) || 0,
+          hostConcurrency: Number(rawProfile.host_concurrency) || 0,
+          toolProcessLimit: Number(rawProfile.tool_process_limit) || 0,
+          toolThreads: Number(rawProfile.tool_threads) || 0,
+          fingerprintConcurrency: Number(rawProfile.fingerprint_concurrency) || 0,
+          fingerprintDelayMs: Number(rawProfile.fingerprint_delay_ms) || 0,
+          portMode: String(rawProfile.port_mode || ''),
+          reason: String(rawProfile.reason || ''),
+        }
+      : undefined,
     version: (n.version as string) || 'dev',
     lastHeartbeat: (n.last_heartbeat as string) || '',
     registeredAt: (n.created_at as string) || '',
@@ -70,9 +94,34 @@ export interface ScannerNode {
   currentTasks: number
   cpuUsage: number
   memoryUsage: number
+  /** 节点上报的硬件画像（用于解释自适应扫描力度） */
+  cpuCores: number
+  os: string
+  arch: string
+  memoryTotal: number
+  memoryAvailable: number
+  load1: number
+  load5: number
+  load15: number
+  /** 服务端按 硬件/负载/并发槽位 推导出的自适应扫描画像 */
+  scanProfile?: NodeScanProfile
   version: string
   lastHeartbeat: string
   registeredAt: string
+}
+
+export interface NodeScanProfile {
+  tier: string
+  ratePerSec: number
+  targetDelayMs: number
+  moduleConcurrency: number
+  hostConcurrency: number
+  toolProcessLimit: number
+  toolThreads: number
+  fingerprintConcurrency: number
+  fingerprintDelayMs: number
+  portMode: string
+  reason: string
 }
 
 export interface NodeUpdateInput {

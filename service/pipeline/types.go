@@ -3,6 +3,7 @@ package pipeline
 import (
 	"time"
 
+	"github.com/c1ayooo/4zreark/internal/recon/devfinger"
 	reconsub "github.com/c1ayooo/4zreark/internal/recon/subdomain"
 )
 
@@ -97,6 +98,10 @@ type AssetHttp struct {
 	// BodyLength 响应体字节长度：catch-all 去噪按「长度数量级」分桶比较用，
 	// 与基线探针的观测同口径。
 	BodyLength int64 `json:"body_length,omitempty"`
+	// DevFindings 二开特征证据（自研头/组织包名/调试错误页/API 错误信封/
+	// 微前端标记），由 internal/recon/devfinger 纯静态提取；对应 token
+	// 已追加进 Technologies（dev: 前缀）。
+	DevFindings []devfinger.Finding `json:"dev_findings,omitempty"`
 	// InfraOnly 仅命中基础设施类指纹（CDN/WAF/网关，internal/infrafp 词表），
 	// 无业务指纹：catch-all 去噪不做业务特赦，也不作为业务站点凭据。
 	InfraOnly bool `json:"infra_only,omitempty"`
@@ -133,8 +138,24 @@ type UrlResult struct {
 // 候选已按 JS 来源归一化为同源绝对路径；WIH 消费时只做受控探测，
 // 不再重新抓取这批 JS——此前瀑布展开与 JS 审计各抓一遍同一文件。
 type JSEndpoints struct {
-	Target    string   `json:"target"`    // 站点目标（JS 产物 URL）
-	Endpoints []string `json:"endpoints"` // 同源绝对路径（去重、去 query）
+	Target    string   `json:"target"`              // 站点目标（JS 产物 URL）
+	Endpoints []string `json:"endpoints"`           // 同源绝对路径（去重、去 query）
+	EnvHosts  []string `json:"env_hosts,omitempty"` // JS 中残留的测试/预发/灰度等环境 origin（只登记不探测）
+}
+
+// JSAuthHint JS 中提取到的 C 端→B 端权限/管理端线索（JSAudit 模块产出）。
+// 纯词法提取：不执行 JS、不发起探测；admin_host 只作候选回流（人工确认），
+// 不自动进入授权范围或扫描范围。
+type JSAuthHint struct {
+	Kind     string `json:"kind"`               // role_field / admin_path / admin_host
+	Value    string `json:"value"`              // 字段名 / 路径 / 同根 B 端子域候选
+	Evidence string `json:"evidence,omitempty"` // 来源上下文截断窗口
+}
+
+// JSAuthHintResult JS 权限线索结果。
+type JSAuthHintResult struct {
+	Target string       `json:"target"` // JS 产物 URL
+	Hints  []JSAuthHint `json:"hints"`  // 线索列表
 }
 
 // SensitiveInfoResult 敏感信息检测结果
@@ -212,6 +233,26 @@ type VulnResult struct {
 	ExtractInfo map[string]string `json:"extract_info,omitempty"`
 	Source      string            `json:"source"` // nuclei, custom
 	Timestamp   time.Time         `json:"timestamp"`
+}
+
+// SiteVerdictResult 站点抗扫形态判定（DirScan 前置探测产出）：
+// 把「这个 origin 对随机路径返回什么」作为站点级字段透传给执行器，
+// 由执行器落 sites.soft404_verdict 与 scan_results。Class 取值见
+// scanner/webscan.ClassifyOrigin（normal/native_404/soft_200/uniform_403 等）。
+type SiteVerdictResult struct {
+	Origin      string `json:"origin"`
+	Host        string `json:"host"`
+	Class       string `json:"class"`
+	Status      int    `json:"status,omitempty"`
+	Title       string `json:"title,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	BodyLen     int64  `json:"body_len,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Scannable   bool   `json:"scannable"`
+	Probes      int    `json:"probes"`
+	Owner       string `json:"owner,omitempty"`
+	Layer       string `json:"layer,omitempty"`
+	Server      string `json:"server,omitempty"`
 }
 
 // PipelineStats 流水线统计信息

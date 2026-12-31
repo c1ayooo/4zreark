@@ -214,6 +214,7 @@ func (s *NodeService) GetNodeByID(nodeID string) (*models.ScannerNode, error) {
 
 	if repo.ValidID(nodeID) {
 		if node, err := store.GetByID(ctx, nodeID); err == nil {
+			hydrateNodeScanProfile(node)
 			return node, nil
 		}
 	}
@@ -224,6 +225,7 @@ func (s *NodeService) GetNodeByID(nodeID string) (*models.ScannerNode, error) {
 		}
 		return nil, errors.New("查询节点失败")
 	}
+	hydrateNodeScanProfile(node)
 	return node, nil
 }
 
@@ -240,7 +242,19 @@ func (s *NodeService) ListNodes(nodeType, status string, page, pageSize int) ([]
 	if err != nil {
 		return nil, 0, errors.New("查询节点列表失败")
 	}
+	for _, node := range nodes {
+		hydrateNodeScanProfile(node)
+	}
 	return nodes, total, nil
+}
+
+// hydrateNodeScanProfile 按节点当前系统信息推导自适应扫描画像（开关关闭时不展示）。
+func hydrateNodeScanProfile(node *models.ScannerNode) {
+	if node == nil || !AutoProfileEnabled() {
+		return
+	}
+	p := DeriveScanProfile(node.SystemInfo, node.CurrentTasks, node.MaxTasks, nil)
+	node.ScanProfile = &p
 }
 
 // resolveID 把「主键或 node_id」统一成主键 hex。

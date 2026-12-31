@@ -27,6 +27,10 @@ func (h *ResultHandler) GetTaskResults(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
 	search := c.Query("search")
 	statusCode, _ := strconv.Atoi(c.DefaultQuery("status_code", "0")) // 状态码筛选
+	// source：逗号分隔的来源过滤（接口探测 wih / JS 线索 js_env_host,js_auth_hint）；
+	// has：要求 data 中存在指定非空数组字段（二开特征 dev_findings）。均为可选。
+	source := c.Query("source")
+	hasArray := c.Query("has")
 
 	if page < 1 {
 		page = 1
@@ -35,7 +39,7 @@ func (h *ResultHandler) GetTaskResults(c *gin.Context) {
 		pageSize = 20
 	}
 
-	results, total, err := h.resultService.GetResultsByTask(taskID, resultType, page, pageSize, search, statusCode)
+	results, total, err := h.resultService.GetResultsByTaskFiltered(taskID, resultType, page, pageSize, search, statusCode, source, hasArray)
 	if err != nil {
 		utils.Error(c, 500, "获取结果失败: "+err.Error())
 		return

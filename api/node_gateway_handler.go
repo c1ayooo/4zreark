@@ -332,6 +332,27 @@ func (h *NodeGatewayHandler) PostResults(c *gin.Context) {
 	} else if n > 0 {
 		log.Printf("[gateway] 历史解析入库 task=%s: %d 条", taskID, n)
 	}
+	// 站点抗扫形态判定回流到 sites.soft404_verdict：worker 不连库，站点级
+	// 字段只能靠结果行搭回 master 落库。幂等，后到的判定覆盖先到的。
+	if n, verr := service.IngestSiteVerdictsFromResults(task, results); verr != nil {
+		log.Printf("[gateway] 站点抗扫判定入库部分失败 task=%s: %v", taskID, verr)
+	} else if n > 0 {
+		log.Printf("[gateway] 站点抗扫判定入库 task=%s: %d 条", taskID, n)
+	}
+	// JS 残留环境域名回流到候选池（pending，人工确认后才建种子/入资产），
+	// 与直跑执行器同口径（IngestEnvHostCandidatesFromResults）。
+	if n, cerr := service.IngestEnvHostCandidatesFromResults(task, results); cerr != nil {
+		log.Printf("[gateway] JS 环境域名进候选失败 task=%s: %v", taskID, cerr)
+	} else if n > 0 {
+		log.Printf("[gateway] JS 环境域名进候选 task=%s: %d 条", taskID, n)
+	}
+	// C 端→B 端权限线索里推导出的同根 B 端子域候选回流候选池（pending，人工确认），
+	// 与直跑执行器同口径（IngestAuthHintCandidatesFromResults）。
+	if n, aerr := service.IngestAuthHintCandidatesFromResults(task, results); aerr != nil {
+		log.Printf("[gateway] B 端候选进候选池失败 task=%s: %v", taskID, aerr)
+	} else if n > 0 {
+		log.Printf("[gateway] B 端候选进候选池 task=%s: %d 条", taskID, n)
+	}
 	utils.Success(c, gin.H{"saved": inserted + updated, "inserted": inserted, "updated": updated})
 }
 

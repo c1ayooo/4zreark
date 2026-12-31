@@ -598,6 +598,20 @@ func (h *GovernanceHandler) RelationEdgeEvidence(c *gin.Context) {
 	utils.Success(c, gin.H{"evidence": evidence})
 }
 
+// RelationAttackPaths 攻击路径推荐（文章第 13 章）。
+// GET /api/relations/attack-paths?project_id=&limit=
+// 返回“边缘入口 → 核心资产”的启发式路径建议，不是已证实的攻击链。
+func (h *GovernanceHandler) RelationAttackPaths(c *gin.Context) {
+	projectID, _ := strconv.ParseInt(c.Query("project_id"), 10, 64)
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	paths, err := h.relations.AttackPaths(c.Request.Context(), projectID, limit)
+	if err != nil {
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	utils.Success(c, gin.H{"items": paths, "total": len(paths)})
+}
+
 // ReplayResults 把历史 scan_results 回放成 raw_records/sites。
 // POST /api/governance/replay-results?project_id=&limit=
 func (h *GovernanceHandler) ReplayResults(c *gin.Context) {

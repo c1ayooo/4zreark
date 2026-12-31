@@ -70,6 +70,13 @@ type Site struct {
 	// /sites/:id/screenshot 与流水线截图钩子共写）；PNG 实体落 data/screenshots/，
 	// 前端按 GET /site-screenshots/:sha256 经登录态取图；空＝还没截过图。
 	ScreenshotSHA string `json:"screenshot_sha256,omitempty"`
+	// Soft404Verdict 是站点抗扫形态判定（随机路径探针分类 + 是否可扫），
+	// 由 DirScan 模块产出、执行器/节点回流写 sites.soft404_verdict；nil＝未判定过。
+	// 这是站点级字段而非「永远没有的接口」：后续模块与研判直接读它，不再各自探测。
+	Soft404Verdict map[string]any `json:"soft404_verdict,omitempty"`
+	// AliveLevel 站点存活分级（探活/自动存活验证写入）：business/auth_blocked/
+	// app_error/not_found/app_not_ready/unreachable/unknown。
+	AliveLevel string `json:"alive_level,omitempty"`
 	// Endpoints 是站点的全部入口（协议 + 端口）。
 	// 站点按 host 归并，所以 http:80 / https:443 / http:8080 都挂在这一个站点下，
 	// 端口视图只能从这里读，sites.port 只是 https 优先的展示值。
@@ -174,6 +181,8 @@ const siteColumns = `s.id, s.project_id, p.code, p.name, s.host, s.port, s.proto
 	s.icp, s.icp_seen_at,
 	s.starred, coalesce(s.tags, '[]'::jsonb), coalesce(s.note, ''), s.ignored, s.cert_not_after,
 	s.protected_until, coalesce(s.screenshot_sha256, ''),
+	coalesce(s.alive_level, ''),
+	coalesce(s.soft404_verdict::text, ''),
 	coalesce((SELECT jsonb_agg(jsonb_build_object('scheme', e.scheme, 'port', e.port,
 	                                             'status_code', e.status_code) ORDER BY e.port, e.scheme)
 	            FROM site_endpoints e WHERE e.site_id = s.id), '[]'::jsonb),
@@ -184,7 +193,7 @@ const siteColumns = `s.id, s.project_id, p.code, p.name, s.host, s.port, s.proto
 
 func scanSite(scan func(...any) error) (*Site, error) {
 	var s Site
-	var tech, eps, tags []byte
+	var tech, eps, tags, verdict []byte
 	err := scan(&s.ID, &s.ProjectID, &s.ProjectCode, &s.ProjectName, &s.Host, &s.Port,
 		&s.Protocol, &s.Value, &s.URL, &s.IP, &s.HTTPStatus, &s.Title, &s.IconSHA256, &tech,
 		&s.DiscoveryType, &s.State, &s.ConsecutiveFailures, &s.RetryStep, &s.CleanupEligible,
@@ -192,7 +201,7 @@ func scanSite(scan func(...any) error) (*Site, error) {
 		&s.FirstSeen, &s.LastSeen, &s.VerifiedAt, &s.NextVerificationAt, &s.LastHTTPVerifiedAt,
 		&s.Icp, &s.IcpSeenAt,
 		&s.Starred, &tags, &s.Note, &s.Ignored, &s.CertNotAfter, &s.ProtectedUntil,
-		&s.ScreenshotSHA, &eps,
+		&s.ScreenshotSHA, &s.AliveLevel, &verdict, &eps,
 		&s.EndpointCount, &s.RecordCount, &s.FingerprintCount, &s.LastRecordAt)
 	if err != nil {
 		return nil, err
@@ -209,6 +218,9 @@ func scanSite(scan func(...any) error) (*Site, error) {
 	}
 	if s.Tags == nil {
 		s.Tags = []string{}
+	}
+	if len(verdict) > 0 {
+		_ = json.Unmarshal(verdict, &s.Soft404Verdict)
 	}
 	if len(eps) > 0 {
 		_ = json.Unmarshal(eps, &s.Endpoints)

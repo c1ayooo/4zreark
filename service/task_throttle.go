@@ -59,12 +59,47 @@ func applyTaskThrottle(values pipeline.ThrottleValues, override *models.TaskThro
 }
 
 func baseTaskThrottle(config models.TaskConfig) pipeline.ThrottleValues {
+	return baseTaskThrottleWithProfile(config, config.NodeProfile)
+}
+
+// baseTaskThrottleWithProfile 在任务默认值上先应用节点硬件画像（NodeProfile），
+// 再叠加任务级显式字段与运行期 Throttle 覆盖：
+// 运行期 Throttle > 任务显式 RatePerSec/Threads/TargetDelayMs > NodeProfile > 内置默认。
+func baseTaskThrottleWithProfile(config models.TaskConfig, profile *models.ScanProfile) pipeline.ThrottleValues {
 	values := pipeline.ThrottleValues{
 		RatePerSec:        config.RatePerSec,
 		ModuleConcurrency: config.Threads,
 		TargetDelayMs:     config.TargetDelayMs,
 		HostConcurrency:   4,
 		ToolProcessLimit:  2,
+	}
+	if profile != nil {
+		if values.RatePerSec == 0 && profile.RatePerSec > 0 {
+			values.RatePerSec = profile.RatePerSec
+		}
+		if values.TargetDelayMs == 0 && profile.TargetDelayMs > 0 {
+			values.TargetDelayMs = profile.TargetDelayMs
+		}
+		// 注意：任务显式 Threads==0 时此处沿用 profile 的模块并发，
+		// 不再落到 pipeline 的 rate/divisor 推导。
+		if values.ModuleConcurrency == 0 && profile.ModuleConcurrency > 0 {
+			values.ModuleConcurrency = profile.ModuleConcurrency
+		}
+		if profile.HostConcurrency > 0 {
+			values.HostConcurrency = profile.HostConcurrency
+		}
+		if profile.ToolProcessLimit > 0 {
+			values.ToolProcessLimit = profile.ToolProcessLimit
+		}
+		if profile.ToolThreads > 0 {
+			values.ToolThreads = profile.ToolThreads
+		}
+		if profile.FingerprintConcurrency > 0 {
+			values.FingerprintConcurrency = profile.FingerprintConcurrency
+		}
+		if profile.FingerprintDelayMs > 0 {
+			values.FingerprintDelayMs = profile.FingerprintDelayMs
+		}
 	}
 	if values.RatePerSec == 0 {
 		values.RatePerSec = 10
@@ -76,12 +111,18 @@ func baseTaskThrottle(config models.TaskConfig) pipeline.ThrottleValues {
 }
 
 func pipelineTaskThrottle(task *models.Task, config *pipeline.PipelineConfig) pipeline.ThrottleValues {
-	values := baseTaskThrottle(task.Config)
+	profile := task.Config.NodeProfile
+	if profile == nil && config != nil {
+		profile = config.NodeProfile
+	}
+	values := baseTaskThrottleWithProfile(task.Config, profile)
 	if config != nil {
 		if config.RatePerSec > 0 {
 			values.RatePerSec = config.RatePerSec
 		}
-		values.ModuleConcurrency = config.FixedModuleConcurrency
+		if config.FixedModuleConcurrency > 0 {
+			values.ModuleConcurrency = config.FixedModuleConcurrency
+		}
 		if config.TargetDelayMs > 0 {
 			values.TargetDelayMs = config.TargetDelayMs
 		}

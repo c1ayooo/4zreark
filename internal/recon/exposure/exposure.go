@@ -65,6 +65,15 @@ var supported = map[string]bool{
 	"oracle": true, "java-rmi": true, "rmi": true, "dcerpc": true, "msrpc": true,
 	"socks5": true, "socks": true, "frp": true, "giop": true,
 	"nbns": true, "netbios": true, "redis-tls": true,
+	// 管理面/调试端点（只读 GET + 强特征判定，见 management.go）：
+	// Kong/APISIX 管理 API、Spring Boot Admin、Druid、Prometheus、Grafana、
+	// Go pprof、Spring Actuator 敏感端点。
+	"kong-admin": true, "apisix-admin": true, "spring-boot-admin": true,
+	"druid": true, "prometheus": true, "grafana": true, "pprof": true,
+	"spring-actuator": true,
+	// 开发协作/CI/CD/注册中心管理面（只读 GET，见 management.go）：
+	"gitlab": true, "jenkins": true, "yapi": true, "eureka": true,
+	"nacos-service": true, "yarn-rest": true, "xxl-job": true,
 }
 
 // Supported 该服务是否有对应的暴露面探测。
@@ -190,6 +199,10 @@ func probe(ctx context.Context, t Target, timeout time.Duration) *Result {
 		return probeNBNS(ctx, t, timeout)
 	case "redis-tls":
 		return probeRedisTLS(ctx, t, timeout)
+	case "kong-admin", "apisix-admin", "spring-boot-admin", "druid",
+		"prometheus", "grafana", "pprof", "spring-actuator",
+		"gitlab", "jenkins", "yapi", "eureka", "nacos-service", "yarn-rest", "xxl-job":
+		return probeManagement(ctx, t, timeout)
 	}
 	// rdp 等:协议探测实现复杂度高或误报风险大,保留扩展点
 	return nil

@@ -412,6 +412,9 @@ type ScannerConfig struct {
 	WorkerCount int `mapstructure:"worker_count"`
 	Timeout     int `mapstructure:"timeout"`
 	RetryCount  int `mapstructure:"retry_count"`
+	// AutoProfile 控制是否按执行节点（本机/远程）的 CPU 核数、内存、负载与任务槽位
+	// 自动推导扫描力度基线。nil = 默认开启；显式 false 关闭（回退任务默认力度）。
+	AutoProfile *bool `mapstructure:"auto_profile"`
 	// ForceCleanTerminalJobs 默认 false：终态任务的僵尸 River job 只 JobCancel，
 	// 由 River 的 RescueStuckJobsAfter 回收；显式开启才保留旧强删（运维兜底）。
 	ForceCleanTerminalJobs bool `mapstructure:"force_clean_terminal_jobs"`
@@ -439,6 +442,15 @@ func (c *ScannerConfig) NormalizeScanner() {
 	if c.NucleiDenyTemplateIDs == nil {
 		c.NucleiDenyTemplateIDs = []string{}
 	}
+	if c.AutoProfile == nil {
+		enabled := true
+		c.AutoProfile = &enabled
+	}
+}
+
+// AutoProfileEnabled 表示是否启用节点硬件画像驱动的扫描力度。
+func (c *ScannerConfig) AutoProfileEnabled() bool {
+	return c == nil || c.AutoProfile == nil || *c.AutoProfile
 }
 
 // 节点角色。all 是单机默认值：控制面 + 本机扫描 worker。

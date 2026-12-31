@@ -556,7 +556,8 @@ func filterCommonPorts(ports []core.PortResult, max int) []core.PortResult {
 }
 
 // scanPortsFallback 在 gogo 不可用时用纯 Go TCP connect 扫描。
-// 端口集按 scanMode 选：quick/top1000 → Top100，custom → 解析 portRange，full → 1-65535。
+// 端口集按 scanMode 选：quick → Top100，top1000/2000/5000 → 内嵌字典，
+// custom → 解析 portRange，full → 1-65535。
 func (m *PortScanModule) scanPortsFallback(ctx context.Context, ds DomainSkip) {
 	ips := ds.IP
 	if len(ips) == 0 && ds.Domain != "" {
@@ -623,7 +624,12 @@ func (m *PortScanModule) fallbackPorts() []int {
 		return ports
 	case "custom":
 		return reconportscan.ResolvePorts("", m.portRange)
-	default: // quick / top1000
+	case "top1000", "top2000", "top5000":
+		if ports := reconportscan.ResolvePorts("", topNPorts(m.scanMode)); len(ports) > 0 {
+			return ports
+		}
+		return reconportscan.Top100
+	default: // quick
 		return reconportscan.Top100
 	}
 }

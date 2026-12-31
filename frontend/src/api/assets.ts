@@ -64,6 +64,21 @@ export interface Site {
   protected_until?: string | null
   /** 最新站点截图的内容寻址引用（手动截图与流水线钩子共写）；空＝还没截过图 */
   screenshot_sha256?: string
+  /** 存活分级（真实探测写回）：business/auth_blocked/app_error/not_found/app_not_ready/unreachable/unknown */
+  alive_level?: string
+  /** 抗扫形态判定（目录扫描的随机路径探针写回）：nil/缺省＝尚未判定 */
+  soft404_verdict?: {
+    class?: string
+    owner?: string
+    layer?: string
+    status?: number
+    scannable?: boolean
+    reason?: string
+    title?: string
+    body_len?: number
+    probes?: number
+    server?: string
+  } | null
   /** 站点的全部入口。站点按 host 归并，端口视图只能从这里读。 */
   endpoints: AssetEndpoint[]
   /** 读时按观测证据实时评分（0-100 / p0-p4），不落库 */
@@ -784,4 +799,3 @@ export interface AssetRecordsPage {
   next_cursor?: string
   has_more: boolean
 }
-

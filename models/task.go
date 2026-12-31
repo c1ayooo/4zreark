@@ -232,6 +232,11 @@ type TaskConfig struct {
 	// CollectionMode 是任务级信息收集模式（auto/full/staged）。
 	// 空 = 用全局 collection.mode；显式值覆盖全局。
 	CollectionMode string `json:"collection_mode,omitempty" bson:"collection_mode,omitempty"`
+
+	// NodeProfile 是平台派单时按执行节点硬件/负载推导的扫描力度基线（非用户输入）。
+	// 远程 worker 不连库，只能通过任务 config 收到该画像；为空时执行端按本机
+	// 采集值推导（scanner.auto_profile=false 可关闭）。
+	NodeProfile *ScanProfile `json:"node_profile,omitempty" bson:"node_profile,omitempty"`
 }
 
 func (c TaskConfig) hasScanType(name string) bool {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/c1ayooo/4zreark/internal/browser"
 	"github.com/c1ayooo/4zreark/internal/httpprobe"
+	"github.com/c1ayooo/4zreark/internal/recon/webrecon"
 	"github.com/c1ayooo/4zreark/scanner/scope"
 	"github.com/c1ayooo/4zreark/scanner/webscan"
 )
@@ -480,10 +481,12 @@ type DirScanModule struct {
 	resultChan   chan interface{}
 	concurrency  int
 	wordlist     []string
-	// soft404Skipped 按 origin 缓存「统一响应页」前置探测结论：一致的
-	// 站点整站跳过路径扫描（扫前判定，不浪费整轮爆破与事后过滤）。
+	// verdicts 按 origin 缓存站点抗扫形态判定（随机路径探针分类 + 是否可扫），
+	// 同一 origin 只探测一次并作为 SiteVerdictResult 事件向下游/执行器发一次；
+	// 统一 403/401 的站点跳过爆破，改用 webrecon 的 bypass 变体探测。
 	soft404Mu      sync.Mutex
-	soft404Skipped map[string]bool
+	verdicts       map[string]webscan.Soft404Verdict
+	verdictEmitted map[string]bool
 	// learnedPaths 是字典自学习晋升的热词；执行时写成附加词表文件，
 	// 连同基础词表（或 spray 默认字典）一起传给 spray，绝不替代原词表。
 	learnedPaths []string
@@ -564,33 +567,109 @@ func (m *DirScanModule) allowsURL(raw string) bool {
 	return m.scope == nil || m.scope.AllowsURL(raw)
 }
 
+// dirScanBypassProbePaths 统一 403/401 站点上尝试 bypass 变体的高价值探针路径。
+// 只用少量路径控制请求量（webrecon 自身封顶 64 次 bypass 请求），不是爆破字典。
+var dirScanBypassProbePaths = []string{"/actuator", "/.git/config", "/swagger-ui.html", "/v2/api-docs"}
+
 // NewDirScanModule 创建目录扫描模块
-// skipUniformOrigin 扫描前判定：origin 对任意路径返回一致响应时整站跳过
-// （多个页面响应一致 → 不再开始扫）。结果按 origin 缓存。
-func (m *DirScanModule) skipUniformOrigin(ctx context.Context, rawURL string) bool {
+// classifyOrigin 扫描前判定：对 origin 探测随机路径得出抗扫形态
+// （native_404 可扫；soft_200/uniform_403/uniform_auth/错误页整站跳过），
+// 结果按 origin 缓存，并把判定作为 SiteVerdictResult 事件透传给下游/执行器。
+func (m *DirScanModule) classifyOrigin(ctx context.Context, rawURL string) webscan.Soft404Verdict {
+	v := webscan.Soft404Verdict{Class: webscan.ClassUnknown, Scannable: true}
 	u, err := neturl.Parse(rawURL)
-	if err != nil || u.Host == "" {
+	if err == nil && u.Host != "" {
+		origin := u.Scheme + "://" + u.Host
+		m.soft404Mu.Lock()
+		if m.verdicts == nil {
+			m.verdicts = map[string]webscan.Soft404Verdict{}
+		}
+		if cached, ok := m.verdicts[origin]; ok {
+			m.soft404Mu.Unlock()
+			return cached
+		}
+		m.soft404Mu.Unlock()
+		v = webscan.ClassifyOrigin(ctx, origin, nil)
+		// 统一 403/401：整站跳过爆破，改用 bypass 变体探测少数高价值路径。
+		// 命中（bypass 生效）的路径照常作为 URL 结果产出，不让绕过线索丢失。
+		if v.Class == webscan.ClassUniform403 || v.Class == webscan.ClassUniformAuth {
+			hits, truncated := webrecon.UnauthSweep(ctx, origin, dirScanBypassProbePaths, nil, true)
+			if len(hits) > 0 {
+				suffix := ""
+				if truncated {
+					suffix = "（bypass 预算耗尽）"
+				}
+				v.Reason = fmt.Sprintf("%s；bypass 探测命中 %d 条%s", v.Reason, len(hits), suffix)
+				for _, h := range hits {
+					_ = m.emitEvent(UrlResult{
+						Input:      origin,
+						Output:     strings.TrimRight(origin, "/") + h.Path,
+						Source:     "dirscan_bypass",
+						Method:     "GET",
+						StatusCode: h.Status,
+					})
+				}
+			}
+		}
+		m.soft404Mu.Lock()
+		m.verdicts[origin] = v
+		if m.verdictEmitted == nil {
+			m.verdictEmitted = map[string]bool{}
+		}
+		emit := !m.verdictEmitted[origin]
+		if emit {
+			m.verdictEmitted[origin] = true
+		}
+		m.soft404Mu.Unlock()
+		if !v.Scannable {
+			m.Logf("warn", "%s %s，跳过路径扫描", origin, v.Reason)
+			log.Printf("[%s] Skip dir scan for %s: class=%s status=%d reason=%s", m.name, origin, v.Class, v.Status, v.Reason)
+		} else if v.Class == webscan.ClassNative404 {
+			m.Logf("info", "%s %s", origin, v.Reason)
+			log.Printf("[%s] Dir scan allowed for %s: native_404（统一404可扫，失败路径由软404基线过滤）", m.name, origin)
+		}
+		if emit {
+			_ = m.emitEvent(SiteVerdictResult{
+				Origin:      v.Origin,
+				Host:        u.Hostname(),
+				Class:       string(v.Class),
+				Status:      v.Status,
+				Title:       v.Title,
+				ContentType: v.ContentType,
+				BodyLen:     v.BodyLen,
+				Reason:      v.Reason,
+				Scannable:   v.Scannable,
+				Probes:      v.Probes,
+				Owner:       v.Owner,
+				Layer:       v.Layer,
+				Server:      v.Server,
+			})
+		}
+		return v
+	}
+	return v
+}
+
+// emitEvent 把模块产生的事件发往下游：批量模式直接写 nextModule 输入，
+// 流式模式写 resultChan（由结果协程转发）。
+func (m *DirScanModule) emitEvent(evt interface{}) bool {
+	if m.batchMode {
+		if m.nextModule == nil {
+			return true
+		}
+		select {
+		case <-m.ctx.Done():
+			return false
+		case m.nextModule.GetInput() <- evt:
+			return true
+		}
+	}
+	select {
+	case <-m.ctx.Done():
 		return false
+	case m.resultChan <- evt:
+		return true
 	}
-	origin := u.Scheme + "://" + u.Host
-	m.soft404Mu.Lock()
-	if m.soft404Skipped == nil {
-		m.soft404Skipped = map[string]bool{}
-	}
-	skip, cached := m.soft404Skipped[origin]
-	m.soft404Mu.Unlock()
-	if cached {
-		return skip
-	}
-	skip = webscan.UniformSoft404(ctx, origin, nil)
-	m.soft404Mu.Lock()
-	m.soft404Skipped[origin] = skip
-	m.soft404Mu.Unlock()
-	if skip {
-		m.Logf("warn", "%s 多个探测路径响应一致（统一错误页/全站同页），跳过路径扫描", origin)
-		log.Printf("[%s] Skip dir scan for %s: uniform responses on probe paths", m.name, origin)
-	}
-	return skip
 }
 
 func NewDirScanModule(ctx context.Context, nextModule ModuleRunner, concurrency int, wordlist []string) *DirScanModule {
@@ -757,25 +836,24 @@ processBatch:
 		return nil
 	}
 
-	// 批量扫描：先按 origin 做统一响应页前置判定，一致的整站剔除
+	// 批量扫描：先按 origin 做抗扫形态判定——软404/统一403/401/错误页整站剔除，
+	// 原生404（可扫）保留；判定同时作为 SiteVerdictResult 发往下游/执行器。
 	filtered := urlsToScan[:0]
-	seenOrigin := map[string]bool{}
 	for _, u := range urlsToScan {
-		if m.skipUniformOrigin(m.ctx, u) {
+		if m.classifyOrigin(m.ctx, u).SkipDirScan() {
 			continue
 		}
 		filtered = append(filtered, u)
 	}
 	urlsToScan = filtered
 	if len(urlsToScan) == 0 {
-		log.Printf("[%s] All origins uniform-response, dir scan skipped", m.name)
+		log.Printf("[%s] All origins classified unscannable, dir scan skipped", m.name)
 		if m.nextModule != nil {
 			m.nextModule.CloseInput()
 		}
 		nextModuleRun.Wait()
 		return nil
 	}
-	_ = seenOrigin
 
 	log.Printf("[%s] Starting batch directory scan for %d URLs with Spray", m.name, len(urlsToScan))
 
@@ -871,9 +949,11 @@ func (m *DirScanModule) runStreamMode() error {
 	go func() {
 		defer resultWg.Done()
 		for result := range m.resultChan {
-			// 报告输出
-			m.ReportOutput(1)
-			atomic.AddInt64(&m.outputCount, 1)
+			// 报告输出：站点判定是透传元数据，不计入目录扫描产出
+			if _, isVerdict := result.(SiteVerdictResult); !isVerdict {
+				m.ReportOutput(1)
+				atomic.AddInt64(&m.outputCount, 1)
+			}
 
 			if m.nextModule != nil {
 				select {
@@ -945,9 +1025,9 @@ func (m *DirScanModule) scanWithSpray(asset AssetHttp) {
 	}
 	target := asset.URL
 
-	// 扫前判定：origin 对任意路径返回一致响应（统一错误页/全站同页）
-	// 时整站跳过——结果反正会被软 404 过滤剔光，省下整轮爆破。
-	if m.skipUniformOrigin(m.ctx, target) {
+	// 扫前判定：软404/统一403/401/错误页整站跳过；原生404可扫，失败路径由
+	// 软 404 基线过滤兜底。判定结果按 origin 缓存并透传给执行器落库。
+	if m.classifyOrigin(m.ctx, target).SkipDirScan() {
 		return
 	}
 

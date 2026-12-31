@@ -296,6 +296,8 @@ func registerGovernanceRoutes(protected *gin.RouterGroup) {
 		protected.GET("/relations/index-status", middleware.RequirePermission("governance:read"), govHandler.RelationIndexStatus)
 		// 单条边的证据行（关系图谱点边查看）；静态路径避免与 index-status 冲突。
 		protected.GET("/relations/evidence", middleware.RequirePermission("governance:read"), govHandler.RelationEdgeEvidence)
+		// 攻击路径推荐（边缘入口 → 核心资产，启发式优先级建议）。
+		protected.GET("/relations/attack-paths", middleware.RequirePermission("governance:read"), govHandler.RelationAttackPaths)
 		// 审计 M12：别名路由与 /relations 同一处理器，权限口径必须一致。
 		protected.GET("/asset-relations", middleware.RequirePermission("governance:read"), govHandler.ListRelations)
 		protected.GET("/asset-relations/index-status", middleware.RequirePermission("governance:read"), govHandler.RelationIndexStatus)

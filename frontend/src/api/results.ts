@@ -17,6 +17,9 @@ export type ResultType =
   | 'monitor' 
   | 'port'
   | 'service'
+  | 'exposure'
+  | 'clue'
+  | 'site_verdict'
   | 'topology'
 
 // 通用结果接口
@@ -129,6 +132,11 @@ export interface ResultStats {
   monitor: number
   port: number
   service: number
+  exposure?: number
+  clue?: number
+  site_verdict?: number
+  /** 派生统计键：source:wih / source:js_env_host / source:js_auth_hint / has:dev_findings */
+  [key: string]: number | undefined
 }
 
 // 后端响应格式
@@ -147,12 +155,18 @@ function transformResult(item: Record<string, unknown>): Record<string, unknown>
   // 如果有 data 字段（旧格式），则合并
   const dataObj = (item.data as Record<string, unknown>) || {}
   const mergedItem = { ...item, ...dataObj }
+  // 后端列表接口已把 data 的键扁平化到顶层，原始行里不再有 data 字段。
+  // 自定义结果表（暴露面/存量线索/站点判定/JS 线索/二开特征）需要读取
+  // finding、kind、hint_kind、dev_findings 等不在旧白名单里的字段，
+  // 因此把原始扁平行保留为 data，避免这些列在页面上显示为空。
+  const rawData: Record<string, unknown> =
+    mergedItem.data && typeof mergedItem.data === 'object' ? (mergedItem.data as Record<string, unknown>) : item
   
   return {
     id: mergedItem.id || mergedItem._id,
     taskId: mergedItem.task_id,
     type: mergedItem.type,
-    data: mergedItem.data,
+    data: rawData,
     tags: mergedItem.tags || [],
     project: mergedItem.project || '',
     source: mergedItem.source || '',
@@ -275,6 +289,10 @@ export const resultApi = {
       pageSize?: number
       search?: string
       statusCode?: number  // 状态码筛选
+      /** 按结果来源筛选（逗号分隔多个，例如 js_env_host,js_auth_hint） */
+      source?: string
+      /** 仅保留 data 中该键为非空数组的结果（例如 dev_findings） */
+      has?: string
     }
   ) => {
     // 注意：api 拦截器已经返回 response.data，所以这里 response 就是后端返回的 JSON
@@ -287,6 +305,8 @@ export const resultApi = {
           size: params?.pageSize || 20,
           search: params?.search,
           status_code: params?.statusCode || undefined,
+          source: params?.source || undefined,
+          has: params?.has || undefined,
         }
       }
     ) as unknown as BackendResponse<Record<string, unknown>[]>

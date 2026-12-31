@@ -24,11 +24,16 @@ import EditConfigModal from './components/EditConfigModal'
 import { getStatusLabel } from './taskMeta'
 import VulnDetailModal from './components/VulnDetailModal'
 import {
+  ClueResultsTable,
+  DevFingerprintResultsTable,
   DirScanResultsTable,
+  ExposureResultsTable,
   GenericResultsTable,
+  JsClueResultsTable,
   PortResultsTable,
   SensitiveResultsTable,
   FileLeakResultsTable,
+  SiteVerdictResultsTable,
   VhostResultsTable,
   ServiceResultsTable,
   SubdomainResultsTable,
@@ -47,14 +52,26 @@ import {
 // Tab 配置 - ID 对应后端 ResultType；assets 是任务级资产视图（非结果类型）。
 // 爬虫页签已并入 URL（同一份 crawler 记录去重视图）、Web服务并入「端口与服务」（id 仍是 port），
 // 旧 id 经 TAB_REMAP 映射，深链不会落到不存在的页签。
-type TaskTabId = ResultType | 'assets'
-const tabConfig: { id: TaskTabId; label: string }[] = [
+type VirtualTabId = 'wih' | 'js_clue' | 'dev_fp'
+type TaskTabId = ResultType | 'assets' | VirtualTabId
+const DERIVED_TAB_SOURCES: Record<VirtualTabId, { type: ResultType; source?: string; has?: string }> = {
+  wih: { type: 'url', source: 'wih' },
+  js_clue: { type: 'url', source: 'js_env_host,js_auth_hint' },
+  dev_fp: { type: 'service', has: 'dev_findings' },
+}
+const tabConfig: { id: TaskTabId; label: string; countKeys?: string[] }[] = [
   { id: 'assets', label: '本次任务资产' },
   { id: 'subdomain', label: '子域名' },
   { id: 'takeover', label: '子域名接管' },
   { id: 'app', label: 'APP' },
   { id: 'miniapp', label: '小程序' },
   { id: 'url', label: 'URL' },
+  { id: 'exposure', label: '暴露面' },
+  { id: 'clue', label: '存量线索' },
+  { id: 'wih', label: '接口探测', countKeys: ['source:wih'] },
+  { id: 'js_clue', label: 'JS 线索', countKeys: ['source:js_env_host', 'source:js_auth_hint'] },
+  { id: 'dev_fp', label: '二开特征', countKeys: ['has:dev_findings'] },
+  { id: 'site_verdict', label: '站点判定' },
   { id: 'sensitive', label: '敏感信息' },
   { id: 'fileleak', label: '文件泄露' },
   { id: 'vhost', label: 'Vhost 绑定' },
@@ -166,13 +183,20 @@ export default function TaskDetailPage() {
     queryKey: ['task-results', id, currentTab, page, pageSize, search, statusCodeFilter],
     // 切筛选/翻页时保留上一份数据渲染，列表不塌陷（消除点击闪烁）
     placeholderData: keepPreviousData,
-    queryFn: () => resultApi.getTaskResults(id!, { 
-      type: currentTab as ResultType, 
-      page, 
-      pageSize,
-      search,
-      statusCode: currentTab === 'dirscan' ? statusCodeNum : undefined
-    }),
+    queryFn: () => {
+      const derived = (currentTab === 'wih' || currentTab === 'js_clue' || currentTab === 'dev_fp')
+        ? DERIVED_TAB_SOURCES[currentTab]
+        : null
+      return resultApi.getTaskResults(id!, {
+        type: derived ? derived.type : (currentTab as ResultType),
+        page,
+        pageSize,
+        search,
+        statusCode: currentTab === 'dirscan' ? statusCodeNum : undefined,
+        source: derived?.source,
+        has: derived?.has,
+      })
+    },
     enabled: !!id && !!activeTab && currentTab !== 'port' && currentTab !== 'assets' && currentTab !== 'topology',
     refetchInterval: taskRunning ? 5000 : false,
   })
@@ -295,19 +319,27 @@ export default function TaskDetailPage() {
     dirscan: ['dir_scan'],
     vuln: ['vuln_scan'],
     port: ['port_scan', 'fingerprint'],
+    exposure: ['exposure_scan', 'service_identify'],
+    clue: ['clue_hunt'],
+    wih: ['api_probe'],
+    js_clue: ['js_audit'],
+    dev_fp: ['fingerprint'],
+    site_verdict: ['dir_scan'],
   }
   const taskScanTypes: string[] = Array.isArray(task?.config?.scan_types) ? task.config.scan_types : []
 
+  const tabCount = (tab: { id: TaskTabId; countKeys?: string[] }) =>
+    (tab.countKeys || [String(tab.id)]).reduce((sum, k) => sum + (resultStats[k] || 0), 0)
   const tabs = tabConfig
     .filter((tab) => {
       if (tab.id === 'assets' || tab.id === 'topology') return true
-      if ((resultStats[tab.id] || 0) > 0) return true
-      const sources = tabScanSources[tab.id] || []
+      if (tabCount(tab) > 0) return true
+      const sources = tabScanSources[String(tab.id)] || []
       return sources.some((src) => taskScanTypes.includes(src))
     })
     .map((tab) => ({
       ...tab,
-      count: resultStats[tab.id] || 0,
+      count: tabCount(tab),
     }))
 
   // 条件渲染 - 在所有 hooks 之后
@@ -341,6 +373,13 @@ export default function TaskDetailPage() {
 
   // 导出 CSV（当前页签结果，现状保留）：转义与公式注入防护复用 lib/csv.ts（UI-DESIGN §9.4）
   const handleExport = async () => {
+    if (currentTab === 'wih' || currentTab === 'js_clue' || currentTab === 'dev_fp') {
+      toast({
+        title: '该页签为派生视图，暂不支持按页签导出 CSV',
+        description: '请使用「XLSX · 全维度工作簿」，或切换到对应的原始结果页签导出',
+      })
+      return
+    }
     setExporting(true)
     try {
       const data = await resultApi.exportResults(id!, currentTab as ResultType)
@@ -474,6 +513,18 @@ export default function TaskDetailPage() {
         return <DirScanResultsTable ctx={resultsCtx} />
       case 'vuln':
         return <VulnResultsTable ctx={resultsCtx} />
+      case 'exposure':
+        return <ExposureResultsTable ctx={resultsCtx} />
+      case 'clue':
+        return <ClueResultsTable ctx={resultsCtx} />
+      case 'site_verdict':
+        return <SiteVerdictResultsTable ctx={resultsCtx} />
+      case 'wih':
+        return <UrlResultsTable ctx={resultsCtx} />
+      case 'js_clue':
+        return <JsClueResultsTable ctx={resultsCtx} />
+      case 'dev_fp':
+        return <DevFingerprintResultsTable ctx={resultsCtx} />
       default:
         return <GenericResultsTable ctx={resultsCtx} />
     }
@@ -984,4 +1035,3 @@ function ModuleProgressBars({
     </div>
   )
 }
-

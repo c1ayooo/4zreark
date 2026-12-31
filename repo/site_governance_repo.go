@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -29,6 +30,8 @@ alter table sites add column if not exists ignored boolean not null default fals
 alter table sites add column if not exists cert_not_after timestamptz;
 alter table sites add column if not exists url text not null default '';
 alter table sites add column if not exists screenshot_sha256 text not null default '';
+alter table sites add column if not exists soft404_verdict jsonb;
+alter table sites add column if not exists alive_level text not null default '';
 alter table sites add column if not exists risk_score int not null default 0;
 alter table sites add column if not exists risk_level text not null default 'p4';
 alter table sites add column if not exists risk_factors jsonb not null default '[]'::jsonb;
@@ -178,4 +181,41 @@ func (a *AssetRepo) LastCertExpiryEventAt(ctx context.Context, siteID int64) (*t
 select max(created_at) from asset_events
  where site_id = $1 and event_type = 'cert_expiry'`, siteID).Scan(&t)
 	return t, err
+}
+
+// SaveSiteSoft404Verdict 把站点抗扫形态判定写入 sites.soft404_verdict（按 project_id+host 定位）。
+// 同一站点多次判定以后到的覆盖先到的（反映最新响应形态）；站点不存在时返回 nil 不报错。
+func (a *AssetRepo) SaveSiteSoft404Verdict(ctx context.Context, projectID int64, host string, verdict map[string]any) error {
+	if a == nil || a.r == nil {
+		return errUninitialized()
+	}
+	if projectID <= 0 || host == "" || len(verdict) == 0 {
+		return nil
+	}
+	if err := a.ensureSiteExtendedSchema(ctx); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(verdict)
+	if err != nil {
+		return fmt.Errorf("序列化站点抗扫判定失败: %w", err)
+	}
+	_, err = a.r.pool.Exec(ctx, `
+update sites set soft404_verdict = $3::jsonb, updated_at = now()
+ where project_id = $1 and host = $2`, projectID, host, string(raw))
+	return err
+}
+
+// UpdateSiteAliveLevel 写入站点存活分级（sites.alive_level，探活/自动存活验证产出）。
+func (a *AssetRepo) UpdateSiteAliveLevel(ctx context.Context, siteID int64, level string) error {
+	if a == nil || a.r == nil {
+		return errUninitialized()
+	}
+	if siteID <= 0 {
+		return nil
+	}
+	if err := a.ensureSiteExtendedSchema(ctx); err != nil {
+		return err
+	}
+	_, err := a.r.pool.Exec(ctx, `update sites set alive_level = $2, updated_at = now() where id = $1`, siteID, strings.TrimSpace(level))
+	return err
 }

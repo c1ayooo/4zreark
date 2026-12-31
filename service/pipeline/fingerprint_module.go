@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zreark/internal/infrafp"
+	"github.com/c1ayooo/4zreark/internal/recon/devfinger"
 	"github.com/c1ayooo/4zreark/scanner/fingerprint"
 	"github.com/c1ayooo/4zreark/scanner/scope"
 )
@@ -242,6 +243,18 @@ func (m *FingerprintModule) scanFingerprint(pa PortAlive) {
 		asset.Fingerprints = append(asset.Fingerprints, fp.Name)
 	}
 
+	// 二开特征提取（纯静态，不发额外请求）：自研/非标 X-* 头、报错栈里的
+	// 组织包名、调试错误页、API 错误信封字段、微前端与 generator 标记。
+	// token 并入技术栈画像（sites.tech 可检索），findings 随结果落库展示。
+	if da := devfinger.Analyze(result.URL, result.StatusCode, result.Headers, result.BodySample); len(da.Findings) > 0 || len(da.Tokens) > 0 {
+		if len(da.Findings) > 0 {
+			asset.DevFindings = da.Findings
+		}
+		for _, tok := range da.Tokens {
+			asset.Technologies = appendUniqueToken(asset.Technologies, tok)
+		}
+	}
+
 	// 基础设施指纹判定（ARL-Next v1.5.4 autoTag 的思路，词表自建）：
 	// 只命中 CDN/WAF/网关类指纹的站点打 infra_only 标，供 catch-all 去噪
 	// 决定业务特赦与后续误杀防护使用。
@@ -333,4 +346,14 @@ func stringToInt(s string) int {
 		}
 	}
 	return n
+}
+
+// appendUniqueToken 追加去重后的画像 token。
+func appendUniqueToken(tokens []string, tok string) []string {
+	for _, t := range tokens {
+		if t == tok {
+			return tokens
+		}
+	}
+	return append(tokens, tok)
 }

@@ -10,3 +10,10 @@ export { default as ServiceResultsTable } from './ServiceResultsTable'
 export { default as DirScanResultsTable } from './DirScanResultsTable'
 export { default as VulnResultsTable } from './VulnResultsTable'
 export { default as GenericResultsTable } from './GenericResultsTable'
+export {
+  ExposureResultsTable,
+  ClueResultsTable,
+  SiteVerdictResultsTable,
+  JsClueResultsTable,
+  DevFingerprintResultsTable,
+} from './ReconDerivedTables'

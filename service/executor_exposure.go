@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/c1ayooo/4zreark/internal/recon/exposure"
 	"github.com/c1ayooo/4zreark/internal/recon/svcid"
+	"github.com/c1ayooo/4zreark/internal/recon/udpprobe"
 	"github.com/c1ayooo/4zreark/models"
 	"github.com/c1ayooo/4zreark/repo"
 )
@@ -33,6 +35,29 @@ var defaultProbePorts = []int{
 	445, 636, 873, 1433, 1521, 2181, 2375, 3306, 3389, 5432,
 	5601, 5672, 5900, 6379, 6443, 7001, 8080, 8443, 8848, 9000,
 	9092, 9200, 9300, 10250, 11211, 27017,
+	// 管理面/调试端口：Grafana/Prometheus/pprof/Kong/APISIX/ActiveMQ 控制台/
+	// Solr/Hadoop/XXL-Job(RabbitMQ 管理口 15672)。
+	3000, 6060, 8001, 8070, 8161, 8983, 9090, 9180, 9870, 15672,
+	// 开发协作/CI-CD/注册中心管理面：YApi(8000)/YARN(8088)/Eureka(8761)。
+	8000, 8088, 8761,
+}
+
+// managementPortServices 端口先验：svcid 识别为通用 http/https/unknown 时，
+// 按端口补充管理面探测目标。是否真的暴露由 exposure 的响应特征判定。
+var managementPortServices = map[int][]string{
+	3000: {"grafana"},
+	6060: {"pprof"},
+	8001: {"kong-admin"},
+	8080: {"spring-boot-admin", "spring-actuator", "gitlab", "jenkins", "yapi", "eureka", "yarn-rest", "xxl-job"},
+	9090: {"prometheus"},
+	9180: {"apisix-admin"},
+	80:   {"gitlab", "jenkins", "yapi", "eureka", "xxl-job", "nacos-service"},
+	443:  {"gitlab", "jenkins", "yapi", "eureka", "xxl-job", "nacos-service"},
+	8000: {"yapi"},
+	8088: {"yarn-rest"},
+	8443: {"gitlab", "jenkins", "yapi", "eureka"},
+	8761: {"eureka"},
+	8848: {"nacos-service"},
 }
 
 // parsePortSpec 解析任务里的 port_range：
@@ -78,6 +103,28 @@ func parsePortSpec(spec string) []int {
 	return out
 }
 
+// udpPortsForTask 决定暴露面任务里的 UDP 探测端口：
+//   - 任务显式给了端口（host:161）：只探测该端口，且必须是支持的 UDP 服务；
+//   - 空/quick/top100/default 以及常见档位（top1000/2000/5000/full）：
+//     使用内置 UDP 只读探测端口集合（TFTP/NTP/NBNS/SNMP/mDNS）；
+//   - 自定义端口列表：只保留其中受支持的 UDP 端口。
+func udpPortsForTask(spec string, portHint int) []int {
+	if portHint > 0 {
+		if _, ok := udpprobe.PortServices[portHint]; ok {
+			return []int{portHint}
+		}
+		return nil
+	}
+	s := strings.ToLower(strings.TrimSpace(spec))
+	switch s {
+	case "", "quick", "top100", "default", "top1000", "top2000", "top5000", "full":
+		out := make([]int, len(udpprobe.DefaultPorts))
+		copy(out, udpprobe.DefaultPorts)
+		return out
+	}
+	return udpprobe.ServicesForPorts(parsePortSpec(spec))
+}
+
 // splitTarget 把任务目标拆成 host + 可选端口。
 // 支持 "https://example.com:8443/path"、"example.com:8080"、"10.0.0.1"。
 func splitTarget(raw string) (string, int) {
@@ -111,11 +158,32 @@ func splitTarget(raw string) (string, int) {
 // 未知协议（unknown/http/ssh 等）不进入暴露面阶段。
 func exposureTargetsFromServices(host string, svcs []svcid.Service) []exposure.Target {
 	out := make([]exposure.Target, 0, len(svcs))
+	seen := map[string]bool{}
 	for _, s := range svcs {
-		if s.Port <= 0 || !exposure.Supported(s.Protocol) {
+		if s.Port <= 0 {
 			continue
 		}
-		out = append(out, exposure.Target{Host: host, Port: s.Port, Service: s.Protocol})
+		if exposure.Supported(s.Protocol) {
+			key := fmt.Sprintf("%d|%s", s.Port, strings.ToLower(s.Protocol))
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, exposure.Target{Host: host, Port: s.Port, Service: s.Protocol})
+			}
+			continue
+		}
+		// 非协议级识别（http/https/unknown）时按端口先验补充管理面目标。
+		proto := strings.ToLower(strings.TrimSpace(s.Protocol))
+		if proto != "http" && proto != "https" && proto != "unknown" && proto != "" {
+			continue
+		}
+		for _, svc := range managementPortServices[s.Port] {
+			key := fmt.Sprintf("%d|%s", s.Port, svc)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, exposure.Target{Host: host, Port: s.Port, Service: svc})
+		}
 	}
 	return out
 }
@@ -280,9 +348,13 @@ func (e *TaskExecutor) runExposureScan(ctx context.Context, task *models.Task) (
 		svcs := svcid.Scan(scanCtx, host, ports, svcid.Options{Timeout: timeout, Concurrency: concurrency})
 		targets := exposureTargetsFromServices(host, svcs)
 		findings := exposure.Scan(scanCtx, targets, exposure.Options{Timeout: timeout, Concurrency: concurrency})
+		udpFindings := udpprobe.Scan(scanCtx, host, udpPortsForTask(task.Config.PortRange, portHint), udpprobe.Options{Timeout: timeout, Concurrency: concurrency})
 		cancel()
 
 		svcFindings = append(svcFindings, svcFindingsFromServices(host, svcs)...)
+		for _, u := range udpFindings {
+			svcFindings = append(svcFindings, svcFinding{Host: host, Port: u.Port, Protocol: u.Service})
+		}
 		for _, f := range findings {
 			results = append(results, models.ScanResult{
 				TaskID:      task.ID,
@@ -298,6 +370,25 @@ func (e *TaskExecutor) runExposureScan(ctx context.Context, task *models.Task) (
 					"service": f.Service,
 					"finding": f.Finding,
 					"detail":  f.Detail,
+				},
+				CreatedAt: time.Now(),
+			})
+		}
+		for _, u := range udpFindings {
+			results = append(results, models.ScanResult{
+				TaskID:      task.ID,
+				WorkspaceID: task.WorkspaceID,
+				Type:        models.ResultTypeExposure,
+				Tags:        []string{"exposure", u.Service},
+				Project:     task.Name,
+				Source:      "主动扫描",
+				Data: map[string]interface{}{
+					"target":  raw,
+					"host":    u.Host,
+					"port":    u.Port,
+					"service": u.Service,
+					"finding": u.Finding,
+					"detail":  u.Detail,
 				},
 				CreatedAt: time.Now(),
 			})

@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS relations (
     right_site_id bigint      NOT NULL,
     confidence    real        NOT NULL DEFAULT 0.5,
     created_at    timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT relations_type_chk  CHECK (type IN ('domain_parent','same_ip','same_cert','same_icon','same_fp','cname')),
+    CONSTRAINT relations_type_chk  CHECK (type IN ('domain_parent','same_ip','same_cert','same_icon','same_fp','cname','redirect','same_c_segment','api_ref','same_cert_org','env_sibling','same_body','same_cookie','same_js','same_icp_owner','same_person')),
     -- 无向边统一小 id 在左，避免 (a,b) 与 (b,a) 两条重复
     CONSTRAINT relations_order_chk CHECK (left_site_id < right_site_id),
     UNIQUE (project_id, type, key, left_site_id, right_site_id)

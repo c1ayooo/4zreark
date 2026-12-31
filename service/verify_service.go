@@ -45,11 +45,15 @@ type EndpointProbe struct {
 
 // SiteProbeReport 是一个站点的聚合结果。
 type SiteProbeReport struct {
-	SiteID     int64           `json:"site_id"`
-	Host       string          `json:"host"`
-	Verdict    string          `json:"verdict"` // reachable / unreachable / inconclusive
-	ReasonCode string          `json:"reason_code"`
-	StatusCode int             `json:"status_code"`
+	SiteID     int64  `json:"site_id"`
+	Host       string `json:"host"`
+	Verdict    string `json:"verdict"` // reachable / unreachable / inconclusive
+	ReasonCode string `json:"reason_code"`
+	StatusCode int    `json:"status_code"`
+	// AliveLevel 存活分级（business/auth_blocked/app_error/not_found/app_not_ready/
+	// unreachable/unknown）与可读说明，由 GradeLiveness 按本次探测结果计算。
+	AliveLevel string          `json:"alive_level,omitempty"`
+	AliveHint  string          `json:"alive_hint,omitempty"`
 	Endpoints  []EndpointProbe `json:"endpoints"`
 	// 本次探测命中的指纹（规则名与技术栈）
 	Tech         []string `json:"tech,omitempty"`
@@ -133,6 +137,22 @@ func (s *VerifyService) ProbeSite(ctx context.Context, siteID int64) (*SiteProbe
 		// 只有非 HTTP 入口时不能按“失联”处理：探测口径覆盖不到这些协议。
 		report.Verdict = "inconclusive"
 		report.ReasonCode = "non_http_only"
+	}
+
+	// 存活分级：与失联判定解耦。可达时用本次响应快照；不可达时用失败原因
+	// （http_error/tls_fail/http_timeout 说明 TCP 已通但 HTTP 未就绪）。
+	var grade LivenessGrade
+	if snapshot != nil && report.Verdict == "reachable" {
+		grade = GradeLiveness(*snapshot)
+	} else if report.Verdict == "inconclusive" {
+		grade = LivenessGrade{Level: LivenessLevelUnknown, Label: "环境噪声或入口不足，无法判定", Rank: 0}
+	} else {
+		grade = GradeLiveness(ProbeResult{Outcome: ProbeConnFail, ReasonCode: worstReason})
+	}
+	report.AliveLevel = grade.Level
+	report.AliveHint = grade.Label
+	if err := assets.UpdateSiteAliveLevel(ctx, siteID, grade.Level); err != nil {
+		log.Printf("[Verify] 站点 %d 存活分级写入失败: %v", siteID, err)
 	}
 
 	// G5：事件需要探测前后的状态/属性 diff。

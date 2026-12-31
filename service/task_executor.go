@@ -1462,6 +1462,16 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 
 		// 保存结果
 		if scanResult != nil {
+			// 站点抗扫形态判定要落到 sites.soft404_verdict，供后续模块/研判读取，
+			// 不能只当一条结果躺在 scan_results 里。控制面直跑时即时写库；
+			// 远程 worker 不走库，由 master 的 PostResults 统一回流。
+			if scanResult.Type == models.ResultTypeSiteVerdict && !run.e.remote {
+				if n, ierr := IngestSiteVerdictsFromResults(run.task, []*models.ScanResult{scanResult}); ierr != nil {
+					log.Printf("[TaskExecutor] 站点抗扫判定落库失败 task=%s: %v", taskID, ierr)
+				} else if n > 0 {
+					log.Printf("[TaskExecutor] 站点抗扫判定 task=%s: %s class=%v", taskID, scanResult.Data["host"], scanResult.Data["class"])
+				}
+			}
 			run.resultBatch = append(run.resultBatch, scanResult)
 			run.flushResults(false)
 		}
@@ -1606,6 +1616,30 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 
 	// 任务级节奏控制：调用方给的模块配置只决定「扫什么」，
 	// 「扫多快」统一由任务配置决定，避免各类型任务里散落硬编码速率。
+	// 节点硬件画像（NodeProfile）：远程 worker 收到 master 派单时盖章的画像；
+	// 本机执行（或下发缺失）时按本机 CPU/内存/负载与任务槽位现场推导。
+	// 优先级：运行期 Throttle > 任务显式字段 > NodeProfile > 各任务分支预设。
+	profile := task.Config.NodeProfile
+	if profile == nil && config.NodeProfile != nil {
+		profile = config.NodeProfile
+	}
+	if profile == nil && AutoProfileEnabled() {
+		local := DeriveScanProfile(collectNodeSystemInfo(), 0, localMaxTasks(), nil)
+		profile = &local
+	}
+	if profile != nil {
+		task.Config.NodeProfile = profile
+		config.NodeProfile = profile
+		if task.Config.RatePerSec <= 0 && profile.RatePerSec > 0 {
+			config.RatePerSec = profile.RatePerSec
+		}
+		if task.Config.TargetDelayMs <= 0 && profile.TargetDelayMs > 0 {
+			config.TargetDelayMs = profile.TargetDelayMs
+		}
+		if task.Config.Threads <= 0 && profile.ModuleConcurrency > 0 {
+			config.FixedModuleConcurrency = profile.ModuleConcurrency
+		}
+	}
 	if task.Config.RatePerSec > 0 {
 		config.RatePerSec = task.Config.RatePerSec
 	}
@@ -1640,6 +1674,12 @@ func prepareStreamConfig(e *TaskExecutor, parent context.Context, task *models.T
 	if mode, portRange := pipelinePortMode(task); mode != "" {
 		config.PortScanMode = mode
 		config.PortRange = portRange
+	}
+	// 端口档位：用户未显式选择 PortScanMode 时，按节点画像裁剪力度
+	// （small → quick；medium/large → top1000），full/custom 永不自动开启。
+	if task.Config.PortScanMode == "" && config.PortScan && profile != nil && profile.PortMode != "" {
+		config.PortScanMode = profile.PortMode
+		config.PortRange = ""
 	}
 
 	// 任务级「跳过 CDN」：放在 applyScanTypes 之后，让显式配置赢过模块装配
@@ -1919,6 +1959,21 @@ func (s *streamRun) flushResults(force bool) {
 			}
 		}
 	}
+	// 候选回流（仅控制面直跑；远程 worker 由 master 的 PostResults 统一回流）：
+	// 统一在批落库后从整批结果里抽取，覆盖 WihResult 这类在 handleResult 内
+	// 直接追加多条结果、不走外层单条结果分支的处理路径。
+	if !s.e.remote && s.task != nil {
+		if n, err := IngestEnvHostCandidatesFromResults(s.task, s.resultBatch); err != nil {
+			log.Printf("[TaskExecutor] JS 环境域名进候选失败 task=%s: %v", s.task.ID.Hex(), err)
+		} else if n > 0 {
+			log.Printf("[TaskExecutor] JS 环境域名进候选 task=%s 新增=%d", s.task.ID.Hex(), n)
+		}
+		if n, err := IngestAuthHintCandidatesFromResults(s.task, s.resultBatch); err != nil {
+			log.Printf("[TaskExecutor] B 端候选进候选池失败 task=%s: %v", s.task.ID.Hex(), err)
+		} else if n > 0 {
+			log.Printf("[TaskExecutor] B 端候选进候选池 task=%s 新增=%d", s.task.ID.Hex(), n)
+		}
+	}
 	s.resultBatch = s.resultBatch[:0]
 }
 
@@ -2072,6 +2127,7 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				"server":       r.Server,
 				"technologies": r.Technologies,
 				"fingerprints": r.Fingerprints,
+				"dev_findings": r.DevFindings,
 			},
 			CreatedAt: time.Now(),
 		}
@@ -2256,10 +2312,61 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			CreatedAt: time.Now(),
 		}
 
+	case pipeline.SiteVerdictResult:
+		// 站点抗扫形态判定（DirScan 前置探测）：作为站点级字段落 sites.soft404_verdict，
+		// 这里只生成结果行；不入目录扫描产出计数，也不重复走资产归并。
+		scanResult = &models.ScanResult{
+			TaskID:      s.task.ID,
+			WorkspaceID: s.task.WorkspaceID,
+			Type:        models.ResultTypeSiteVerdict,
+			Source:      "dirscan",
+			Data: map[string]interface{}{
+				"origin":       r.Origin,
+				"host":         r.Host,
+				"class":        r.Class,
+				"status":       r.Status,
+				"title":        r.Title,
+				"content_type": r.ContentType,
+				"body_len":     r.BodyLen,
+				"reason":       r.Reason,
+				"scannable":    r.Scannable,
+				"probes":       r.Probes,
+				"owner":        r.Owner,
+				"layer":        r.Layer,
+				"server":       r.Server,
+			},
+			CreatedAt: time.Now(),
+		}
+
 	case pipeline.WihResult:
-		// WIH 接口候选探测：结论落 URL 结果（source=wih），验证过的
-		// 同时并入站点路由，接口面在资产详情可见。unverified 的只进
-		// 结果页供人工甄别，不污染资产域。
+		// WIH 接口候选探测：结论落 URL 结果（source=wih），只有验证过的
+		// （ep.Verified）才并入站点路由并回灌字典学习；unverified 的只进
+		// 结果页供人工甄别，不污染资产域（与结果页注释口径一致）。
+		// JS 中残留的环境域名（source=js_env_host）登记为结果并回流候选池
+		// （IngestEnvHostCandidatesFromResults），不自动探测，人工确认后才作为
+		// 新目标/种子进入授权范围。
+		for _, origin := range r.EnvHosts {
+			envHost := origin
+			if u, err := url.Parse(origin); err == nil && u.Hostname() != "" {
+				envHost = u.Hostname()
+			}
+			s.resultBatch = append(s.resultBatch, &models.ScanResult{
+				TaskID:      s.task.ID,
+				WorkspaceID: s.task.WorkspaceID,
+				Type:        models.ResultTypeURL,
+				Source:      "js_env_host",
+				Data: map[string]interface{}{
+					"url":     origin,
+					"origin":  origin,
+					"host":    envHost,
+					"input":   normalizeURL(r.Target),
+					"target":  normalizeURL(r.Target),
+					"source":  "js_env_host",
+					"env_tag": true,
+				},
+				CreatedAt: time.Now(),
+			})
+		}
 		for _, ep := range r.Endpoints {
 			if !s.taskScope.AllowsURL(ep.URL) {
 				continue
@@ -2271,9 +2378,16 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 			targetURL := normalizeURL(s.task.Targets[0])
 			_ = targetURL
 			s.urlCount++
-			s.crawledRoutes = append(s.crawledRoutes, CrawledEndpoint{
-				URL: epURL, Method: ep.Method, StatusCode: ep.StatusCode,
-			})
+			if ep.Verified {
+				s.crawledRoutes = append(s.crawledRoutes, CrawledEndpoint{
+					URL: epURL, Method: ep.Method, StatusCode: ep.StatusCode,
+				})
+				// 反馈闭环：实测可达的接口路径进入字典学习热词，后续任务
+				// 的目录扫描/爬虫会优先带上这批路径。
+				if p := ExtractLearnedPath(epURL); p != "" {
+					s.learningPaths[p] = struct{}{}
+				}
+			}
 			s.resultBatch = append(s.resultBatch, &models.ScanResult{
 				TaskID:      s.task.ID,
 				WorkspaceID: s.task.WorkspaceID,
@@ -2293,6 +2407,37 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 					"verified":     ep.Verified,
 					"server":       ep.Server,
 					"allow":        ep.Allow,
+				},
+				CreatedAt: time.Now(),
+			})
+		}
+		s.flushResults(false)
+
+	case pipeline.JSAuthHintResult:
+		// C 端→B 端权限线索（js_auth_hint）：只登记为结果页线索（verified=false），
+		// 其中 admin_host 类线索由 flushResults（控制面直跑）/ PostResults（远程）
+		// 回流候选池，人工确认后才进入授权范围；这里不发起任何探测。
+		target := normalizeURL(r.Target)
+		for _, h := range r.Hints {
+			value := strings.TrimSpace(h.Value)
+			if value == "" {
+				continue
+			}
+			s.resultBatch = append(s.resultBatch, &models.ScanResult{
+				TaskID:      s.task.ID,
+				WorkspaceID: s.task.WorkspaceID,
+				Type:        models.ResultTypeURL,
+				Source:      jsAuthHintResultSource,
+				Data: map[string]interface{}{
+					"url":        target,
+					"input":      target,
+					"target":     target,
+					"source":     jsAuthHintResultSource,
+					"hint_kind":  h.Kind,
+					"hint_value": value,
+					"value":      value,
+					"evidence":   h.Evidence,
+					"verified":   false,
 				},
 				CreatedAt: time.Now(),
 			})

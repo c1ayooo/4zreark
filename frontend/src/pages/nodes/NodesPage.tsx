@@ -29,6 +29,34 @@ const TYPE_LABELS: Record<string, string> = {
   proxy: '出口节点',
 }
 
+const PROFILE_TIER_LABELS: Record<string, string> = {
+  small: '小档',
+  medium: '中档',
+  large: '大档',
+}
+
+const PROFILE_TIER_COLORS: Record<string, string> = {
+  small: 'orange',
+  medium: 'blue',
+  large: 'green',
+}
+
+const PORT_MODE_LABELS: Record<string, string> = {
+  quick: 'quick',
+  top1000: 'top1000',
+  top2000: 'top2000',
+  top5000: 'top5000',
+  full: 'full',
+  custom: 'custom',
+}
+
+function formatNodeBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '—'
+  const gb = bytes / (1024 * 1024 * 1024)
+  if (gb >= 1) return `${gb.toFixed(1)} GB`
+  return `${Math.round(bytes / (1024 * 1024))} MB`
+}
+
 interface ConfigForm {
   name: string
   maxTasks: number
@@ -521,6 +549,53 @@ export default function NodesPage() {
                   <Progress percent={node.cpuUsage} showInfo={false} strokeWidth={4} className="m-0 flex-1" />
                   <Progress percent={node.memoryUsage} showInfo={false} strokeWidth={4} className="m-0 flex-1" />
                 </div>
+
+                {(node.cpuCores > 0 || node.memoryTotal > 0 || node.load1 > 0) && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
+                    {node.cpuCores > 0 && (
+                      <span>
+                        {node.cpuCores} 核{node.arch ? ` · ${node.arch}` : ''}
+                      </span>
+                    )}
+                    {node.memoryTotal > 0 && (
+                      <span>
+                        内存 {formatNodeBytes(node.memoryAvailable)} 可用 / {formatNodeBytes(node.memoryTotal)}
+                      </span>
+                    )}
+                    {(node.load1 > 0 || node.load5 > 0 || node.load15 > 0) && (
+                      <span className="tabular-nums">
+                        负载 {node.load1.toFixed(2)} / {node.load5.toFixed(2)} / {node.load15.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {node.scanProfile && (
+                  <div
+                    className="rounded-md border bg-muted/40 px-2 py-1.5 text-[11px] leading-5"
+                    title={
+                      '按节点 CPU 核数 / 可用内存 / 1 分钟负载 / 任务槽位推导的默认扫描力度。' +
+                      '优先级：运行期动态限速 > 任务显式参数 > 节点画像 > 默认值；' +
+                      '自动降载（高负载/高内存占用/槽位将满）会再叠加在最后。' +
+                      (node.scanProfile.reason ? `\n推导依据：${node.scanProfile.reason}` : '')
+                    }
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium">自适应画像</span>
+                      <Tag color={PROFILE_TIER_COLORS[node.scanProfile.tier] || 'default'} className="m-0 px-1.5 py-0 text-[10px]">
+                        {PROFILE_TIER_LABELS[node.scanProfile.tier] || node.scanProfile.tier}
+                      </Tag>
+                      <span className="text-muted-foreground">
+                        {node.scanProfile.ratePerSec} 次/秒 · 延迟 {node.scanProfile.targetDelayMs}ms
+                      </span>
+                    </div>
+                    <div className="text-muted-foreground">
+                      并发 模块 {node.scanProfile.moduleConcurrency} / 主机 {node.scanProfile.hostConcurrency} ·
+                      工具 {node.scanProfile.toolProcessLimit} 进程 × {node.scanProfile.toolThreads} 线程 ·
+                      指纹 {node.scanProfile.fingerprintConcurrency} 并 / {node.scanProfile.fingerprintDelayMs}ms ·
+                      端口 {PORT_MODE_LABELS[node.scanProfile.portMode] || node.scanProfile.portMode || '—'}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
                   <span className="truncate">

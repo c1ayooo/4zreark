@@ -33,6 +33,10 @@ type ResultRepo interface {
 	BatchCreateWithDedup(ctx context.Context, results []*models.ScanResult) (int, int, error)
 
 	ListByTask(ctx context.Context, taskID, resultType string, page, pageSize int, search string, statusCode int) ([]*models.ScanResult, int64, error)
+	// ListByTaskFiltered 在 ListByTask 基础上追加来源（逗号分隔的 source 名）与
+	// 「data 中含非空数组字段 hasArray」过滤，供任务详情的接口探测 / JS 线索 /
+	// 二开特征等派生页签复用同一份 scan_results。
+	ListByTaskFiltered(ctx context.Context, taskID, resultType string, page, pageSize int, search string, statusCode int, source, hasArray string) ([]*models.ScanResult, int64, error)
 	ExportByTask(ctx context.Context, taskID, resultType string) ([]*models.ScanResult, error)
 	StatsByTask(ctx context.Context, taskID string) (map[string]int64, error)
 
@@ -545,6 +549,62 @@ func (r *resultRepo) ListByTask(ctx context.Context, taskID, resultType string, 
 	return list, total, nil
 }
 
+// ListByTaskFiltered 在 ListByTask 基础上追加来源与「data 含非空数组字段」过滤。
+// 这两个过滤只服务于任务详情里从 url/service 记录派生的页签：
+//   - WIH 接口探测（type=url, source=wih）
+//   - JS 线索（type=url, source=js_env_host,js_auth_hint）
+//   - 二开特征（type=service, hasArray=dev_findings）
+//
+// 默认不传时行为与 ListByTask 完全一致。
+func (r *resultRepo) ListByTaskFiltered(ctx context.Context, taskID, resultType string, page, pageSize int, search string, statusCode int, source, hasArray string) ([]*models.ScanResult, int64, error) {
+	where, args := resultFilter(taskID, resultType, statusCode, search, "domain", "subdomain", "url", "ip", "company")
+	if sources := splitSourceFilter(source); len(sources) > 0 {
+		args = append(args, sources)
+		where += fmt.Sprintf(" and source = any($%d)", len(args))
+	}
+	if key := safeDataKey(hasArray); key != "" {
+		args = append(args, key)
+		where += fmt.Sprintf(" and data ? $%d and jsonb_typeof(data->$%d) = 'array' and jsonb_array_length(data->$%d) > 0", len(args), len(args), len(args))
+	}
+	var total int64
+	if err := r.r.pool.QueryRow(ctx, "select count(*) from scan_results where "+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	list, err := r.listPaged(ctx, where, args, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	return list, total, nil
+}
+
+func splitSourceFilter(source string) []string {
+	out := make([]string, 0, 3)
+	seen := map[string]bool{}
+	for _, part := range strings.Split(source, ",") {
+		s := strings.TrimSpace(part)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// safeDataKey 只允许小写字母/下划线/数字的 data 顶层键，避免把任意用户输入拼进 JSON 操作符。
+func safeDataKey(key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ""
+	}
+	for _, c := range key {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return ""
+		}
+	}
+	return key
+}
+
 // ListURLsByTask 把 crawler 记录按 data->>'url' 去重，作为 URL 资产视图。
 // 采集端（katana）只写 type='crawler'，所以直接查 type='url' 永远是 0 条；
 // 这里用窗口函数取每个 URL 的最新一条，分页与总数都按去重后的 URL 计。
@@ -623,6 +683,15 @@ func (r *resultRepo) StatsByTask(ctx context.Context, taskID string) (map[string
 			union all
 			select 'url', count(distinct data->>'url') from scan_results
 			where task_id = $1 and type = 'crawler' and data ? 'url'
+			union all
+			select 'source:' || source, count(*) from scan_results
+			where task_id = $1 and source in ('wih', 'js_env_host', 'js_auth_hint')
+			group by source
+			union all
+			select 'has:dev_findings', count(*) from scan_results
+			where task_id = $1 and type = 'service' and data ? 'dev_findings'
+			  and jsonb_typeof(data->'dev_findings') = 'array'
+			  and jsonb_array_length(data->'dev_findings') > 0
 		) t`, taskID)
 	if err != nil {
 		return nil, err

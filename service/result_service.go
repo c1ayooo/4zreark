@@ -216,6 +216,13 @@ func (s *ResultService) BatchCreateResultPtrsWithDedup(results []*models.ScanRes
 
 // GetResultsByTask 获取任务的扫描结果
 func (s *ResultService) GetResultsByTask(taskID string, resultType models.ResultType, page, pageSize int, search string, statusCode int) ([]*models.ScanResult, int64, error) {
+	return s.GetResultsByTaskFiltered(taskID, resultType, page, pageSize, search, statusCode, "", "")
+}
+
+// GetResultsByTaskFiltered 在 GetResultsByTask 基础上支持按来源与「data 中含非空数组字段」
+// 过滤。source 为空且未指定 hasArray 时，URL 类型仍走 crawler 去重视图（保持 URL 页签语义）；
+// 指定 source/hasArray 时（接口探测、JS 线索、二开特征等派生页签）按 type + 过滤条件查原始记录。
+func (s *ResultService) GetResultsByTaskFiltered(taskID string, resultType models.ResultType, page, pageSize int, search string, statusCode int, source, hasArray string) ([]*models.ScanResult, int64, error) {
 	store, err := s.store()
 	if err != nil {
 		return nil, 0, err
@@ -223,10 +230,10 @@ func (s *ResultService) GetResultsByTask(taskID string, resultType models.Result
 	ctx, cancel := dbCtx()
 	defer cancel()
 	// URL 页签读的是 crawler 记录去重后的派生视图，不是 type='url' 的独立记录。
-	if resultType == models.ResultTypeURL {
+	if resultType == models.ResultTypeURL && source == "" && hasArray == "" {
 		return store.ListURLsByTask(ctx, taskID, page, pageSize, search)
 	}
-	return store.ListByTask(ctx, taskID, string(resultType), page, pageSize, search, statusCode)
+	return store.ListByTaskFiltered(ctx, taskID, string(resultType), page, pageSize, search, statusCode, source, hasArray)
 }
 
 // GetResultStats 获取任务结果统计（按类型计数）

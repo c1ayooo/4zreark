@@ -77,11 +77,45 @@ func TestExposureTargetsFromServices(t *testing.T) {
 		{Port: 6379, Protocol: "unknown"},
 	}
 	got := exposureTargetsFromServices("10.0.0.1", svcs)
-	if len(got) != 2 {
-		t.Fatalf("应只保留 redis/elasticsearch 两条，实际 %+v", got)
+	// 80/http 会按端口先验追加管理面探测目标（GitLab/Jenkins/YApi 等）。
+	seen := map[string]bool{}
+	for _, g := range got {
+		seen[g.Service] = true
 	}
-	if got[0].Service != "redis" || got[0].Host != "10.0.0.1" || got[1].Service != "elasticsearch" {
-		t.Fatalf("映射结果不符: %+v", got)
+	for _, want := range []string{"redis", "elasticsearch", "gitlab", "jenkins"} {
+		if !seen[want] {
+			t.Fatalf("缺少目标 %s，实际 %+v", want, got)
+		}
+	}
+	if len(got) != 8 {
+		t.Fatalf("目标数量应为 8（redis/es + 80 端口 6 个管理面），实际 %d: %+v", len(got), got)
+	}
+}
+
+// 管理面端口先验：svcid 只识别到通用 http 时，8080/8001/9180 等按端口补充目标。
+func TestExposureTargetsIncludeManagementPorts(t *testing.T) {
+	svcs := []svcid.Service{
+		{Port: 8001, Protocol: "http"},
+		{Port: 8080, Protocol: "http"},
+		{Port: 3000, Protocol: "unknown"},
+		{Port: 3000, Protocol: "unknown"}, // 重复结论去重
+		{Port: 5432, Protocol: "unknown"}, // 无端口先验不追加
+	}
+	got := exposureTargetsFromServices("10.0.0.2", svcs)
+	seen := map[string]bool{}
+	for _, g := range got {
+		seen[g.Service] = true
+		if g.Host != "10.0.0.2" {
+			t.Fatalf("host 不符: %+v", g)
+		}
+	}
+	for _, want := range []string{"kong-admin", "spring-boot-admin", "spring-actuator", "grafana", "jenkins", "xxl-job"} {
+		if !seen[want] {
+			t.Fatalf("缺少端口先验目标 %s，实际 %+v", want, got)
+		}
+	}
+	if len(got) != 10 {
+		t.Fatalf("目标数量应为 10（去重后），实际 %d: %+v", len(got), got)
 	}
 }
 

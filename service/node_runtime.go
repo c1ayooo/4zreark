@@ -10,6 +10,8 @@ import (
 
 	"github.com/c1ayooo/4zreark/config"
 	"github.com/c1ayooo/4zreark/models"
+	"github.com/shirou/gopsutil/v3/load"
+	"github.com/shirou/gopsutil/v3/mem"
 )
 
 // NodeRuntime 让当前进程以「扫描节点」身份出现在节点管理页：
@@ -204,6 +206,14 @@ func collectNodeSystemInfo() models.NodeSystemInfo {
 	info.DiskTotal = int64Value(raw["disk_total"])
 	info.DiskUsed = int64Value(raw["disk_used"])
 	info.DiskUsage = floatValue(raw["disk_usage"])
+	if vm, err := mem.VirtualMemory(); err == nil && vm != nil {
+		info.MemoryAvailable = int64(vm.Available)
+	}
+	if avg, err := load.Avg(); err == nil && avg != nil {
+		info.Load1 = avg.Load1
+		info.Load5 = avg.Load5
+		info.Load15 = avg.Load15
+	}
 	return info
 }
 

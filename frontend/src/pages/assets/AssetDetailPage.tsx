@@ -98,7 +98,81 @@ const relationLabel: Record<string, string> = {
   same_fp: '同技术栈',
   domain_parent: '父子域',
   same_cert: '同证书',
+  api_ref: 'API 引用',
+  same_cert_org: '同证书组织',
+  env_sibling: '环境兄弟域',
+  same_body: '同响应体',
+  same_cookie: '同 Cookie 集',
+  same_js: '同 JS 框架',
   cname: 'CNAME',
+  same_c_segment: '同 C 段',
+  redirect: '跳转关系',
+  same_icp_owner: '同 ICP 主体',
+  same_person: '同 ICP 负责人',
+}
+
+const aliveLevelLabel: Record<string, string> = {
+  business: '业务存活',
+  auth_blocked: '鉴权拦截',
+  app_error: '应用报错',
+  not_found: '未找到页',
+  app_not_ready: '端口通·HTTP 未就绪',
+  unreachable: '不可达',
+  unknown: '未知',
+}
+
+const aliveLevelColor: Record<string, string> = {
+  business: 'green',
+  auth_blocked: 'gold',
+  app_error: 'volcano',
+  not_found: 'cyan',
+  app_not_ready: 'orange',
+  unreachable: 'red',
+  unknown: 'default',
+}
+
+const verdictClassLabel: Record<string, string> = {
+  normal: '正常可扫',
+  unknown: '未知',
+  native_404: '原生 404',
+  soft_200: '软 200（全 200 同形）',
+  soft_redirect: '软跳转',
+  uniform_error: '统一错误页',
+  uniform_auth: '统一鉴权页',
+  uniform_403: '统一 403 硬阻断',
+}
+
+const verdictClassColor: Record<string, string> = {
+  normal: 'green',
+  native_404: 'cyan',
+  soft_200: 'orange',
+  soft_redirect: 'orange',
+  uniform_error: 'volcano',
+  uniform_auth: 'gold',
+  uniform_403: 'red',
+  unknown: 'default',
+}
+
+const verdictOwnerLabel: Record<string, string> = {
+  cdn_waf: 'CDN / WAF',
+  gateway: '网关',
+  app_framework: '应用框架',
+  web_server: 'Web 服务器',
+  access_control: '访问控制',
+  unknown: '未知',
+}
+
+const verdictLayerLabel: Record<string, string> = {
+  soft_404: '应用软 404',
+  soft_redirect: '软跳转',
+  app_404: '应用原生 404',
+  waf: 'WAF 拦截',
+  reverse_proxy: '反向代理 / 网关',
+  access_control: '访问控制 / Web 服务器',
+  app_auth: '应用鉴权',
+  gateway_error: '网关错误页',
+  uniform_error: '统一错误页',
+  none: '无',
 }
 
 const fmtDate = (v?: string | null) => (v ? formatDate(v) : '—')
@@ -660,6 +734,7 @@ export default function AssetDetailPage() {
   const iconURL = site.icon_sha256 ? assetApi.iconURL(site.icon_sha256) : ''
   const endpoints = site.endpoints ?? []
   const shotSHA = capturedSHA || site.screenshot_sha256 || ''
+  const verdict = site.soft404_verdict || null
 
   return (
     <div className="space-y-4">
@@ -755,6 +830,14 @@ export default function AssetDetailPage() {
         <Tag className={badgeCls(stateVariant(site.state))}>
           {stateLabel[site.state] ?? site.state}
         </Tag>
+        {site.alive_level && (
+          <Tag
+            color={aliveLevelColor[site.alive_level] || 'default'}
+            title="存活分级：由真实探测按 HTTP 结果写回（业务存活 > 鉴权拦截 > 应用报错 > 未找到页；端口通但 HTTP 失败记为未就绪）"
+          >
+            存活 · {aliveLevelLabel[site.alive_level] || site.alive_level}
+          </Tag>
+        )}
         <Tag className={badgeCls(priorityVariant(site.priority))} title={`风险评分 ${site.risk_score}`}>
           {site.priority ? site.priority.toUpperCase() : '—'} · {site.risk_score}
         </Tag>
@@ -797,6 +880,50 @@ export default function AssetDetailPage() {
 
       <SectionCard title="治理" description="星标 / 标签 / 备注：人工运营字段，扫描流程不会改动。">
         <GovernanceCard key={site.id} site={site} />
+      </SectionCard>
+
+      <SectionCard
+        title="抗扫形态"
+        description="目录扫描接入的随机路径探针判定：统一错误页 / 统一 403 / 软 200 会被标为不可扫并跳过路径扫描；归属与层级说明拦截发生在哪一层。"
+      >
+        {!verdict || !verdict.class ? (
+          <p className="text-muted-foreground py-2 text-sm">
+            尚未判定：该站点还没跑过接入抗扫判定的目录扫描，或任务使用的仍是旧版本节点。
+          </p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Tag color={verdictClassColor[verdict.class] || 'default'}>
+                {verdictClassLabel[verdict.class] || verdict.class}
+              </Tag>
+              {verdict.owner && (
+                <Tag>归属 · {verdictOwnerLabel[verdict.owner] || verdict.owner}</Tag>
+              )}
+              {verdict.layer && (
+                <Tag>层级 · {verdictLayerLabel[verdict.layer] || verdict.layer}</Tag>
+              )}
+              {verdict.status !== undefined && (
+                <Tag className="font-mono">状态码 {verdict.status || '—'}</Tag>
+              )}
+              {verdict.scannable !== undefined && (
+                <Tag color={verdict.scannable ? 'green' : 'red'}>
+                  {verdict.scannable ? '可扫' : '跳过路径扫描'}
+                </Tag>
+              )}
+              {verdict.probes !== undefined && verdict.probes > 0 && (
+                <span className="text-xs text-muted-foreground">随机路径探针 {verdict.probes} 次</span>
+              )}
+            </div>
+            {verdict.reason && <div className="text-sm">{verdict.reason}</div>}
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              {verdict.server && <span>Server：{verdict.server}</span>}
+              {verdict.title && <span>同形页标题：{verdict.title}</span>}
+              {verdict.body_len !== undefined && verdict.body_len > 0 && (
+                <span>正文长度：{verdict.body_len} 字节</span>
+              )}
+            </div>
+          </div>
+        )}
       </SectionCard>
 
       <div className="grid gap-4 xl:grid-cols-3">
