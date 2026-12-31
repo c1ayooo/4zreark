@@ -490,6 +490,10 @@ func (s *DiscoveryService) AcceptCandidates(ctx context.Context, projectID int64
 	// 再转正剩下的——拒绝必须发生在转正之前，DecideCandidates 的 WHERE 只匹配
 	// pending，转正后再翻是翻不动的。泛解析根域的子域枚举只会产出无主垃圾
 	// （美团项目实测单根 1.1 万条），不该以 accepted 身份进候选池。
+	// 注意：通配符形态的候选（证书/被动源里常见的 "*.foo.meituan.com"）不是
+	// 拒绝理由——它代表 foo.meituan.com 这个子域存在，经 normalizeDiscoverDomain
+	// 归一成 foo.meituan.com 后照常转正、自动入种；只有归一后的主机解析到的
+	// 根域被 DNS 判定为泛解析时才拒绝。
 	pending, err := repo.Default().AssetCandidates().ListCandidates(ctx, projectID, string(repo.CandidatePending), 5000)
 	if err != nil {
 		return 0, err
@@ -508,7 +512,7 @@ func (s *DiscoveryService) AcceptCandidates(ctx context.Context, projectID int64
 			acceptIDs = append(acceptIDs, id)
 			continue
 		}
-		if isWildcardCandidateValue(value) || IsWildcardRoot(ctx, normalizeDiscoverDomain(value)) {
+		if IsWildcardRoot(ctx, normalizeDiscoverDomain(value)) {
 			wildcardIDs = append(wildcardIDs, id)
 			continue
 		}
@@ -524,7 +528,7 @@ func (s *DiscoveryService) AcceptCandidates(ctx context.Context, projectID int64
 		if _, err := repo.Default().AssetCandidates().DecideCandidates(ctx, projectID, wildcardIDs, false); err != nil {
 			log.Printf("[Discovery] 泛解析候选拒绝失败（%d 个）: %v", len(wildcardIDs), err)
 		} else {
-			log.Printf("[Discovery] 泛解析/通配符一票否决：%d 个候选已拒绝，不建种子不入资产", len(wildcardIDs))
+			log.Printf("[Discovery] 泛解析根域一票否决：%d 个候选已拒绝，不建种子不入资产", len(wildcardIDs))
 		}
 	}
 	// 取全量 accepted 列表按 ids 精确过滤，避免列表截断漏掉较早的候选。

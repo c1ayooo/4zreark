@@ -56,13 +56,6 @@ func IsWildcardRoot(ctx context.Context, host string) bool {
 	return defaultWildcardGuard.IsWildcardRoot(ctx, host)
 }
 
-// isWildcardCandidateValue 候选原值本身就是通配符形态（证书/被动源里常见
-// "*.foo.example.com"）。这种值不能把 "*.", 去掉后当普通主机转正，否则等于
-// 把整段泛解析范围当成一个真实域名放行；在候选转正前直接拒绝。
-func isWildcardCandidateValue(value string) bool {
-	return strings.Contains(strings.TrimSpace(value), "*")
-}
-
 // IsWildcardRoot 同上（实例方法，测试可注入 resolve / now）。
 func (g *WildcardGuard) IsWildcardRoot(ctx context.Context, host string) bool {
 	root := WildcardRootOf(host)

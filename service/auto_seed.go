@@ -83,7 +83,8 @@ func autoSeedCandidates(records []repo.RawRecord, seeds []*repo.Seed) []string {
 
 // autoSeedSameRootCandidateIDs 从待确认候选里挑出"已有启用 domain 种子同根"
 // 的域名候选 ID。新根域不接收，继续留在候选池人工确认；根域本身已经存在，
-// 不重复转正。是否泛解析由 AcceptCandidates 在做转正前统一判定并拒绝。
+// 不重复转正。通配符形态（*.foo.meituan.com）先归一为 foo.meituan.com 再判断；
+// 是否泛解析由 AcceptCandidates 在做转正前统一判定并拒绝。
 func autoSeedSameRootCandidateIDs(candidates []repo.AssetCandidate, seeds []*repo.Seed) []int64 {
 	roots := make([]string, 0, len(seeds))
 	seenRoot := map[string]bool{}
@@ -150,7 +151,7 @@ func (s *DiscoveryService) autoAcceptSameRootCandidates(ctx context.Context, pro
 		return updated, err
 	}
 	if updated > 0 {
-		log.Printf("[AutoSeed] 发现候选同根自动入种子：%d 个（project=%d，泛解析候选已剔除）", updated, projectID)
+		log.Printf("[AutoSeed] 发现候选同根自动入种子：%d 个（project=%d，泛解析根域已剔除）", updated, projectID)
 	}
 	return updated, nil
 }
