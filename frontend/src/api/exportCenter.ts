@@ -17,6 +17,7 @@ export interface ExportJob {
   size?: number
   error?: string
   error_message?: string
+  project_id?: number
   task_id?: string
   task_name?: string
   params?: Record<string, unknown>

@@ -213,7 +213,10 @@ export default function ExportCenterPage() {
       render: (_, job) => {
         if (job.task_name) return job.task_name
         if (job.task_id) return <span className="font-mono text-xs">{job.task_id}</span>
-        const pid = (job.params as { project_id?: number } | undefined)?.project_id
+        // 后端作业对象在顶层返回 project_id；params 历史/兼容形态可能是
+        // project_id 或 repo.AssetQuery 的 ProjectID 字段名，三处都兼容。
+        const params = job.params as { project_id?: number; ProjectID?: number } | undefined
+        const pid = job.project_id || job.params && (params?.project_id || params?.ProjectID)
         if (pid) return `项目 #${pid}`
         return job.kind === 'assets' ? '全部资产' : '—'
       },
