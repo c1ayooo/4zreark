@@ -2244,22 +2244,36 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 		}
 
 	case pipeline.SensitiveInfoResult:
+		sensitiveData := map[string]interface{}{
+			"target":     r.Target,
+			"url":        r.URL,
+			"type":       r.Type,
+			"pattern":    r.Pattern,
+			"matches":    r.Matches,
+			"location":   r.Location,
+			"severity":   r.Severity,
+			"confidence": r.Confidence,
+		}
+		// 命中原文/上下文回查字段（受限）：只在有值时追加，历史结果保持旧形状。
+		// 这些字段属于敏感数据，仅经治理权限接口 /api/sensitive-results/:id/body 回查。
+		if r.Context != "" {
+			sensitiveData["context"] = r.Context
+		}
+		if r.Line > 0 {
+			sensitiveData["line"] = r.Line
+		}
+		if r.BodyExcerpt != "" {
+			sensitiveData["body_excerpt"] = r.BodyExcerpt
+			sensitiveData["body_truncated"] = r.BodyTruncated
+			sensitiveData["body_size"] = r.BodySize
+		}
 		scanResult = &models.ScanResult{
 			TaskID:      s.task.ID,
 			WorkspaceID: s.task.WorkspaceID,
 			Type:        models.ResultTypeSensitive,
 			Source:      r.Source,
-			Data: map[string]interface{}{
-				"target":     r.Target,
-				"url":        r.URL,
-				"type":       r.Type,
-				"pattern":    r.Pattern,
-				"matches":    r.Matches,
-				"location":   r.Location,
-				"severity":   r.Severity,
-				"confidence": r.Confidence,
-			},
-			CreatedAt: time.Now(),
+			Data:        sensitiveData,
+			CreatedAt:   time.Now(),
 		}
 
 	case pipeline.VhostResult:

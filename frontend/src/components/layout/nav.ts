@@ -109,6 +109,7 @@ export const NAV_MODULES: NavModule[] = [
           { path: '/policies', label: '策略', roles: ROLE_OPS },
           { path: '/planning', label: '巡航', roles: ROLE_OPS },
           { path: '/tasklogs', label: '运行日志', roles: ROLE_OPS },
+          { path: '/exports', label: '导出中心', roles: ROLE_OPS },
         ],
       },
       {
@@ -118,6 +119,7 @@ export const NAV_MODULES: NavModule[] = [
         path: '/fingerprints',
         tabs: [
           { path: '/fingerprints', label: '指纹库', roles: ROLE_OPS },
+          { path: '/sensitive-rules', label: '敏感规则', roles: ROLE_OPS },
           { path: '/pocs', label: 'POC 与模板', roles: ROLE_ALL },
           { path: '/dictionaries', label: '字典', roles: ROLE_OPS },
           { path: '/sources', label: '数据源', roles: ROLE_OPS },

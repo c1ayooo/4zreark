@@ -25,6 +25,10 @@ const TasksPage = lazy(() => import('@/pages/tasks/TasksPage'))
 const TaskDetailPage = lazy(() => import('@/pages/tasks/TaskDetailPage'))
 const TaskCreatePage = lazy(() => import('@/pages/tasks/TaskCreatePage'))
 const TaskLogsPage = lazy(() => import('@/pages/tasks/TaskLogsPage'))
+// 导出中心（借鉴 ScopeSentry 的异步导出任务思路，独立实现）：任务/资产工作簿后台构建、下载与清理。
+const ExportCenterPage = lazy(() => import('@/pages/exports/ExportCenterPage'))
+// 敏感规则运营：规则 CRUD/启停、命中统计与原文回看。
+const SensitiveRulesPage = lazy(() => import('@/pages/sensitive/SensitiveRulesPage'))
 const VulnerabilitiesPage = lazy(() => import('@/pages/vulnerabilities/VulnerabilitiesPage'))
 const VulnerabilityDetailPage = lazy(() => import('@/pages/vulnerabilities/VulnerabilityDetailPage'))
 const POCsPage = lazy(() => import('@/pages/pocs/POCsPage'))
@@ -231,6 +235,8 @@ function App() {
               <Route path="/chat" element={<RoleRoute roles={ROLE_ALL}><ChatPage /></RoleRoute>} />
               <Route path="/chat/:id" element={<RoleRoute roles={ROLE_ALL}><ChatPage /></RoleRoute>} />
               <Route path="/pocs" element={<RoleRoute roles={ROLE_ALL}><POCsPage /></RoleRoute>} />
+              <Route path="/exports" element={<RoleRoute roles={ROLE_OPS}><ExportCenterPage /></RoleRoute>} />
+              <Route path="/sensitive-rules" element={<RoleRoute roles={ROLE_OPS}><SensitiveRulesPage /></RoleRoute>} />
               {/* 代码审计·提交/发现（原分析结果/分析产物并入：ALL） */}
               <Route path="/sentinel/commits" element={<RoleRoute roles={ROLE_ALL}><SentinelCommitsPage /></RoleRoute>} />
               <Route path="/sentinel/commits/:id" element={<RoleRoute roles={ROLE_ALL}><SentinelCommitDetailPage /></RoleRoute>} />

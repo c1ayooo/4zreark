@@ -16,6 +16,7 @@ import { collectionApi, type CollectionStage } from '@/api/collection'
 import { resultApi, type ResultType } from '@/api/results'
 import TaskTopologyView from '@/components/tasks/TaskTopologyView'
 import TaskAssetsView from '@/components/tasks/TaskAssetsView'
+import TaskProgressMatrix from '@/components/tasks/TaskProgressMatrix'
 import { useToast } from '@/components/ui/use-toast'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { getErrorMessage } from '@/lib/errors'
@@ -52,15 +53,16 @@ import {
 // Tab 配置 - ID 对应后端 ResultType；assets 是任务级资产视图（非结果类型）。
 // 爬虫页签已并入 URL（同一份 crawler 记录去重视图）、Web服务并入「端口与服务」（id 仍是 port），
 // 旧 id 经 TAB_REMAP 映射，深链不会落到不存在的页签。
-type VirtualTabId = 'wih' | 'js_clue' | 'dev_fp'
+type VirtualTabId = 'wih' | 'js_clue' | 'dev_fp' | 'matrix'
 type TaskTabId = ResultType | 'assets' | VirtualTabId
-const DERIVED_TAB_SOURCES: Record<VirtualTabId, { type: ResultType; source?: string; has?: string }> = {
+const DERIVED_TAB_SOURCES: Record<Exclude<VirtualTabId, 'matrix'>, { type: ResultType; source?: string; has?: string }> = {
   wih: { type: 'url', source: 'wih' },
   js_clue: { type: 'url', source: 'js_env_host,js_auth_hint' },
   dev_fp: { type: 'service', has: 'dev_findings' },
 }
 const tabConfig: { id: TaskTabId; label: string; countKeys?: string[] }[] = [
   { id: 'assets', label: '本次任务资产' },
+  { id: 'matrix', label: '进度矩阵' },
   { id: 'subdomain', label: '子域名' },
   { id: 'takeover', label: '子域名接管' },
   { id: 'app', label: 'APP' },
@@ -197,7 +199,7 @@ export default function TaskDetailPage() {
         has: derived?.has,
       })
     },
-    enabled: !!id && !!activeTab && currentTab !== 'port' && currentTab !== 'assets' && currentTab !== 'topology',
+    enabled: !!id && !!activeTab && currentTab !== 'port' && currentTab !== 'assets' && currentTab !== 'topology' && currentTab !== 'matrix',
     refetchInterval: taskRunning ? 5000 : false,
   })
 
@@ -332,7 +334,7 @@ export default function TaskDetailPage() {
     (tab.countKeys || [String(tab.id)]).reduce((sum, k) => sum + (resultStats[k] || 0), 0)
   const tabs = tabConfig
     .filter((tab) => {
-      if (tab.id === 'assets' || tab.id === 'topology') return true
+      if (tab.id === 'assets' || tab.id === 'topology' || tab.id === 'matrix') return true
       if (tabCount(tab) > 0) return true
       const sources = tabScanSources[String(tab.id)] || []
       return sources.some((src) => taskScanTypes.includes(src))
@@ -731,7 +733,7 @@ export default function TaskDetailPage() {
       </div>
 
       {/* Toolbar - 资产星图与本任务资产自带工具条 */}
-      {currentTab !== 'topology' && currentTab !== 'assets' && (
+      {currentTab !== 'topology' && currentTab !== 'assets' && currentTab !== 'matrix' && (
       <div className="border-b bg-background px-6 py-3">
         <div className="flex items-center gap-3">
           <div className="relative flex-1 max-w-md">
@@ -879,7 +881,9 @@ export default function TaskDetailPage() {
 
 
       <div className={currentTab === 'topology' ? 'flex-1 overflow-hidden' : 'flex-1 overflow-auto'}>
-        {currentTab === 'topology' ? (
+        {currentTab === 'matrix' ? (
+          <TaskProgressMatrix taskId={id!} taskStatus={task?.status} />
+        ) : currentTab === 'topology' ? (
           <TaskTopologyView taskId={id!} taskName={task?.name || ''} />
         ) : currentTab === 'assets' ? (
           <TaskAssetsView

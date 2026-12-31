@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Collapse, Input, Select, Tag } from 'antd'
 import { taskApi, templateApi, TaskConfig, TaskTemplate } from '@/api/tasks'
@@ -8,25 +8,70 @@ import { dictionaryApi } from '@/api/sources'
 import { nodeApi } from '@/api/nodes'
 import { proxyPoolApi } from '@/api/proxyPool'
 import { useToast } from '@/components/ui/use-toast'
-import { Play } from 'lucide-react'
+import {
+  Compass,
+  FolderSearch,
+  Globe,
+  Network,
+  Play,
+  ShieldAlert,
+  SlidersHorizontal,
+  type LucideIcon,
+} from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { splitScanTypes, STANDALONE_LABELS } from '@/lib/scanTypes'
+import ScanModulePicker from '@/components/tasks/ScanModulePicker'
 
-// 扫描类型全集（含独立任务类型：服务识别 / 暴露面探测 / 存量线索）
-const scanTypes = [
-  { id: 'port_scan', label: '端口扫描', description: '扫描开放端口' },
-  { id: 'service_detect', label: '服务识别', description: '真实协议握手识别服务类型和版本' },
-  { id: 'exposure_scan', label: '暴露面探测', description: '无凭据探测 Redis/ES/FTP 等匿名暴露' },
-  { id: 'clue_hunt', label: '存量线索', description: 'Wayback 遗留端点 / CDN 源站 / 云资源 / SaaS' },
-  { id: 'vuln_scan', label: '漏洞扫描', description: '检测已知漏洞' },
-  { id: 'fingerprint', label: '指纹识别', description: '识别目标指纹' },
-  { id: 'subdomain', label: '子域名枚举', description: '发现子域名' },
-  { id: 'takeover', label: '子域名接管', description: '检测子域名接管漏洞' },
-  { id: 'crawler', label: 'Web爬虫', description: '爬取网站URL和接口' },
-  { id: 'dir_scan', label: '目录扫描', description: '扫描敏感目录' },
-  { id: 'file_leak', label: '文件泄露', description: '.git/.env/备份等文件泄露探测（主动请求，默认不勾选）' },
-  { id: 'vhost', label: '虚拟主机', description: '同 IP 多域名 Host 绑定发现（主动探测，默认不勾选）' },
-]
+// 有独立参数面板的模块（其余模块只沿用扫描节奏与高级选项里的通用参数）
+const MODULES_WITH_PARAMS = new Set(['port_scan', 'vuln_scan', 'subdomain', 'crawler', 'dir_scan'])
+
+/** 逗号 / 空格 / 中文逗号分隔的列表输入 → 去重后的字符串数组（空输入返回 undefined 以省略字段） */
+function splitListInput(raw: string): string[] | undefined {
+  const list = Array.from(
+    new Set(
+      raw
+        .split(/[\s,，]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  )
+  return list.length > 0 ? list : undefined
+}
+
+/** 模块专属参数小节外壳：图标 + 标题 + 依赖/说明提示 + 参数字段 */
+function ModuleParamSection({
+  icon: Icon,
+  iconClass,
+  title,
+  description,
+  children,
+}: {
+  icon: LucideIcon
+  iconClass: string
+  title: string
+  description: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="rounded-lg border border-border bg-background/60 p-3">
+      <div className="mb-2.5 flex items-start gap-2">
+        <span
+          className={cn(
+            'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border',
+            iconClass,
+          )}
+        >
+          <Icon className="h-3.5 w-3.5" />
+        </span>
+        <div className="min-w-0">
+          <h4 className="text-sm font-medium text-foreground">{title}</h4>
+          <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      <div className="space-y-3">{children}</div>
+    </div>
+  )
+}
 
 // 页面入口默认配置：信息收集预设。
 // scanTypes 留空表示「由后端 CollectionModuleSet 决定（除漏洞验证外全跑）」，
@@ -110,6 +155,8 @@ export default function TaskCreateForm({
   // 任务出口（UI-DESIGN §6.24）：空 = 跟随三域策略；选了代理池里的 socks5 节点时端口扫描 /
   // 目录扫描 / 爬虫经它出网。只是个引用，出口 URL 不进表单与任务配置
   const [egressId, setEgressId] = useState(0)
+  // 漏洞扫描的 POC 模板 ID 草稿（逗号分隔原样保留，提交时拆成 pocIds: string[]）
+  const [pocIdsDraft, setPocIdsDraft] = useState('')
 
   const templatesRes = useQuery({
     queryKey: ['task-templates'],
@@ -117,6 +164,26 @@ export default function TaskCreateForm({
     enabled: queriesEnabled,
   })
   const templates: TaskTemplate[] = templatesRes.data?.data ?? []
+  const selectedScanTypes = formData.config.scanTypes || []
+  const activeTemplate = templateId ? templates.find((item) => item.id === templateId) : undefined
+  const templateScanCount = (activeTemplate?.config?.scan_types || activeTemplate?.config?.scanTypes || []).length
+  const isCollectionMode = variant !== 'dialog' && Boolean(formData.config.collection_mode)
+  const modulesWithParams = selectedScanTypes.filter((id) => MODULES_WITH_PARAMS.has(id))
+  // 模块参数面板里「爬虫 / 子域」依赖的参数开关
+  const crawlerEnabled = selectedScanTypes.includes('crawler')
+  const subdomainEnabled = selectedScanTypes.includes('subdomain')
+
+  const updateConfig = (patch: Partial<TaskConfig>) => {
+    setFormData((prev) => ({ ...prev, config: { ...prev.config, ...patch } }))
+  }
+
+  const handleScanTypesChange = (next: string[]) => {
+    updateConfig({ scanTypes: next })
+  }
+
+  const clearScanTypes = () => {
+    updateConfig({ scanTypes: [] })
+  }
 
   const { data: projectsRes } = useQuery({
     queryKey: ['projects'],
@@ -179,6 +246,7 @@ export default function TaskCreateForm({
     setProjectId(initialProjectId ?? 0)
     setNodeId('')
     setEgressId(0)
+    setPocIdsDraft('')
   }
 
   // 添加直接输入的目标
@@ -241,6 +309,20 @@ export default function TaskCreateForm({
     const isCollection = Boolean(formData.config.collection_mode)
     if (!isCollection && (formData.config.scanTypes?.length ?? 0) === 0) {
       toast({ title: '请选择至少一种扫描类型', variant: 'destructive' })
+      return
+    }
+    // 端口扫描（含信息收集预设，预设也可能用到自定义端口）选了 custom 模式时必须给端口范围
+    const portScanInEffect = isCollection || (formData.config.scanTypes || []).includes('port_scan')
+    if (
+      portScanInEffect &&
+      formData.config.port_scan_mode === 'custom' &&
+      !(formData.config.portRange || '').trim()
+    ) {
+      toast({
+        title: '请填写自定义端口范围',
+        description: '端口模式为「自定义端口范围」时必填，例如 80,443,8080-8090',
+        variant: 'destructive',
+      })
       return
     }
 
@@ -336,17 +418,6 @@ export default function TaskCreateForm({
     }))
   }
 
-  const toggleScanType = (scanTypeId: string) => {
-    const current = formData.config.scanTypes || []
-    const newTypes = current.includes(scanTypeId)
-      ? current.filter((t) => t !== scanTypeId)
-      : [...current, scanTypeId]
-    setFormData({
-      ...formData,
-      config: { ...formData.config, scanTypes: newTypes },
-    })
-  }
-
   return (
     <div className="space-y-4">
       {/* 策略：一键套用模块组合与节奏（UI-DESIGN §8 术语：任务模板改称策略） */}
@@ -376,8 +447,34 @@ export default function TaskCreateForm({
         </Button>
       </div>
 
+      {/* 策略套用提示：当前策略名称 / 描述 / 策略内模块数 / 已选模块数，可一键清空模块 */}
+      {activeTemplate && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="rounded bg-primary/10 px-1.5 py-px font-medium text-primary">
+              已套用策略
+            </span>
+            <span className="font-medium text-foreground">{activeTemplate.name}</span>
+            {activeTemplate.description && (
+              <span className="min-w-0 text-muted-foreground">{activeTemplate.description}</span>
+            )}
+            <span className="text-muted-foreground">
+              策略含 {templateScanCount} 个模块 · 当前已选 {selectedScanTypes.length} 个
+            </span>
+          </div>
+          <Button
+            size="small"
+            type="text"
+            className="h-6 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={clearScanTypes}
+          >
+            清空模块
+          </Button>
+        </div>
+      )}
+
       {/* 任务名称 + 任务描述 */}
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
           <label className="text-sm font-medium">
             任务名称 <span className="text-destructive">*</span>
@@ -473,29 +570,269 @@ export default function TaskCreateForm({
         </div>
       )}
 
-      {/* 扫描类型 - checkbox 风格调选，含独立任务类型 */}
-      <div className="space-y-1.5">
-        <label className="text-sm font-medium">
-          扫描类型 <span className="text-destructive">*</span>
-        </label>
-        <div className="grid grid-cols-4 gap-1.5">
-          {scanTypes.map((type) => (
-            <div
-              key={type.id}
-              className={cn(
-                'cursor-pointer rounded border px-2.5 py-1.5 text-center text-xs transition-colors',
-                formData.config.scanTypes?.includes(type.id)
-                  ? 'border-primary bg-primary/10 font-medium text-primary'
-                  : 'hover:bg-muted',
-              )}
-              onClick={() => toggleScanType(type.id)}
+      {/* 扫描模块：分组卡片选择器（分组 / 图标 / 配色 / 说明 / 常用·可选·主动探测提示） */}
+      <ScanModulePicker
+        value={selectedScanTypes}
+        onChange={handleScanTypesChange}
+        collectionPresetActive={isCollectionMode}
+      />
+
+      {/* 模块专属参数：只展示已选模块（或信息收集预设）真正用到的既有 config 字段 */}
+      <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">
+        <div className="flex items-start gap-2">
+          <SlidersHorizontal className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">模块参数</div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              按已选模块展示专属参数；未列出的模块沿用「扫描节奏」与「高级选项」里的通用参数。
+            </p>
+          </div>
+        </div>
+
+        {modulesWithParams.length === 0 && !isCollectionMode && (
+          <p className="rounded-md border border-dashed border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            已选模块暂无专属参数，可直接使用默认值；需要调整超时 / 并发 / 节点等请展开「高级选项」。
+          </p>
+        )}
+
+        <div className="space-y-2.5">
+          {/* 端口扫描：端口模式 + 自定义端口范围（custom 模式必填） */}
+          {(selectedScanTypes.includes('port_scan') || isCollectionMode) && (
+            <ModuleParamSection
+              icon={Network}
+              iconClass="border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400"
+              title="端口扫描"
+              description={
+                isCollectionMode && !selectedScanTypes.includes('port_scan')
+                  ? '信息收集预设已开启：端口扫描由预设自动启用，这里的端口模式 / 范围会传给预设使用。'
+                  : '选择端口扫描模式；「自定义端口范围」需填写范围后才能提交。'
+              }
             >
-              <div className="font-medium">{type.label}</div>
-              <div className={cn('text-muted-foreground', formData.config.scanTypes?.includes(type.id) && 'text-primary/70')}>
-                {type.description}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground">端口扫描模式</label>
+                  <Select
+                    className="w-full"
+                    value={formData.config.port_scan_mode || 'quick'}
+                    onChange={(value) => updateConfig({ port_scan_mode: value })}
+                    options={[
+                      { value: 'quick', label: '快速扫描（Top 100 常用端口）' },
+                      { value: 'top1000', label: 'Top 1000 端口' },
+                      { value: 'top2000', label: 'Top 2000 端口（较慢）' },
+                      { value: 'top5000', label: 'Top 5000 端口（慢）' },
+                      { value: 'full', label: '全端口 1-65535（很慢）' },
+                      { value: 'custom', label: '自定义端口范围' },
+                    ]}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    自定义端口范围
+                    {formData.config.port_scan_mode === 'custom' && (
+                      <span className="text-destructive"> *</span>
+                    )}
+                  </label>
+                  <Input
+                    value={formData.config.portRange || ''}
+                    disabled={formData.config.port_scan_mode !== 'custom'}
+                    placeholder="如 80,443,8080-8090"
+                    onChange={(e) => updateConfig({ portRange: e.target.value })}
+                  />
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {formData.config.port_scan_mode === 'custom'
+                      ? '仅自定义模式需要填写，支持逗号分隔的端口与 x-y 区间。'
+                      : '选择「自定义端口范围」后可编辑；其他模式使用内置端口集。'}
+                  </p>
+                </div>
               </div>
-            </div>
-          ))}
+            </ModuleParamSection>
+          )}
+
+          {/* 漏洞扫描：POC 模板 ID（poc_ids）；标签 / 严重级别过滤当前创建接口未透传，仅说明 */}
+          {selectedScanTypes.includes('vuln_scan') && (
+            <ModuleParamSection
+              icon={ShieldAlert}
+              iconClass="border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+              title="漏洞扫描"
+              description="可限定参与本次扫描的 POC 模板；留空则由后端使用全部已启用模板。"
+            >
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">
+                  指定 POC 模板 ID（可选）
+                </label>
+                <Input
+                  value={pocIdsDraft}
+                  placeholder="留空使用全部已启用 POC；多个 ID 用逗号或空格分隔"
+                  onChange={(e) => {
+                    const raw = e.target.value
+                    setPocIdsDraft(raw)
+                    updateConfig({ pocIds: splitListInput(raw) })
+                  }}
+                />
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  提交为 <code className="font-mono">poc_ids</code>
+                  {formData.config.pocIds && formData.config.pocIds.length > 0
+                    ? `（当前 ${formData.config.pocIds.length} 个模板）`
+                    : ''}
+                  。漏洞扫描默认关闭，需在系统设置中显式开启才会真正执行；按标签 / 严重级别筛选模板的字段（poc_tags / severity_filter）当前创建任务接口未透传。
+                </p>
+              </div>
+            </ModuleParamSection>
+          )}
+
+          {/* 子域名枚举：字典 + 第三方测绘引擎 + 任务级 key 覆盖 */}
+          {subdomainEnabled && (
+            <ModuleParamSection
+              icon={Globe}
+              iconClass="border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+              title="子域名枚举"
+              description="选择子域字典与测绘引擎；不勾选引擎时默认使用所有已配置 key 的引擎。"
+            >
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">子域字典</label>
+                <Select
+                  className="w-full"
+                  value={formData.config.subdomain_dict_id || 'builtin'}
+                  onChange={(v) => updateConfig({ subdomain_dict_id: v === 'builtin' ? '' : v })}
+                  options={[
+                    { value: 'builtin', label: '内置词表' },
+                    ...subDictList.map((d) => ({
+                      value: d.id,
+                      label: `${d.name}（${d.line_count} 条）`,
+                    })),
+                  ]}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">
+                  测绘引擎（子域名收集）
+                </label>
+                <div className="flex flex-wrap gap-x-3 gap-y-2">
+                  {['fofa', 'hunter', 'quake', 'zoomeye', 'shodan'].map((engine) => {
+                    const selected = formData.config.thirdparty_sources ?? []
+                    const checked = selected.includes(engine)
+                    return (
+                      <label
+                        key={engine}
+                        className="flex cursor-pointer items-center gap-1.5 text-sm text-foreground"
+                      >
+                        <input
+                          type="checkbox"
+                          className="h-3.5 w-3.5 accent-primary"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...selected, engine]
+                              : selected.filter((x) => x !== engine)
+                            updateConfig({ thirdparty_sources: next })
+                          }}
+                        />
+                        {engine.toUpperCase()}
+                      </label>
+                    )
+                  })}
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  不勾选 = 默认使用所有已配置 key 的引擎；引擎 key 在「数据源管理」配置，任务级 key 可在下方覆盖。
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs text-muted-foreground">FOFA Key（可选）</label>
+                  <Input
+                    value={formData.config.fofa_key || ''}
+                    onChange={(e) => updateConfig({ fofa_key: e.target.value })}
+                    placeholder="留空用数据源管理里的配置"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs text-muted-foreground">Hunter Key（可选）</label>
+                  <Input
+                    value={formData.config.hunter_key || ''}
+                    onChange={(e) => updateConfig({ hunter_key: e.target.value })}
+                    placeholder="留空用数据源管理里的配置"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs text-muted-foreground">Quake Key（可选）</label>
+                  <Input
+                    value={formData.config.quake_key || ''}
+                    onChange={(e) => updateConfig({ quake_key: e.target.value })}
+                    placeholder="留空用数据源管理里的配置"
+                  />
+                </div>
+              </div>
+            </ModuleParamSection>
+          )}
+
+          {/* 爬虫：每站页数 / 深度上限 */}
+          {crawlerEnabled && (
+            <ModuleParamSection
+              icon={Compass}
+              iconClass="border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400"
+              title="Web 爬虫"
+              description="爬虫保护上限在引擎层生效：到达上限后停止发请求，不只是截断结果；留空用默认（100 页 / 3 层）。"
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="text-xs text-muted-foreground">每站最多爬取页数</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={5000}
+                    placeholder="100"
+                    value={formData.config.max_pages ?? ''}
+                    onChange={(e) =>
+                      updateConfig({
+                        max_pages: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs text-muted-foreground">爬取深度（层）</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={10}
+                    placeholder="3"
+                    value={formData.config.max_depth ?? ''}
+                    onChange={(e) =>
+                      updateConfig({
+                        max_depth: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </ModuleParamSection>
+          )}
+
+          {/* 目录扫描：任务级字典（空 = spray 默认字典） */}
+          {selectedScanTypes.includes('dir_scan') && (
+            <ModuleParamSection
+              icon={FolderSearch}
+              iconClass="border-teal-500/30 bg-teal-500/10 text-teal-600 dark:text-teal-400"
+              title="目录扫描"
+              description="选择目录字典；不选则使用 spray 默认字典。"
+            >
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">目录字典</label>
+                <Select
+                  className="w-full"
+                  value={formData.config.dir_dict_id || 'builtin'}
+                  onChange={(v) => updateConfig({ dir_dict_id: v === 'builtin' ? '' : v })}
+                  options={[
+                    { value: 'builtin', label: 'spray 默认字典' },
+                    ...dirDictList.map((d) => ({
+                      value: d.id,
+                      label: `${d.name}（${d.line_count} 条）`,
+                    })),
+                  ]}
+                />
+              </div>
+            </ModuleParamSection>
+          )}
         </div>
       </div>
 
@@ -532,7 +869,7 @@ export default function TaskCreateForm({
             ))}
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <label className="text-xs text-muted-foreground">每秒请求上限</label>
             <Input
@@ -576,15 +913,15 @@ export default function TaskCreateForm({
         </p>
       </div>
 
-      {/* 高级选项（默认收起，UI-DESIGN §6.12 渐进披露）：节点 / 出口 / 爬虫保护 /
-          扫描参数 / 字典 / 测绘引擎——常规创建不需要它们；全部逻辑与状态零改动，
-          只是把这些段从主干挪进折叠面板，两个变体（dialog / page）同构。 */}
+      {/* 高级选项（默认收起，UI-DESIGN §6.12 渐进披露）：节点 / 出口 / 通用扫描参数 /
+          资产入库说明——常规创建不需要它们；模块专属参数（端口 / 漏洞 / 子域 / 爬虫 / 目录）
+          已在「模块参数」里按勾选动态展开，这里保留两个变体（dialog / page）共用的高级项。 */}
       <Collapse
         size="small"
         items={[
           {
             key: 'advanced',
-            label: '高级选项（节点 / 出口 / 爬虫保护 / 扫描参数 / 字典 / 测绘引擎）',
+            label: '高级选项（执行节点 / 出口 / 超时与并发 / 资产入库）',
             children: (
               <div className="space-y-4">
                 {/* 扫描节点：不选 = 使用系统默认节点 */}
@@ -635,78 +972,10 @@ export default function TaskCreateForm({
                   </p>
                 </div>
 
-                {/* 爬虫保护：每站页数/深度上限，防止深钻拖垮业务站 */}
+                {/* 通用扫描参数：端口模式 / 端口范围已移到「模块参数 · 端口扫描」，这里只留全模块通用的超时与并发 */}
       <div className="space-y-2">
-        <label className="text-sm font-medium">爬虫保护</label>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">每站最多爬取页数</label>
-            <Input
-              type="number"
-              min={0}
-              max={5000}
-              placeholder="100"
-              value={formData.config.max_pages ?? ''}
-              onChange={(e) =>
-                setFormData({
-                  ...formData,
-                  config: {
-                    ...formData.config,
-                    max_pages: e.target.value === '' ? undefined : Number(e.target.value),
-                  },
-                })
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">爬取深度（层）</label>
-            <Input
-              type="number"
-              min={0}
-              max={10}
-              placeholder="3"
-              value={formData.config.max_depth ?? ''}
-              onChange={(e) =>
-                setFormData({
-                  ...formData,
-                  config: {
-                    ...formData.config,
-                    max_depth: e.target.value === '' ? undefined : Number(e.target.value),
-                  },
-                })
-              }
-            />
-          </div>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          留空用默认（100 页 / 3 层）。引擎层生效：到达上限后爬虫停止发请求，不只是截断结果。
-        </p>
-      </div>
-
-      {/* 扫描参数：端口模式 / 超时 / 并发 */}
-      <div className="space-y-2">
-        <label className="text-sm font-medium">扫描参数</label>
-        <div className="grid grid-cols-3 gap-4">
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">端口模式</label>
-            <Select
-              className="w-full"
-              value={formData.config.port_scan_mode || 'quick'}
-              onChange={(value) =>
-                setFormData({
-                  ...formData,
-                  config: { ...formData.config, port_scan_mode: value },
-                })
-              }
-              options={[
-                { value: 'quick', label: '快速扫描（常用端口）' },
-                { value: 'top1000', label: 'Top 1000（nmap 频率序）' },
-                { value: 'top2000', label: 'Top 2000（较慢）' },
-                { value: 'top5000', label: 'Top 5000（慢）' },
-                { value: 'full', label: '全端口 1-65535（很慢）' },
-              ]}
-            />
-          </div>
+        <label className="text-sm font-medium">通用扫描参数</label>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <label className="text-xs text-muted-foreground">超时 (秒)</label>
             <Input
@@ -740,111 +1009,6 @@ export default function TaskCreateForm({
       <p className="text-muted-foreground text-xs">
         资产入库跟随勾选：端口扫描→端口入口；爬虫/目录→URL；指纹/服务识别→技术栈与图标。
       </p>
-
-      {/* 任务级字典：子域 / 目录分别选，空 = 内置词表 */}
-      {formData.config.scanTypes?.includes('subdomain') && (
-        <div className="flex items-center gap-3">
-          <label className="shrink-0 text-sm font-medium">子域字典</label>
-          <Select
-            className="h-8 min-w-0 flex-1 text-xs"
-            value={formData.config.subdomain_dict_id || 'builtin'}
-            onChange={(v) =>
-              setFormData({
-                ...formData,
-                config: { ...formData.config, subdomain_dict_id: v === 'builtin' ? '' : v },
-              })
-            }
-            options={[
-              { value: 'builtin', label: '内置词表' },
-              ...subDictList.map((d) => ({ value: d.id, label: `${d.name}（${d.line_count} 条）` })),
-            ]}
-          />
-        </div>
-      )}
-      {/* 第三方测绘引擎：仅子域名枚举相关；只勾选了已配置 key 的引擎才会真正生效 */}
-      {formData.config.scanTypes?.includes('subdomain') && (
-        <div className="space-y-2">
-          <label className="text-sm font-medium">测绘引擎（子域名收集）</label>
-          <div className="flex flex-wrap gap-3">
-            {['fofa', 'hunter', 'quake', 'zoomeye', 'shodan'].map((engine) => {
-              const selected = formData.config.thirdparty_sources ?? []
-              const checked = selected.includes(engine)
-              return (
-                <label key={engine} className="flex items-center gap-1.5 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={(e) => {
-                      const next = e.target.checked
-                        ? [...selected, engine]
-                        : selected.filter((x) => x !== engine)
-                      setFormData({
-                        ...formData,
-                        config: { ...formData.config, thirdparty_sources: next },
-                      })
-                    }}
-                  />
-                  {engine.toUpperCase()}
-                </label>
-              )
-            })}
-          </div>
-          <p className="text-muted-foreground text-xs">
-            不勾选 = 默认使用所有已配置 key 的引擎；引擎 key 在「数据源管理」配置，任务级 key 可在下方覆盖。
-          </p>
-          <div className="grid grid-cols-3 gap-4">
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">FOFA Key（可选）</label>
-              <Input
-                value={formData.config.fofa_key || ''}
-                onChange={(e) =>
-                  setFormData({ ...formData, config: { ...formData.config, fofa_key: e.target.value } })
-                }
-                placeholder="留空用数据源管理里的配置"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Hunter Key（可选）</label>
-              <Input
-                value={formData.config.hunter_key || ''}
-                onChange={(e) =>
-                  setFormData({ ...formData, config: { ...formData.config, hunter_key: e.target.value } })
-                }
-                placeholder="留空用数据源管理里的配置"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Quake Key（可选）</label>
-              <Input
-                value={formData.config.quake_key || ''}
-                onChange={(e) =>
-                  setFormData({ ...formData, config: { ...formData.config, quake_key: e.target.value } })
-                }
-                placeholder="留空用数据源管理里的配置"
-              />
-            </div>
-          </div>
-        </div>
-      )}
-      {formData.config.scanTypes?.includes('dir_scan') && (
-        <div className="flex items-center gap-3">
-          <label className="shrink-0 text-sm font-medium">目录字典</label>
-          <Select
-            className="h-8 min-w-0 flex-1 text-xs"
-            value={formData.config.dir_dict_id || 'builtin'}
-            onChange={(v) =>
-              setFormData({
-                ...formData,
-                config: { ...formData.config, dir_dict_id: v === 'builtin' ? '' : v },
-              })
-            }
-            options={[
-              { value: 'builtin', label: 'spray 默认字典' },
-              ...dirDictList.map((d) => ({ value: d.id, label: `${d.name}（${d.line_count} 条）` })),
-            ]}
-          />
-        </div>
-      )}
 
               </div>
             ),

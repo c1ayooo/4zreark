@@ -218,6 +218,7 @@ REQUIRED_TABLES=(
     notify_configs notifications notify_cooldowns
     dns_history
     dict_path_candidates dict_publish_log
+    sensitive_rules site_snapshots export_jobs
 )
 CHECK_SQL="select t from unnest(array[$(printf "'%s'," "${REQUIRED_TABLES[@]}" | sed 's/,$//')]) as t
             where to_regclass(t) is null"

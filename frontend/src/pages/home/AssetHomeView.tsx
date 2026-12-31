@@ -4,8 +4,11 @@ import { Activity, ArrowUpRight, Globe2, Layers, Server, TrendingUp } from 'luci
 import { Card, Table, Tag } from 'antd'
 import {
   CartesianGrid,
+  Cell,
   Line,
   LineChart,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -19,10 +22,13 @@ import { cn, formatDate, formatNumber, siteHostLabel } from '@/lib/utils'
 
 // 首页「资产」视角（docs/UI-DESIGN.md §6.1，2026-12-24 合并）：
 // 由原 /dashboard 仪表盘与 /asset-overview 资产总览合并而来——资产口径只留一份。
-// 移交/删除的面板：平台内置能力（第二套导航，随导航改版删除）、漏洞严重程度 /
+// 移交/删除的面板：平台内置能力（第二套导航，随导航改版删除）、
 // 待修复漏洞 / 在线节点（跨域待办收进首页「需要处理」条）、接口面 TOP / JS 密钥
 // 审计 / 测绘引擎用量 / 来源分布 / 最近活动（各自域的列表页已有入口）、
 // RealTimeMonitor（系统健康监控，后续归入「系统」域，暂不在首页展示）。
+// 2026-12-31：重新补充「漏洞严重等级」环形图（读取 /dashboard/stats 的
+// vulnerabilities.bySeverity，与首页待办共用 ['dashboard-stats'] 缓存），
+// 并为风险数量、巡检覆盖率增加阈值配色。
 
 const nf = new Intl.NumberFormat('zh-CN')
 
@@ -48,6 +54,101 @@ function formatWhen(value?: string) {
 // 下钻链接基元：q 表达式按资产查询 DSL 编码，落到资产列表的过滤视图
 const enc = (s: string) => encodeURIComponent(s)
 const assetDrill = (expr: string) => `/assets?q=${enc(expr)}`
+
+// ---------------------------------------------------------------------------
+// 漏洞严重等级：固定图表色（对齐设计令牌 sev.*.chart），红/橙/黄/蓝/灰在明暗主题下都可辨。
+// 数据来源：GET /dashboard/stats → data.vulnerabilities.bySeverity（Record<string, number>）。
+// ---------------------------------------------------------------------------
+const SEVERITY_LEVELS = [
+  {
+    key: 'critical',
+    label: '严重',
+    color: '#DC2626',
+    chip: 'border-sev-critical-soft-border bg-sev-critical-soft-bg text-sev-critical-soft-text',
+  },
+  {
+    key: 'high',
+    label: '高危',
+    color: '#F43F5E',
+    chip: 'border-sev-high-soft-border bg-sev-high-soft-bg text-sev-high-soft-text',
+  },
+  {
+    key: 'medium',
+    label: '中危',
+    color: '#F59E0B',
+    chip: 'border-sev-medium-soft-border bg-sev-medium-soft-bg text-sev-medium-soft-text',
+  },
+  {
+    key: 'low',
+    label: '低危',
+    color: '#00BCFF',
+    chip: 'border-sev-low-soft-border bg-sev-low-soft-bg text-sev-low-soft-text',
+  },
+  {
+    key: 'info',
+    label: '信息',
+    color: '#A1A1A1',
+    chip: 'border-border bg-muted text-muted-foreground',
+  },
+] as const
+
+type SeverityLevelKey = (typeof SEVERITY_LEVELS)[number]['key']
+
+interface SeverityDatum {
+  key: SeverityLevelKey
+  label: string
+  color: string
+  chip: string
+  value: number
+}
+
+function severityLevelKey(raw: string): SeverityLevelKey {
+  const key = raw.trim().toLowerCase()
+  if (key === 'critical' || key === 'crit' || key === '严重') return 'critical'
+  if (key === 'high' || key === '高危') return 'high'
+  if (key === 'medium' || key === 'med' || key === 'moderate' || key === '中危') return 'medium'
+  if (key === 'low' || key === '低危') return 'low'
+  // info / informational / unknown 及无法识别的历史取值归入“信息”，保证五档合计不丢数。
+  return 'info'
+}
+
+/** 把后端 bySeverity（任意大小写键名）规整为固定五档，并忽略非法/非正数值。 */
+function buildSeverityData(bySeverity?: Record<string, number>): {
+  rows: SeverityDatum[]
+  total: number
+} {
+  const counts: Record<SeverityLevelKey, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 }
+  for (const [rawKey, rawValue] of Object.entries(bySeverity ?? {})) {
+    const value = Number(rawValue)
+    if (!Number.isFinite(value) || value <= 0) continue
+    counts[severityLevelKey(rawKey)] += value
+  }
+  const rows = SEVERITY_LEVELS.map(
+    (level): SeverityDatum => ({
+      key: level.key,
+      label: level.label,
+      color: level.color,
+      chip: level.chip,
+      value: counts[level.key],
+    })
+  )
+  const total = rows.reduce((sum, row) => sum + row.value, 0)
+  return { rows, total }
+}
+
+// 风险数量阈值：0 中性；1–9 关注（琥珀）；≥10 风险（红）。用于内容变更/待确认候选等计数着色。
+const RISK_COUNT_DANGER = 10
+type MetricTone = 'warn' | 'danger'
+
+function riskTone(count: number): MetricTone | undefined {
+  if (count <= 0) return undefined
+  return count >= RISK_COUNT_DANGER ? 'danger' : 'warn'
+}
+
+function riskTextClass(count: number): string | undefined {
+  const tone = riskTone(count)
+  return tone === 'danger' ? 'text-destructive' : tone === 'warn' ? 'text-amber-500' : undefined
+}
 
 // ---------------------------------------------------------------------------
 // 布局基元：面板统一用 Panel（antd Card）做容器，视觉一致、网格对齐。
@@ -147,13 +248,13 @@ function MetricTile({
   label,
   value,
   meta,
-  danger,
+  tone,
   to,
 }: {
   label: string
   value: string | number
-  meta?: string
-  danger?: boolean
+  meta?: ReactNode
+  tone?: MetricTone
   to?: string
 }) {
   const body = (
@@ -162,7 +263,8 @@ function MetricTile({
       <p
         className={cn(
           'mt-1 text-2xl font-semibold tabular-nums leading-8',
-          danger && 'text-destructive'
+          tone === 'warn' && 'text-amber-500',
+          tone === 'danger' && 'text-destructive'
         )}
       >
         {value}
@@ -308,7 +410,12 @@ function AssetChangesPanel({ panels }: { panels?: DashboardPanels }) {
       <div className="grid grid-cols-3 gap-4">
         <MetricTile label="新增资产" value={formatNumber(firstSeen)} to={assetDrill('new_within="24h"')} />
         <MetricTile label="属性变化" value={formatNumber(attrChange)} to="/events?type=attribute_change" />
-        <MetricTile label="内容变更" value={formatNumber(contentChange)} danger={contentChange > 0} to="/events?type=content_change" />
+        <MetricTile
+          label="内容变更"
+          value={formatNumber(contentChange)}
+          tone={riskTone(contentChange)}
+          to="/events?type=content_change"
+        />
       </div>
       <div className="mt-4 divide-y border-t">
         {recent.length === 0 ? (
@@ -390,6 +497,16 @@ function CollectionPanel({ panels }: { panels?: DashboardPanels }) {
   const reachable = c?.watch_reachable ?? 0
   const checked = c?.watch_checked_24h ?? 0
   const coverage = reachable > 0 ? Math.min(100, Math.round((checked / reachable) * 100)) : 0
+  // 覆盖率阈值：≥90% 健康（绿）；≥60% 关注（琥珀）；<60% 偏低（红）；无可达站点时灰色不告警。
+  const coverageBarClass =
+    reachable <= 0
+      ? 'bg-muted-foreground/40'
+      : coverage >= 90
+        ? 'bg-emerald-500'
+        : coverage >= 60
+          ? 'bg-amber-500'
+          : 'bg-destructive'
+  const coverageLow = reachable > 0 && coverage < 60
   const changed = c?.watch_changed_24h ?? 0
 
   return (
@@ -398,7 +515,13 @@ function CollectionPanel({ panels }: { panels?: DashboardPanels }) {
         <MetricTile
           label="种子采集"
           value={formatNumber(done)}
-          meta={`队列 ${formatNumber(active)} · 失败 ${formatNumber(failed)} · 展开 ${formatNumber(found)}`}
+          meta={
+            <span>
+              队列 {formatNumber(active)} · 失败{' '}
+              <span className={cn(failed > 0 && 'font-medium text-destructive')}>{formatNumber(failed)}</span> ·
+              展开 {formatNumber(found)}
+            </span>
+          }
           to="/cruise"
         />
         <MetricTile
@@ -414,11 +537,26 @@ function CollectionPanel({ panels }: { panels?: DashboardPanels }) {
         <div className="min-w-0">
           <Link to="/cruise" className="block rounded transition-colors hover:text-primary">
             <p className="text-[13px] text-muted-foreground">巡检覆盖</p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums leading-8">{coverage}%</p>
+            <p
+              className={cn(
+                'mt-1 text-2xl font-semibold tabular-nums leading-8',
+                coverageLow && 'text-destructive'
+              )}
+            >
+              {coverage}%
+            </p>
           </Link>
-          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label="巡检覆盖率"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={coverage}
+            title={`巡检覆盖率 ${coverage}%（≥90% 健康，≥60% 需关注，<60% 偏低）`}
+          >
             <div
-              className={cn('h-full rounded-full', coverage >= 90 ? 'bg-primary' : 'bg-amber-500')}
+              className={cn('h-full rounded-full transition-colors', coverageBarClass)}
               style={{ width: `${Math.max(2, coverage)}%` }}
             />
           </div>
@@ -429,7 +567,7 @@ function CollectionPanel({ panels }: { panels?: DashboardPanels }) {
         <MetricTile
           label="内容变更站点"
           value={formatNumber(changed)}
-          danger={changed > 0}
+          tone={riskTone(changed)}
           meta="24h 内页面内容发生变化"
           to={assetDrill('changed_within="24h"')}
         />
@@ -497,7 +635,10 @@ function ProjectBreakdownPanel({ panels }: { panels?: DashboardPanels }) {
       render: (_: unknown, row: { changed_24h: number }) => (
         <Link
           to="/events?type=content_change"
-          className={cn('tabular-nums transition-colors hover:text-primary hover:underline', row.changed_24h > 0 && 'text-amber-500')}
+          className={cn(
+            'tabular-nums transition-colors hover:text-primary hover:underline',
+            riskTextClass(row.changed_24h)
+          )}
         >
           {formatNumber(row.changed_24h)}
         </Link>
@@ -515,7 +656,11 @@ function ProjectBreakdownPanel({ panels }: { panels?: DashboardPanels }) {
       key: 'pending',
       align: 'right' as const,
       render: (_: unknown, row: { id: number; pending_candidates: number }) =>
-        numLink(`/projects/${row.id}`, row.pending_candidates, row.pending_candidates > 0 ? 'font-medium text-amber-500' : undefined),
+        numLink(
+          `/projects/${row.id}`,
+          row.pending_candidates,
+          cn(row.pending_candidates > 0 && 'font-medium', riskTextClass(row.pending_candidates)) || undefined
+        ),
     },
     {
       title: '最近发现轮',
@@ -572,6 +717,128 @@ function PortPanel({ panels }: { panels?: DashboardPanels }) {
   )
 }
 
+/** 漏洞严重等级（新增）：沿用 Panel + Recharts 环形图，数据取自 dashboardApi.getStats() */
+function SeverityDonutPanel() {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['dashboard-stats'],
+    queryFn: () => dashboardApi.getStats(),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  })
+  const vulns = data?.data?.vulnerabilities
+  const { rows, total } = buildSeverityData(vulns?.bySeverity)
+  const hasData = total > 0
+  const slices = rows.filter((d) => d.value > 0)
+  const ariaLabel = hasData
+    ? `漏洞严重等级分布：${rows.map((d) => `${d.label} ${formatNumber(d.value)} 个`).join('，')}`
+    : '漏洞严重等级分布：暂无漏洞'
+
+  return (
+    <Panel
+      title="漏洞严重等级"
+      meta="全部漏洞 · 按严重度"
+      action={{ to: '/vulnerabilities', label: '查看漏洞' }}
+    >
+      {isLoading ? (
+        <div className="flex h-[248px] items-center justify-center text-sm text-muted-foreground">
+          加载中…
+        </div>
+      ) : isError ? (
+        <div className="flex h-[248px] items-center justify-center text-sm text-muted-foreground">
+          漏洞统计暂不可用。
+        </div>
+      ) : (
+        <div className="flex flex-col items-center gap-3">
+          <div className="relative h-[160px] w-[160px] shrink-0" role="img" aria-label={ariaLabel}>
+            {hasData ? (
+              <>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={slices}
+                      dataKey="value"
+                      nameKey="label"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={50}
+                      outerRadius={74}
+                      paddingAngle={2}
+                      startAngle={90}
+                      endAngle={-270}
+                      stroke="hsl(var(--card))"
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    >
+                      {slices.map((d) => (
+                        <Cell key={d.key} fill={d.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(value, name) => {
+                        const n = typeof value === 'number' ? value : Number(value) || 0
+                        return [
+                          `${formatNumber(n)}（${total > 0 ? Math.round((n / total) * 100) : 0}%）`,
+                          String(name),
+                        ]
+                      }}
+                      contentStyle={{
+                        background: 'hsl(var(--card))',
+                        border: '1px solid hsl(var(--border))',
+                        borderRadius: 4,
+                        fontSize: 12,
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="font-mono text-2xl font-semibold leading-7 tabular-nums">
+                    {formatNumber(total)}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">漏洞总数</span>
+                </div>
+              </>
+            ) : (
+              <div className="flex h-full w-full flex-col items-center justify-center rounded-full border-[14px] border-muted">
+                <span className="font-mono text-2xl font-semibold leading-7 tabular-nums">0</span>
+                <span className="text-[11px] text-muted-foreground">暂无漏洞</span>
+              </div>
+            )}
+          </div>
+
+          <ul className="w-full space-y-1.5" aria-label="各严重等级漏洞数量">
+            {rows.map((d) => {
+              const pct = total > 0 ? Math.round((d.value / total) * 100) : 0
+              return (
+                <li key={d.key} className="flex items-center gap-2 text-sm">
+                  <span
+                    className={cn(
+                      'inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none',
+                      d.chip
+                    )}
+                  >
+                    <span
+                      className="mr-1 h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: d.color }}
+                      aria-hidden="true"
+                    />
+                    {d.label}
+                  </span>
+                  <span className="ml-auto font-mono text-sm font-semibold tabular-nums">
+                    {formatNumber(d.value)}
+                  </span>
+                  <span className="w-10 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                    {total > 0 ? `${pct}%` : '—'}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+    </Panel>
+  )
+}
+
 // ---------------------------------------------------------------------------
 
 export default function AssetHomeView() {
@@ -599,10 +866,11 @@ export default function AssetHomeView() {
 
       <CollectionPanel panels={panels} />
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <RecentSitesPanel />
         <TechPanel panels={panels} />
         <PortPanel panels={panels} />
+        <SeverityDonutPanel />
       </div>
     </div>
   )

@@ -169,6 +169,14 @@ type SensitiveInfoResult struct {
 	Severity   string   `json:"severity"`   // 严重程度: critical, high, medium, low, info
 	Confidence int      `json:"confidence"` // 置信度 0-100
 	Source     string   `json:"source"`     // 来源
+	// 以下为命中原文/上下文回查字段（受限、不记日志）：Context 是首个命中词
+	// 周边的上下文片段，Line 是首个命中在响应体中的行号；BodyExcerpt 是响应体
+	// 原文快照（最多 256KB，仅附加到首个 body 命中，避免每条命中重复保存）。
+	Context       string `json:"context,omitempty"`
+	Line          int    `json:"line,omitempty"`
+	BodyExcerpt   string `json:"body_excerpt,omitempty"`
+	BodyTruncated bool   `json:"body_truncated,omitempty"`
+	BodySize      int    `json:"body_size,omitempty"`
 }
 
 // FileLeakResult 备份/敏感文件泄露检测结果

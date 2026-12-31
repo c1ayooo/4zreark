@@ -175,6 +175,7 @@ func (m *SensitiveModule) scanSensitive(target string) {
 	log.Printf("[%s] Found %d sensitive findings in %s", m.name, result.Found, target)
 
 	// 转换为流水线结果格式
+	bodyAttached := false
 	for _, finding := range result.Findings {
 		sensitiveResult := SensitiveInfoResult{
 			Target:     result.Target,
@@ -186,6 +187,16 @@ func (m *SensitiveModule) scanSensitive(target string) {
 			Severity:   finding.Severity,
 			Confidence: finding.Confidence,
 			Source:     "sensitive_scan",
+			Context:    finding.Context,
+			Line:       finding.Line,
+		}
+		// 响应体原文快照只挂到首个 body 命中上，后续命中通过 context 或
+		// 相同 task+url 的已有记录回查，避免同一页面重复落 256KB。
+		if !bodyAttached && finding.Location == "body" && result.BodyExcerpt != "" {
+			sensitiveResult.BodyExcerpt = result.BodyExcerpt
+			sensitiveResult.BodyTruncated = result.BodyTruncated
+			sensitiveResult.BodySize = result.BodySize
+			bodyAttached = true
 		}
 
 		select {

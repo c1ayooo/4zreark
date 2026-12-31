@@ -7,6 +7,7 @@ import type { TableProps } from 'antd'
 import { fpApi, type FpRule } from '@/api/fingerprints'
 import { useConfirm } from '@/components/common/confirm-provider'
 import ErrorPanel from '@/components/common/ErrorPanel'
+import { CodeEditor } from '@/components/ui/CodeEditor'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useToast } from '@/components/ui/use-toast'
 import { formatDate } from '@/lib/utils'
@@ -431,23 +432,27 @@ export default function FingerprintsPage() {
 
           <div className="space-y-1">
             <label className="text-sm font-medium">表达式（reconkit）</label>
-            <Input.TextArea
-              className="font-mono text-sm"
-              rows={4}
+            <CodeEditor
+              language="regex"
+              minRows={4}
+              maxRows={12}
+              ariaLabel="规则表达式（reconkit）"
               placeholder={'header="server"="nginx" && body="word"'}
               value={form.expression}
-              onChange={(e) => setForm({ ...form, expression: e.target.value })}
+              onChange={(value) => setForm({ ...form, expression: value })}
             />
           </div>
 
           <div className="space-y-1">
             <label className="text-sm font-medium">条件树 JSON（可选）</label>
-            <Input.TextArea
-              className="font-mono text-xs"
-              rows={6}
+            <CodeEditor
+              language="json"
+              minRows={6}
+              maxRows={18}
+              ariaLabel="条件树 JSON"
               placeholder={'{\n  "and": [\n    {"type": "body", "op": "contains", "value": "word"}\n  ]\n}'}
               value={form.condition}
-              onChange={(e) => setForm({ ...form, condition: e.target.value })}
+              onChange={(value) => setForm({ ...form, condition: value })}
             />
           </div>
 

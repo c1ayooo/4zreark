@@ -13,7 +13,7 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { statusTagClass } from '@/components/ui/StatusTag'
 import { ROLE_OPS } from '@/components/layout/nav'
 import { useAuthStore } from '@/store/auth'
-import { getErrorMessage } from '@/lib/errors'
+import PocImportDialog from '@/components/pocs/PocImportDialog'
 import TemplateEditorModal, { emptyTemplate, type TemplateEditorInitial } from './components/TemplateEditorModal'
 import DebugPanelModal from './components/DebugPanelModal'
 import { pocHasRestrictedProtocols } from './restricted'
@@ -25,7 +25,6 @@ export default function POCsPage() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const zipInputRef = useRef<HTMLInputElement>(null)
   // 在线调试是真实探测（§6.18），入口只对 operator+ 展示
   const canDebug = ROLE_OPS.includes(useAuthStore((s) => s.user?.role ?? 'viewer'))
   const [search, setSearch] = useState('')
@@ -39,9 +38,8 @@ export default function POCsPage() {
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingPOC, setEditingPOC] = useState<POC | null>(null)
   const [editorInitial, setEditorInitial] = useState<TemplateEditorInitial>(emptyTemplate)
-  const [isImporting, setIsImporting] = useState(false)
-  // ZIP 导入的逐文件失败原因（含受限协议拦截明细，§6.18 poison 提示条）
-  const [importErrors, setImportErrors] = useState<string[] | null>(null)
+  // 批量导入 ZIP 对话框（拖拽/选择、上传中、结果与逐条失败原因都在弹窗内展示）
+  const [importOpen, setImportOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
 
   const { data, isLoading, isError, error, refetch } = useQuery({
@@ -159,10 +157,6 @@ export default function POCsPage() {
 
   const handleImport = () => {
     fileInputRef.current?.click()
-  }
-
-  const handleZipImport = () => {
-    zipInputRef.current?.click()
   }
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -288,41 +282,6 @@ export default function POCsPage() {
     }
 
     return result
-  }
-
-  const handleZipFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-
-    if (!file.name.endsWith('.zip')) {
-      toast({ title: '请选择 ZIP 文件', variant: 'destructive' })
-      return
-    }
-
-    setIsImporting(true)
-    try {
-      const response = await pocApi.importZip(file)
-      // 兼容两种响应格式
-      const result = response.data || response
-      const imported = result.imported ?? 0
-      const failed = result.failed ?? 0
-      const skipped = result.skipped ?? 0
-
-      toast({
-        title: 'ZIP 导入完成',
-        description: `成功导入 ${imported} 个POC，失败 ${failed} 个，跳过 ${skipped} 个`,
-      })
-      // 有失败文件时逐条展示原因（含「模板安全守卫拒绝…命中受限协议块…」，
-      // §6.18 poison 提示条）；部分成功也算完成，横幅随下一次导入或手动关闭消失
-      setImportErrors(failed > 0 && (result.errors?.length ?? 0) > 0 ? result.errors ?? [] : null)
-      // 失效缓存即可，观察中的查询会自动重取
-      await queryClient.invalidateQueries({ queryKey: ['pocs'] })
-    } catch (error) {
-      toast({ title: '导入失败', description: getErrorMessage(error, '请检查文件格式与内容'), variant: 'destructive' })
-    } finally {
-      setIsImporting(false)
-      e.target.value = ''
-    }
   }
 
   const pocs = data?.data?.list || []
@@ -497,21 +456,16 @@ export default function POCsPage() {
         accept=".yaml,.yml,.json"
         onChange={handleFileChange}
       />
-      {/* Hidden file input for ZIP import */}
-      <input
-        type="file"
-        ref={zipInputRef}
-        className="hidden"
-        accept=".zip"
-        onChange={handleZipFileChange}
-      />
-
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-2">
         <h1 className="text-2xl font-bold">POC 与模板</h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button size="small" onClick={() => refetch()}>
             <RefreshCw className="h-4 w-4 mr-2" />
             刷新
+          </Button>
+          <Button size="small" onClick={() => setImportOpen(true)}>
+            <FileArchive className="h-4 w-4 mr-2" />
+            批量导入 ZIP
           </Button>
           <Dropdown
             trigger={['click']}
@@ -527,14 +481,14 @@ export default function POCsPage() {
                   key: 'zip',
                   icon: <FileArchive className="h-4 w-4" style={{ fontSize: 0 }} />,
                   label: '批量导入 (ZIP包)',
-                  onClick: () => handleZipImport(),
+                  onClick: () => setImportOpen(true),
                 },
               ],
             }}
           >
-            <Button size="small" disabled={isImporting}>
+            <Button size="small">
               <Upload className="h-4 w-4 mr-2" />
-              {isImporting ? '导入中...' : '导入'}
+              导入
               <ChevronDown className="h-4 w-4 ml-2" />
             </Button>
           </Dropdown>
@@ -553,34 +507,6 @@ export default function POCsPage() {
           </Button>
         </div>
       </div>
-
-      {/* ZIP 导入的逐文件失败明细（§6.18：受限协议拦截逐条列出模板名＋原因） */}
-      {importErrors && importErrors.length > 0 && (
-        <div role="alert" className="space-y-1.5 rounded-card border border-poison bg-poison-bg/40 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-sm font-medium text-poison-text">
-              导入失败 {importErrors.length} 个文件（未入库，原因如下）
-            </p>
-            <button
-              type="button"
-              onClick={() => setImportErrors(null)}
-              className="shrink-0 text-xs text-poison-text underline-offset-2 hover:underline"
-            >
-              关闭
-            </button>
-          </div>
-          <ul className="space-y-0.5">
-            {importErrors.slice(0, 10).map((msg, i) => (
-              <li key={i} className="break-words text-sm text-poison-text">
-                {msg}
-              </li>
-            ))}
-          </ul>
-          {importErrors.length > 10 && (
-            <p className="text-xs text-poison-text">还有 {importErrors.length - 10} 条未展示</p>
-          )}
-        </div>
-      )}
 
       {/* Search */}
       <div className="flex gap-4 items-center">
@@ -707,6 +633,16 @@ export default function POCsPage() {
 
       {/* 在线调试面板（单模板 × 单目标，真实探测） */}
       <DebugPanelModal poc={debugPOC} onClose={() => setDebugPOC(null)} />
+
+      {/* 批量导入 ZIP：拖拽/选择 .zip、上传中状态、结果与逐条错误、成功刷新 ['pocs'] */}
+      <PocImportDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={() => {
+          setSelectedIds([])
+          setPage(1)
+        }}
+      />
     </div>
   )
 }

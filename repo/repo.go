@@ -80,6 +80,10 @@ var requiredTables = []string{
 	"dns_history",
 	// 路径发布候选域（migration_dict_path_candidates.sql）
 	"dict_path_candidates", "dict_publish_log",
+	// 敏感规则运营、页面快照历史与异步导出中心（migration_sensitive_rules /
+	// migration_site_snapshots / migration_export_jobs；与 docs/sql/apply_all.sh
+	// REQUIRED_TABLES 两处同笔）
+	"sensitive_rules", "site_snapshots", "export_jobs",
 }
 
 var defaultRepo *Repo

@@ -172,6 +172,19 @@ func main() {
 	if err := service.EnsureSiteWatchSchema(context.Background()); err != nil {
 		log.Printf("[WARN] 站点巡检文本样本列初始化失败: %v", err)
 	}
+	if err := service.EnsureSiteSnapshotSchema(context.Background()); err != nil {
+		log.Printf("[WARN] 站点页面快照表初始化失败（首次使用时重试）: %v", err)
+	}
+	if n, err := service.InitSensitiveRules(context.Background()); err != nil {
+		log.Printf("[WARN] 敏感规则初始化失败（界面操作时会重试）: %v", err)
+	} else {
+		log.Printf("[Sensitive] 已加载 %d 条启用的敏感规则", n)
+	}
+	if err := service.ResumeExportJobs(context.Background()); err != nil {
+		log.Printf("[WARN] 导出中心启动恢复失败（首次操作时会重试）: %v", err)
+	} else {
+		log.Println("[ExportCenter] 异步导出 worker 已启动")
+	}
 	// 高危待捕检索的轮转列（同上，迁移文件之外的 runtime Ensure）。缺了它检索
 	// 只会静默空转，所以启动时兜底；失败不阻断启动，检索退化为不运行并留日志。
 	if err := repo.Default().Intels().EnsureHuntingSchema(context.Background()); err != nil {

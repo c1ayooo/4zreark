@@ -36,6 +36,7 @@ import { discoveryApi } from '@/api/discovery'
 import { siteNotesApi, siteScreenshotApi, screenshotSettingsApi } from '@/api/siteNotes'
 import { useAuthStore } from '@/store/auth'
 import ProfileDrawer from '@/components/assets/ProfileDrawer'
+import SiteSnapshotPanel from '@/components/assets/SiteSnapshotPanel'
 import SiteNoteDrawer from '@/components/site/SiteNoteDrawer'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatDate } from '@/lib/utils'
@@ -1057,6 +1058,13 @@ export default function AssetDetailPage() {
                 </div>
               </>
             )}
+          </SectionCard>
+
+          <SectionCard
+            title="页面快照"
+            description="内容巡检每次抓取后保存的快照时间线；可回看正文/原始 HTML，并对比相邻版本的正文差异。"
+          >
+            <SiteSnapshotPanel siteId={site.id} />
           </SectionCard>
 
           {shotSHA && (

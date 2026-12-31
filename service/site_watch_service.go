@@ -186,6 +186,10 @@ func (s *SiteWatchService) CheckOne(ctx context.Context, w repo.WatchSite) (chan
 	if err := saveWatchTextSample(ctx, w.SiteID, newSample); err != nil {
 		log.Printf("[SiteWatch] %s 文本样本落库失败: %v", w.Host, err)
 	}
+	// 页面监控快照历史（首次 / legacy 基准 / 未变 / 变更 四条路径都尝试落一条）：
+	// 必须在下面的早退之前执行；按 (site_id, 正文 hash) 去重 + 每站保留上限裁旧，
+	// 失败只记日志，不影响巡检判定与通知。
+	saveWatchSnapshot(ctx, w, url, snap, rawHash, textHash, newSample, isChange)
 	if firstSeen || !isChange {
 		return false, false, nil
 	}

@@ -21,6 +21,12 @@ type SensitiveResult struct {
 	Found    int                `json:"found"`
 	Findings []SensitiveFinding `json:"findings"`
 	ScanTime time.Duration      `json:"scan_time_ms"`
+	// BodyExcerpt 是响应体原文的受限快照（最多 SensitiveBodyStoreLimit 字节，
+	// 非法 UTF-8 已替换为 '?'），只用于命中原文回查；BodySize 是截断前的原始
+	// 长度（受读取上限 1MB 约束）。没有命中时 BodyExcerpt 为空，不落库。
+	BodyExcerpt   string `json:"body_excerpt,omitempty"`
+	BodyTruncated bool   `json:"body_truncated,omitempty"`
+	BodySize      int    `json:"body_size,omitempty"`
 }
 
 // SensitiveFinding represents a single sensitive information finding
@@ -31,6 +37,10 @@ type SensitiveFinding struct {
 	Location   string   `json:"location"` // url, body, header, js
 	Severity   string   `json:"severity"`
 	Confidence int      `json:"confidence"`
+	// Context 是首个命中词前后各 SensitiveContextRadius 字节的上下文片段
+	// （压缩空白、按 UTF-8 截断）；Line 是首个命中在响应体中的 1 起始行号。
+	Context string `json:"context,omitempty"`
+	Line    int    `json:"line,omitempty"`
 }
 
 // SensitivePattern represents a sensitive information pattern
@@ -243,35 +253,53 @@ func (s *ContentScanner) ScanSensitiveInfo(ctx context.Context, target string) *
 		return result
 	}
 	bodyStr := string(body)
+	result.BodySize = len(bodyStr)
 
-	// Get sensitive patterns from config
-	patterns := getSensitivePatterns()
+	// 运营台下发的动态规则优先；未加载动态规则时回退内置/配置规则。
+	patterns := activeSensitivePatterns()
+	names := make([]string, 0, len(patterns))
+	for name := range patterns {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 
 	// Check body for sensitive patterns
-	for name, pattern := range patterns {
-		matches := pattern.Regex.FindAllString(bodyStr, 10) // Limit to 10 matches
-		if len(matches) > 0 {
-			// Deduplicate
-			seen := make(map[string]bool)
-			uniqueMatches := make([]string, 0)
-			for _, m := range matches {
-				if !seen[m] && len(m) < 200 { // Skip very long matches
-					seen[m] = true
-					uniqueMatches = append(uniqueMatches, m)
+	for _, name := range names {
+		pattern := patterns[name]
+		locs := pattern.Regex.FindAllStringIndex(bodyStr, 10) // Limit to 10 matches
+		if len(locs) == 0 {
+			continue
+		}
+		// Deduplicate
+		seen := make(map[string]bool)
+		uniqueMatches := make([]string, 0, len(locs))
+		firstStart, firstEnd := -1, -1
+		for _, loc := range locs {
+			m := bodyStr[loc[0]:loc[1]]
+			if !seen[m] && len(m) < 200 { // Skip very long matches
+				seen[m] = true
+				uniqueMatches = append(uniqueMatches, m)
+				if firstStart < 0 {
+					firstStart, firstEnd = loc[0], loc[1]
 				}
 			}
+		}
 
-			if len(uniqueMatches) > 0 {
-				result.Findings = append(result.Findings, SensitiveFinding{
-					Type:       pattern.Type,
-					Pattern:    name,
-					Matches:    uniqueMatches,
-					Location:   "body",
-					Severity:   pattern.Severity,
-					Confidence: 70,
-				})
-				result.Found += len(uniqueMatches)
+		if len(uniqueMatches) > 0 {
+			finding := SensitiveFinding{
+				Type:       pattern.Type,
+				Pattern:    name,
+				Matches:    uniqueMatches,
+				Location:   "body",
+				Severity:   pattern.Severity,
+				Confidence: 70,
 			}
+			if firstStart >= 0 {
+				finding.Context = sensitiveContextSnippet(bodyStr, firstStart, firstEnd)
+				finding.Line = 1 + strings.Count(bodyStr[:firstStart], "\n")
+			}
+			result.Findings = append(result.Findings, finding)
+			result.Found += len(uniqueMatches)
 		}
 	}
 
@@ -310,6 +338,12 @@ func (s *ContentScanner) ScanSensitiveInfo(ctx context.Context, target string) *
 	})
 
 	result.ScanTime = time.Since(start) / time.Millisecond
+	// 仅在确有命中时附带受限原文快照，避免把无关响应体带出扫描器。
+	if result.Found > 0 && result.BodySize > 0 {
+		excerpt, truncated := sensitiveBodyExcerpt(bodyStr)
+		result.BodyExcerpt = excerpt
+		result.BodyTruncated = truncated
+	}
 	return result
 }
 

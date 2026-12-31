@@ -23,6 +23,7 @@ import EmptyState from '@/components/common/EmptyState'
 import { useConfirm } from '@/components/common/confirm-provider'
 import CreateTaskFromAssetsDialog from '@/components/tasks/CreateTaskFromAssetsDialog'
 import ProfileDrawer, { type ProfileJumpTarget } from '@/components/assets/ProfileDrawer'
+import { AssetQueryTags, useAssetSearchHelp } from '@/components/assets/AssetSearchHelp'
 import {
   CertDimension,
   CipDimension,
@@ -694,8 +695,11 @@ export default function AssetsPage() {
     },
   })
 
-  const applyQuery = () => {
-    const next = q.trim()
+  // 应用查询：同步输入框 → 后端 query-check 校验 → 写入 appliedQ（URL 持久化）并回到第 1 页。
+  // 搜索按钮、回车、清空、动态标签移除（removeQueryCondition）都走这一条路径。
+  const applyQueryText = (raw: string) => {
+    const next = raw.trim()
+    setQ(next)
     if (!next) {
       setAppliedQ('')
       setPage(1)
@@ -709,6 +713,10 @@ export default function AssetsPage() {
       })
       .catch((e: any) => toast({ title: '查询语法错误', description: e?.message, variant: 'destructive' }))
   }
+  const applyQuery = () => applyQueryText(q)
+  const removeQueryCondition = (next: string) => applyQueryText(next)
+  // 三段式搜索帮助（字段 → 操作符 → 值）与键盘可达性；面板是文档流卡片，不遮挡输入与结果
+  const searchHelp = useAssetSearchHelp({ value: q, onApply: applyQuery, onValueChange: setQ })
 
   // 切换粒度会清掉视图与口径（它们对新粒度没有意义）；切换视图只保留项目与查询串
   const changeKind = (v: AssetKind) => {
@@ -1315,8 +1323,11 @@ export default function AssetsPage() {
             className="pl-9 font-mono text-sm"
             placeholder={kind === 'record' ? '搜索主机 / URL / 标题' : 'status_code="200" && domain="example.com"'}
             value={q}
-            onChange={(e) => setQ(e.target.value)}
-            onPressEnter={applyQuery}
+            onChange={searchHelp.handleChange}
+            onFocus={searchHelp.handleFocus}
+            onBlur={searchHelp.handleBlur}
+            onKeyDown={searchHelp.handleKeyDown}
+            {...searchHelp.inputAria}
           />
         </div>
         <Button type="primary" onClick={applyQuery}>查询</Button>
@@ -1353,6 +1364,19 @@ export default function AssetsPage() {
           更多筛选{activeMoreCount > 0 ? ` · ${activeMoreCount}` : ''}
         </Button>
       </div>
+
+      {/* 三段式字段/操作符/值帮助：随输入片段实时过滤，↑↓ 选择、Enter / Tab 填入、Esc 关闭 */}
+      {searchHelp.panel}
+
+      {/* 输入预览：输入已解析但尚未应用（query-check）时展示，移除条件会同步输入框并重新应用 */}
+      {q.trim() && q.trim() !== appliedQ.trim() && (
+        <AssetQueryTags query={q} label="输入预览" tone="preview" onRemove={removeQueryCondition} />
+      )}
+
+      {/* 已应用条件：来自 appliedQ（与 URL 持久化一致），点击 × 移除后重建 q 并重新应用 */}
+      {appliedQ.trim() && (
+        <AssetQueryTags query={appliedQ} label="已应用条件" tone="applied" onRemove={removeQueryCondition} />
+      )}
 
       {/* 主筛选条（§6.10）：四档范围胶囊筛选条最左、12 维页签是页面主形态——
           常驻不收进「更多筛选」，默认访问 /assets 两个主控件直接可见 */}
@@ -1464,29 +1488,6 @@ export default function AssetsPage() {
               options={[20, 50, 100, 200, 500].map((n) => ({ value: String(n), label: String(n) }))}
             />
           </div>
-        </div>
-      )}
-
-      {/* 当前生效的查询串压缩成单行 chip，× 可直接清除 */}
-      {appliedQ && (
-        <div className="flex">
-          <span className="flex max-w-full items-center gap-1 rounded-full border bg-muted/40 py-0.5 pl-3 pr-1.5">
-            <span className="truncate font-mono text-[13px] text-muted-foreground" title={appliedQ}>
-              {appliedQ}
-            </span>
-            <button
-              type="button"
-              aria-label="清除查询条件"
-              className="shrink-0 rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              onClick={() => {
-                setQ('')
-                setAppliedQ('')
-                setPage(1)
-              }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </span>
         </div>
       )}
 

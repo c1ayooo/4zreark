@@ -77,6 +77,12 @@ func setupRouter(nodeHub *api.NodeHub) *gin.Engine {
 	// 多维导出（P2：任务 / 资产 xlsx 工作簿）：/exports 命名空间，
 	// 权限档位（task:read / asset:read）在注册函数内，对齐既有导出端点。
 	api.RegisterExportRoutes(protected)
+	// 导出中心（异步作业：任务/资产 xlsx 入队、进度、下载、重试、过期清理）。
+	api.RegisterExportCenterRoutes(protected)
+	// 敏感规则运营（内置/自定义 Go RE2 规则、试跑、统计与命中原文回看）。
+	api.RegisterSensitiveRuleRoutes(protected)
+	// 站点页面快照历史与版本 diff（内容巡检落库）。
+	api.RegisterSiteSnapshotRoutes(protected)
 	registerGovernanceRoutes(protected)
 	registerUserRoutes(protected)
 	registerTaskRoutes(protected)
@@ -460,6 +466,7 @@ func registerTaskRoutes(protected *gin.RouterGroup) {
 		taskGroup.DELETE("/templates/:id", middleware.RequirePermission("task:write"), taskHandler.DeleteTaskTemplate)
 		taskGroup.POST("/from-template", middleware.RequirePermission("task:write"), taskHandler.CreateTaskFromTemplate)
 		taskGroup.GET("/:id", middleware.RequirePermission("task:read"), taskHandler.GetTask)
+		taskGroup.GET("/:id/progress-matrix", middleware.RequirePermission("task:read"), api.NewTaskProgressHandler().GetTaskProgressMatrix)
 		taskGroup.GET("/:id/throttle", middleware.RequirePermission("task:read"), taskHandler.GetTaskThrottle)
 		taskGroup.PUT("/:id/throttle", middleware.RequirePermission("task:write"), taskHandler.PutTaskThrottle)
 		taskGroup.POST("", middleware.RequirePermission("task:write"), taskHandler.CreateTask)
