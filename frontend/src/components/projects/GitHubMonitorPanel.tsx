@@ -59,6 +59,20 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
   // 开关与文案一律用有效值：没保存过设置的资产组默认「监控中」，
   // 与后端 coalesce(s.enabled, true) 的实际参与口径一致。
   const effectiveEnabled = overview?.effective_enabled ?? false
+  // “开关打开”不等于监控真的在跑：监控循环要求 Token 可用且至少有一条
+  // 启用的关键词规则（后端不会自动创建）。把缺口显式展示，避免误报“监控中”。
+  const tokenReady = Boolean(overview?.token_pool?.configured && (overview.token_pool.enabled ?? 0) > 0)
+  const hasMonitorRules = rules.length > 0
+  const monitorBooted = overview?.monitor_ready === true
+  const isMonitoring = effectiveEnabled && tokenReady && hasMonitorRules && monitorBooted
+  const monitorGap = !tokenReady
+    ? '检索 Token 池没有可用 Token'
+    : !hasMonitorRules
+      ? '尚未配置监控关键词规则'
+      : !monitorBooted
+        ? '监控服务尚未就绪'
+        : ''
+  const monitorLabel = !effectiveEnabled ? '已暂停' : isMonitoring ? '监控中' : '已启用 · 未就绪'
 
   const findingsQuery = useQuery({
     queryKey: ['github-monitor-findings', projectId, statusFilter, page],
@@ -252,14 +266,21 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
                 loading={settingsMutation.isPending}
                 onChange={(enabled) => settingsMutation.mutate({ enabled })}
               />
-              <span className="text-sm">{effectiveEnabled ? '监控中' : '已暂停'}</span>
+              <span className="text-sm">{monitorLabel}</span>
+              {effectiveEnabled && !isMonitoring && monitorGap && (
+                <span className="text-amber-600 dark:text-amber-400 text-xs">
+                  尚未开始监控：{monitorGap}
+                </span>
+              )}
               {!overview?.monitor_ready && (
                 <span className="text-destructive text-xs">{overview?.monitor_error}</span>
               )}
             </div>
             <p className="text-muted-foreground text-xs">
-              {overview?.token_pool?.configured
+              {overview?.token_pool?.configured && tokenReady
                 ? `检索 Token 池：${overview.token_pool.enabled} 个号可用`
+                : overview?.token_pool?.configured
+                  ? '检索 Token 池：0 个可用（无可用号或全部停用）'
                 : isAdmin
                   ? '检索 Token 池未配置'
                   : '检索 Token 池未配置，请联系管理员'}
@@ -267,7 +288,7 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
                   operator 仅状态（UI-DESIGN：管理员带 /settings?tab=github-tokens 深链，operator 仅状态）。 */}
               {isAdmin && (
                 <Link to="/settings?tab=github-tokens" className="text-primary hover:underline">
-                  {' '}· 前往系统设置配置 →
+                  {' '}· {tokenReady ? '管理 Token 池 →' : '前往系统设置配置 →'}
                 </Link>
               )}
             </p>
@@ -277,7 +298,11 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-muted-foreground text-xs">监控关键词：</span>
-              {rules.length === 0 && <span className="text-muted-foreground text-xs">暂无（启用时自动按资产组名创建一条）</span>}
+              {rules.length === 0 && (
+                <span className="text-amber-600 dark:text-amber-400 text-xs">
+                  尚未配置（请先在下方输入关键词并点击「加关键词」；系统不会自动创建）
+                </span>
+              )}
               {rules.map((rule) => (
                 <Tag
                   key={rule.id}
@@ -294,6 +319,7 @@ export function GitHubMonitorPanel({ projectId }: { projectId: number }) {
             <div className="flex gap-2">
               <Input
                 size="small"
+                id="github-monitor-keyword-input"
                 className="w-96"
                 placeholder="新增关键词，逗号/空格分隔（如：example.com 某公司名 内部系统代号）"
                 value={ruleInput}

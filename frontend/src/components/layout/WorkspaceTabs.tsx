@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth'
 import { canonicalNavPath, visibleTabs, workspaceTabsFor } from './nav'
@@ -11,7 +11,6 @@ import { canonicalNavPath, visibleTabs, workspaceTabsFor } from './nav'
 // 滚动或位移；页面不要再自行放置（页面自带的 ?tab= 分段控件与本条并存、互不替代）。
 export default function WorkspaceTabs() {
   const location = useLocation()
-  const navigate = useNavigate()
   const { user } = useAuthStore()
   const role = user?.role ?? 'viewer'
 
@@ -30,18 +29,18 @@ export default function WorkspaceTabs() {
         {tabs.map((tab) => {
           const active = tab.path === activePath
           return (
-            <button
+            <Link
               key={tab.path}
-              type="button"
-              onClick={() => navigate(tab.path)}
+              to={tab.path}
               aria-current={active ? 'page' : undefined}
               className={cn(
                 'h-7 shrink-0 whitespace-nowrap rounded-ctl px-3 text-[13px] leading-none transition-colors',
+                'inline-flex items-center',
                 active ? 'bg-s4 text-ink-1' : 'text-ink-4 hover:bg-s4/60 hover:text-ink-2'
               )}
             >
               {tab.label}
-            </button>
+            </Link>
           )
         })}
       </nav>

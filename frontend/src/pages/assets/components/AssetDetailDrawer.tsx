@@ -5,6 +5,7 @@ import { Star } from 'lucide-react'
 import { assetApi, type Site, type SiteRoute } from '@/api/assets'
 import { formatDate } from '@/lib/utils'
 import { statusTagClass, type BadgeVariant } from '@/components/ui/StatusTag'
+import { siteLiveness } from '@/lib/siteLiveness'
 import { CertExpiryTag } from './GovernanceCard'
 
 export type DrawerTab = 'overview' | 'endpoints' | 'routes' | 'records' | 'fingerprints' | 'verifications' | 'vulns'
@@ -20,13 +21,6 @@ function severityVariant(sev: string): BadgeVariant {
   if (sev === 'critical' || sev === 'high') return 'destructive'
   if (sev === 'medium') return 'warning'
   return 'secondary'
-}
-
-export const stateLabel: Record<string, string> = {
-  reachable: '可访问',
-  lost: '失联',
-  archived: '已归档',
-  pending: '待验证',
 }
 
 // 从 AssetsPage 迁出的详情抽屉:站点档案(入口/原始记录/指纹/验证)。
@@ -86,13 +80,6 @@ export default function AssetDetailDrawer({
   })
   const routes = routesQuery.data?.data ?? []
 
-  const stateVariant = (state: string): BadgeVariant => {
-    if (state === 'reachable') return 'default'
-    if (state === 'lost') return 'destructive'
-    if (state === 'archived') return 'outline'
-    return 'secondary'
-  }
-
   return (
     <Drawer
       open={!!site}
@@ -107,8 +94,11 @@ export default function AssetDetailDrawer({
               {site.host || site.value}
             </div>
             <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-              <Tag className={statusTagClass(stateVariant(site.state))}>
-                {stateLabel[site.state] ?? site.state}
+              <Tag
+                className={statusTagClass(siteLiveness(site).variant)}
+                title={siteLiveness(site).title}
+              >
+                {siteLiveness(site).label}
               </Tag>
               {site.starred && <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" aria-label="已星标" />}
               {site.cert_not_after && <CertExpiryTag notAfter={site.cert_not_after} />}
@@ -174,7 +164,7 @@ export default function AssetDetailDrawer({
                 </div>
                 <div className="divide-y text-sm">
                   {[
-                    ['状态', stateLabel[site.state] ?? site.state],
+                    ['连通 / 存活', siteLiveness(site).label],
                     ['标题', site.title || '—'],
                     ['IP', site.ip || '—'],
                     ['协议 / 端口', `${site.protocol}:${site.port}`],

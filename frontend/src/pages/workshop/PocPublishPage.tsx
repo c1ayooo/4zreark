@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Send } from 'lucide-react'
-import { Button, Table, Tag } from 'antd'
+import { Alert, Button, Table, Tag } from 'antd'
 import type { TableProps } from 'antd'
+import { Link } from 'react-router-dom'
 
 import { publishApi, type PocPublishLogEntry } from '@/api/publish'
 import RecordDetailDrawer from '@/components/common/RecordDetailDrawer'
 import { formatDate } from '@/lib/utils'
 import { statusTagClass } from '@/components/ui/StatusTag'
 import { StatsCardGrid } from '@/components/common/StatsCardGrid'
+import { useAuthStore } from '@/store/auth'
 
 // PoC 发布页（模板工坊，2026-12-30）：已验真载体发布到模板仓的落库结论（poc_publish_log）。
 // 发布动作在上下文里——威胁情报实体行 / 哨兵发现的「发布」按钮；这里集中看结果。
@@ -25,6 +27,7 @@ const publishStatus: Record<string, { label: string; cls: string }> = {
 
 export default function PocPublishPage() {
   const queryClient = useQueryClient()
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
 
   const logs = useQuery({ queryKey: ['poc-publish-log'], queryFn: () => publishApi.pocLog(100) })
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['poc-publish-log'] })
@@ -44,6 +47,7 @@ export default function PocPublishPage() {
     : []
 
   const items = logs.data?.data?.items ?? []
+  const publishGateClosed = logs.data?.data?.enabled === false
   const published = items.filter((e) => e.status === 'published').length
   const failed = items.filter((e) => e.status === 'failed').length
   const pending = items.filter((e) => e.status === 'queued').length
@@ -126,6 +130,28 @@ export default function PocPublishPage() {
           </div>
         </div>
       </div>
+
+      {publishGateClosed && (
+        <Alert
+          type="info"
+          showIcon
+          message="发布总闸当前关闭（poc_publish.enabled=false）"
+          description={
+            <span>
+              自动发布不会入队，也不会再产生重复的「功能关闭 / 跳过」日志；因此类关闭产生的历史
+              跳过记录已默认隐藏。管理员可在
+              {isAdmin ? (
+                <Link to="/workshop/config" className="text-primary hover:underline">
+                  「发布配置」
+                </Link>
+              ) : (
+                '「模板工坊 → 发布配置」'
+              )}
+              开启后使用。
+            </span>
+          }
+        />
+      )}
 
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold">发布日志</h2>

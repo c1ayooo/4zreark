@@ -136,6 +136,7 @@ export interface EndpointRow {
   title: string
   http_status: number
   state: string
+  alive_level?: string
   project_id: number
   project_name: string
   record_count: number
@@ -457,6 +458,7 @@ export interface ProfileSiteItem {
   title: string
   http_status: number
   state: string
+  alive_level?: string
   ip?: string
   port: number
   protocol: string

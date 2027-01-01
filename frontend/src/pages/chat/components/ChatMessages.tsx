@@ -27,6 +27,8 @@ export interface ChatMessagesProps {
   skill?: { signals?: string[]; path_signals?: string[] } | null
   /** 顶部横幅区（降级提示等） */
   banners?: ReactNode
+  /** 未配置模型密钥时停用示例问题，避免引导无效输入 */
+  sampleDisabled?: boolean
   onRetry: () => void
   onPickSample: (text: string) => void
 }
@@ -37,6 +39,7 @@ export default function ChatMessages({
   runtime,
   skill,
   banners,
+  sampleDisabled,
   onRetry,
   onPickSample,
 }: ChatMessagesProps) {
@@ -60,7 +63,7 @@ export default function ChatMessages({
     <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-4">
       {banners}
 
-      {empty && <EmptyState onPick={onPickSample} />}
+      {empty && <EmptyState onPick={onPickSample} disabled={sampleDisabled} />}
       {!empty && loading && messages.length === 0 && (
         <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
           <Loader2 size={12} className="animate-spin" /> 加载消息…
@@ -274,7 +277,7 @@ function ErrorBubble({
 
 /* ---------------- 空状态 ---------------- */
 
-function EmptyState({ onPick }: { onPick: (text: string) => void }) {
+function EmptyState({ onPick, disabled }: { onPick: (text: string) => void; disabled?: boolean }) {
   const samples = [
     '威胁情报：最近 7 天有哪些严重或高危漏洞命中我方资产？',
     '信息收集：帮我看一下 example.com 的攻击面摘要，列出对外 Web 服务。',
@@ -291,18 +294,24 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
         威胁情报的工具，可跨模块组合。回答开头会先复述理解到的意图与范围；
         所有 AI 产出都带标识，工具调用全程可见。
       </p>
-      <div className="space-y-1.5">
-        {samples.map((s) => (
-          <button
-            key={s}
-            className="flex w-full items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-left text-[12px] leading-relaxed text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-            onClick={() => onPick(s)}
-          >
-            <AlertCircle size={12} className="mt-0.5 shrink-0" />
-            {s}
-          </button>
-        ))}
-      </div>
+      {disabled ? (
+        <p className="rounded-lg border border-dashed border-border px-3 py-2 text-[12px] text-muted-foreground">
+          当前尚未配置模型密钥，输入与示例已停用；完成「模型接入」后即可开始对话。
+        </p>
+      ) : (
+        <div className="space-y-1.5">
+          {samples.map((s) => (
+            <button
+              key={s}
+              className="flex w-full items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-left text-[12px] leading-relaxed text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+              onClick={() => onPick(s)}
+            >
+              <AlertCircle size={12} className="mt-0.5 shrink-0" />
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

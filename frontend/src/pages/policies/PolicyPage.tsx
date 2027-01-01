@@ -483,9 +483,8 @@ export default function PolicyPage() {
       return { ...prev, config: { ...prev.config, [field]: next } }
     })
 
-  // 套用预设：整体预填表单（用户随后可逐项改）；深度全量会关闭「跳过 CDN」
-  //（§6.6 预设表），按 CDN 放大口径先确认
-  const applyPreset = async (id: PresetId) => {
+  // 深度全量会关闭「跳过 CDN」（§6.6 预设表），按 CDN 放大口径先确认。
+  const confirmPreset = async (id: PresetId): Promise<boolean> => {
     if (id === 'deep') {
       const ok = await confirm({
         title: '套用「深度全量」预设？',
@@ -493,8 +492,14 @@ export default function PolicyPage() {
           '深度全量会关闭「跳过 CDN」：探测请求直达 CDN 边缘节点，请求量与误报显著放大；目录扫描、暴露面探测、存量线索、子域名接管、虚拟主机也都会主动请求目标。',
         confirmText: '套用',
       })
-      if (!ok) return
+      return ok
     }
+    return true
+  }
+
+  // 套用预设：整体预填表单（用户随后可逐项改）。
+  const applyPreset = async (id: PresetId) => {
+    if (!(await confirmPreset(id))) return
     setForm((prev) => ({ ...prev, config: presetConfig(id) }))
     setPresetId(id)
   }
@@ -519,6 +524,15 @@ export default function PolicyPage() {
     setEditing(null)
     setForm({ name: '', description: '', config: presetConfig('normal') })
     setPresetId('normal')
+    setEditorOpen(true)
+  }
+
+  // 空态直接点某个预设：确认后打开编辑弹窗并预填该档配置。
+  const openCreateWithPreset = async (id: PresetId) => {
+    if (!(await confirmPreset(id))) return
+    setEditing(null)
+    setForm({ name: '', description: '', config: presetConfig(id) })
+    setPresetId(id)
     setEditorOpen(true)
   }
 
@@ -729,9 +743,20 @@ export default function PolicyPage() {
             '深度全量：全部模块，主动探测最重',
           ]}
           actions={
-            <Button type="primary" icon={<Plus className="h-4 w-4" />} onClick={openCreate}>
-              新建策略
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button type="primary" icon={<Plus className="h-4 w-4" />} onClick={openCreate}>
+                新建策略
+              </Button>
+              <Button size="small" onClick={() => openCreateWithPreset('fast')}>
+                快速侦查
+              </Button>
+              <Button size="small" onClick={() => openCreateWithPreset('normal')}>
+                常规探测
+              </Button>
+              <Button size="small" onClick={() => openCreateWithPreset('deep')}>
+                深度全量
+              </Button>
+            </div>
           }
         />
       ) : (

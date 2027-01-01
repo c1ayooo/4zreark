@@ -57,7 +57,8 @@ import {
   Building2,
 } from 'lucide-react'
 import { statusTagClass } from '@/components/ui/StatusTag'
-import AssetDetailDrawer, { stateLabel, type DrawerTab } from './components/AssetDetailDrawer'
+import { siteLiveness } from '@/lib/siteLiveness'
+import AssetDetailDrawer, { type DrawerTab } from './components/AssetDetailDrawer'
 import ClusterView from './components/ClusterView'
 import {
   DEFAULT_SITE_COLUMNS,
@@ -573,6 +574,13 @@ export default function AssetsPage() {
 
   // 项目筛选只改状态；URL 同步由上面的 useEffect 统一处理。
   const changeProject = (v: string) => {
+    if (isDimensionTab(currentTab) && (!v || v === '0')) {
+      toast({
+        title: '当前维度需要具体资产组',
+        description: '服务、证书、文件泄露、C 段、指纹统计和 WIH 按资产组统计，请选择一个具体资产组。',
+      })
+      return
+    }
     setProjectId(v)
     setPage(1)
   }
@@ -767,6 +775,22 @@ export default function AssetsPage() {
   // 12 维页签切换：维度档接管内容区（自有筛选随之清空）；kind 档还原站点/端点/子域/IP/记录。
   const changeTab = (v: DimTab) => {
     if (isDimensionTab(v)) {
+      // 维度口径不跨资产组：未选中具体资产组时先让用户选，而不是切到一个
+      // 只能显示「先选择一个资产组」的空页；范围和资产组下拉就在同一块高级筛选里。
+      if (scope !== 'project') {
+        toast({
+          title: '维度按资产组统计',
+          description: '请先把范围切到「指定资产组」，再选择一个具体资产组后查看该维度。',
+        })
+        return
+      }
+      if (Number(projectId) <= 0) {
+        toast({
+          title: '先选择一个具体资产组',
+          description: '服务、证书、文件泄露、C 段、指纹统计和 WIH 按资产组统计，请在上方资产组下拉中选择具体资产组。',
+        })
+        return
+      }
       setDim(v)
       setDimFilters({})
       setView('')
@@ -793,6 +817,19 @@ export default function AssetsPage() {
   }
 
   const changeScope = (v: AssetScopeTier) => {
+    if (v !== 'project' && isDimensionTab(dim)) {
+      // 避免把上一个资产组的维度结果留在集团/全库范围下造成误解。
+      setDim('')
+      setDimFilters({})
+      setKind('site')
+      setSiteGroup(true)
+      setPage(1)
+      setCursorStack([undefined])
+      toast({
+        title: '维度按资产组统计',
+        description: '已切回站点列表；查看服务等维度请把范围设为「指定资产组」并选定具体资产组。',
+      })
+    }
     setScope(v)
     setPage(1)
     setCursorStack([undefined])
@@ -913,7 +950,7 @@ export default function AssetsPage() {
         ['域名', '标题', 'IP', '协议', '端口', '状态码', '状态', '风险', '记录数', '资产组'],
         ...sites.map((s) => [
           s.host, s.title, s.ip, s.protocol, s.port, s.http_status,
-          stateLabel[s.state] ?? s.state, `${priorityLabel(s.priority)} ${s.risk_score}`,
+          siteLiveness(s).label, `${priorityLabel(s.priority)} ${s.risk_score}`,
           s.record_count, s.project_name,
         ]),
       ]
@@ -1494,7 +1531,7 @@ export default function AssetsPage() {
             onChange={changeProject}
             placeholder="全部资产组"
             options={[
-              { value: '0', label: '全部资产组' },
+              { value: '0', label: '全部资产组', disabled: isDimensionTab(currentTab) },
               ...(projects.data?.data ?? []).map((p) => ({
                 value: String(p.id),
                 label: `${p.name}（${p.asset_count}）`,

@@ -63,7 +63,7 @@ const DOMAINS: DomainDef[] = [
   {
     key: 'arsenal',
     label: '扫描与武器库',
-    desc: '误报黑名单 · 危险能力开关 · 工具箱入口',
+    desc: 'Neutron 误报黑名单 · 站点截图开关 · 工具箱入口',
     icon: Crosshair,
     sections: ['nuclei'],
   },

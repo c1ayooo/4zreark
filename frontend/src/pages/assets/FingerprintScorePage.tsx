@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react'
 import { statusTagClass } from '@/components/ui/StatusTag'
+import { siteLiveness } from '@/lib/siteLiveness'
 
 type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning' | 'info'
 
@@ -39,20 +40,6 @@ const levelMeta: Record<FpScoreLevel, { badge: BadgeVariant; dot: string; stroke
   medium: { badge: 'warning', dot: 'bg-yellow-500', stroke: '#eab308' },
   low: { badge: 'info', dot: 'bg-blue-500', stroke: '#3b82f6' },
   none: { badge: 'outline', dot: 'bg-muted-foreground/40', stroke: 'hsl(var(--muted-foreground) / 0.4)' },
-}
-
-const stateLabel: Record<string, string> = {
-  reachable: '可访问',
-  lost: '失联',
-  archived: '已归档',
-  pending: '待验证',
-}
-
-const stateVariant = (state: string): BadgeVariant => {
-  if (state === 'reachable') return 'default'
-  if (state === 'lost') return 'destructive'
-  if (state === 'archived') return 'outline'
-  return 'secondary'
 }
 
 const SORTS: { value: FpScoreSort; label: string }[] = [
@@ -322,11 +309,14 @@ export default function FingerprintScorePage() {
       title: '状态',
       key: 'state',
       width: 110,
-      render: (_, item) => (
-        <Tag className={badgeCls(stateVariant(item.state))}>
-          {stateLabel[item.state] ?? item.state}
-        </Tag>
-      ),
+      render: (_, item) => {
+        const liveness = siteLiveness(item)
+        return (
+          <Tag className={badgeCls(liveness.variant)} title={liveness.title}>
+            {liveness.label}
+          </Tag>
+        )
+      },
     },
     {
       title: '最近发现',

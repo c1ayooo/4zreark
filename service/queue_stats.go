@@ -104,6 +104,8 @@ func mergeQueueStats(in queueStatsInput) map[string]interface{} {
 		"dead_letter":        deadletter,
 		"river_discarded":    int(rs.Discarded),
 		"totalProcessed":     completed + failed,
+		"recentCompleted":    int(rs.RecentCompleted),
+		"recentFailed":       int(rs.RecentFailed),
 		"averageProcessTime": int64(avgMs),
 		"workersActive":      active,
 		"workersTotal":       in.workerSlots,

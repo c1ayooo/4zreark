@@ -40,7 +40,8 @@ import type {
 import { cn, formatDate } from '@/lib/utils'
 import EmptyState from '@/components/common/EmptyState'
 import { useToast } from '@/components/ui/use-toast'
-import { severityLabel, stateLabel } from '@/pages/assets/components/AssetDetailDrawer'
+import { severityLabel } from '@/pages/assets/components/AssetDetailDrawer'
+import { siteLiveness } from '@/lib/siteLiveness'
 
 /** 画像 11 段的展示元数据（键与后端 dimensions/counts 一致，UI-DESIGN §6.11 段集合） */
 const SECTIONS: { key: string; label: string; icon: LucideIcon }[] = [
@@ -106,7 +107,7 @@ function SectionItems({ section, items, host, jump }: {
               <div className="truncate font-mono text-[13px]">{s.url || `${s.protocol}://${host}:${s.port}`}</div>
               <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="truncate">{s.title || '无标题'}</span>
-                <span>· {stateLabel[s.state] ?? s.state}</span>
+                <span title={siteLiveness(s).title}>· {siteLiveness(s).label}</span>
                 {s.ip && <span>· {s.ip}</span>}
                 <span className="ml-auto shrink-0 tabular-nums">:{s.port} · {s.http_status || '—'}</span>
               </div>

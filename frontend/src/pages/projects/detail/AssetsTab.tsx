@@ -8,7 +8,7 @@ import { SegmentedControl } from '@/components/intel'
 import { StatusTag } from '@/components/ui/StatusTag'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { siteHostLabel } from '@/lib/utils'
-import { stateLabel } from '@/pages/assets/components/AssetDetailDrawer'
+import { siteLiveness } from '@/lib/siteLiveness'
 import {
   CertDimension,
   CipDimension,
@@ -118,18 +118,19 @@ function SiteTable({ projectId, polling }: { projectId: number; polling?: boolea
       title: '连通',
       key: 'state',
       width: 110,
-      render: (_, s) => (
-        <>
-          <StatusTag
-            variant={s.state === 'lost' ? 'destructive' : s.state === 'reachable' ? 'default' : 'secondary'}
-          >
-            {stateLabel[s.state] ?? s.state}
-          </StatusTag>
-          {s.consecutive_failures > 0 && (
-            <span className="ml-1 text-xs text-poison-text">×{s.consecutive_failures}</span>
-          )}
-        </>
-      ),
+      render: (_, s) => {
+        const liveness = siteLiveness(s)
+        return (
+          <>
+            <StatusTag variant={liveness.variant} title={liveness.title}>
+              {liveness.label}
+            </StatusTag>
+            {s.consecutive_failures > 0 && (
+              <span className="ml-1 text-xs text-poison-text">×{s.consecutive_failures}</span>
+            )}
+          </>
+        )
+      },
     },
     {
       title: '记录',

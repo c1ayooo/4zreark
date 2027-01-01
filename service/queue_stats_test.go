@@ -21,7 +21,8 @@ func TestMergeQueueStatsRiverIsSourceOfTruth(t *testing.T) {
 		},
 		river: &repo.RiverJobStats{
 			Available: 2, Scheduled: 3, Retryable: 1, Running: 4,
-			Completed: 40, Discarded: 5, Cancelled: 1, AvgRunMillis: &avg,
+			Completed: 40, Discarded: 5, Cancelled: 1,
+			RecentCompleted: 12, RecentFailed: 3, AvgRunMillis: &avg,
 		},
 		workerSlots: 29,
 	})
@@ -35,6 +36,8 @@ func TestMergeQueueStatsRiverIsSourceOfTruth(t *testing.T) {
 		"dead_letter":     5,
 		"river_discarded": 5,
 		"totalProcessed":  46,
+		"recentCompleted": 12,
+		"recentFailed":    3,
 		"workersActive":   4,
 		"workersTotal":    29,
 	}

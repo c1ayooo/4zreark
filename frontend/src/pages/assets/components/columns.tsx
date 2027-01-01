@@ -27,7 +27,7 @@ import {
   type Site,
 } from '@/api/assets'
 import { statusTagClass } from '@/components/ui/StatusTag'
-import { stateLabel } from './AssetDetailDrawer'
+import { siteLiveness, type SiteLivenessInput } from '@/lib/siteLiveness'
 
 // 列表行的联合类型：四种粒度共用一张 antd Table，列定义按粒度分支构建。
 export type AssetRow = Site | DomainRow | IPRow | EndpointRow | RawRecordRow
@@ -36,13 +36,6 @@ type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'succe
 
 // shadcn Badge variant → antd Tag 的主题配色（沿用原 CSS 变量，保持视觉不变）
 const badgeCls = statusTagClass
-
-const stateVariant = (state: string): BadgeVariant => {
-  if (state === 'reachable') return 'default'
-  if (state === 'lost') return 'destructive'
-  if (state === 'archived') return 'outline'
-  return 'secondary'
-}
 
 export const priorityLabel = (p: string) => (p ? p.toUpperCase() : '—')
 
@@ -118,9 +111,14 @@ export function loadSiteColumns(): Record<SiteColumn, boolean> {
   }
 }
 
-const stateTag = (state: string) => (
-  <Tag className={badgeCls(stateVariant(state))}>{stateLabel[state] ?? state}</Tag>
-)
+const stateTag = (site: SiteLivenessInput) => {
+  const liveness = siteLiveness(site)
+  return (
+    <Tag className={badgeCls(liveness.variant)} title={liveness.title}>
+      {liveness.label}
+    </Tag>
+  )
+}
 const statusTag = (code: number) => (
   <Tag className={badgeCls(code >= 200 && code < 400 ? 'default' : 'secondary')}>{code || '—'}</Tag>
 )
@@ -313,7 +311,7 @@ export function buildAssetTableParts({
       width: 110,
       render: (_, s) => (
         <>
-          {stateTag(s.state)}
+          {stateTag(s)}
           {s.consecutive_failures > 0 && (
             <span className="ml-1 text-[13px] text-destructive">×{s.consecutive_failures}</span>
           )}
@@ -492,7 +490,7 @@ export function buildAssetTableParts({
       {
         title: '连通',
         width: 110,
-        render: (_, row) => stateTag((row as EndpointRow).state),
+        render: (_, row) => stateTag(row as EndpointRow),
       },
       {
         title: '最近发现',

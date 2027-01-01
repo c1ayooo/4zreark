@@ -27,6 +27,10 @@ type RiverJobStats struct {
 	// Discarded：重试耗尽或永久失败；Cancelled：人工取消。两者都是非成功终态。
 	Discarded int64
 	Cancelled int64
+	// RecentCompleted / RecentFailed：最近 24 小时落入终态的成功 / 非成功作业数。
+	// 队列健康度用这个滚动窗口，避免早期历史失败长期把当前健康度压成个位数。
+	RecentCompleted int64
+	RecentFailed    int64
 	// AvgRunMillis：已完成作业最近一次尝试（attempted_at → finalized_at）的平均
 	// 耗时，毫秒。没有可计的样本时为 nil——这版 river_job 没有 started_at，
 	// 只能用 attempted_at。
@@ -60,13 +64,17 @@ func (r *Repo) RiverStats(ctx context.Context) (*RiverJobStats, error) {
 		       count(*) filter (where state = 'completed'),
 		       count(*) filter (where state = 'discarded'),
 		       count(*) filter (where state = 'cancelled'),
+		       count(*) filter (where state = 'completed'
+		                  and finalized_at >= now() - interval '24 hours'),
+		       count(*) filter (where state in ('discarded', 'cancelled')
+		                  and finalized_at >= now() - interval '24 hours'),
 		       avg(extract(epoch from (finalized_at - attempted_at)) * 1000)
 		           filter (where state = 'completed'
 		                  and attempted_at is not null and finalized_at is not null
 		                  and finalized_at >= attempted_at)
 		  from river_job`).
 		Scan(&s.Available, &s.Scheduled, &s.Retryable, &s.Running, &s.Completed,
-			&s.Discarded, &s.Cancelled, &avg)
+			&s.Discarded, &s.Cancelled, &s.RecentCompleted, &s.RecentFailed, &avg)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {

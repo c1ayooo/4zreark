@@ -1413,7 +1413,19 @@ func serveFrontend(r *gin.Engine) {
 	r.NoRoute(func(c *gin.Context) {
 		path := c.Request.URL.Path
 		// /api 下的未知路径仍然按 API 404 返回，不要被 SPA 回退吞掉。
-		if strings.HasPrefix(path, "/api/") {
+		if path == "/api" || strings.HasPrefix(path, "/api/") {
+			c.JSON(http.StatusNotFound, gin.H{"code": 404, "message": "not found"})
+			return
+		}
+		// 只有 GET/HEAD 才回退到 SPA。此前任意方法（公网扫描器的 POST/HEAD/CONNECT）
+		// 都会拿到 200 + index.html，既误导客户端，也污染访问与操作审计。
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+			c.Header("Allow", "GET, HEAD")
+			c.JSON(http.StatusMethodNotAllowed, gin.H{"code": 405, "message": "method not allowed"})
+			return
+		}
+		// 缺失的静态资源不要回退成 index.html，否则浏览器按 JS/CSS 解码会报 MIME 错误。
+		if strings.HasPrefix(path, "/static/") {
 			c.JSON(http.StatusNotFound, gin.H{"code": 404, "message": "not found"})
 			return
 		}

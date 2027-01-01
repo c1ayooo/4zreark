@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/c1ayooo/4zreark/models"
@@ -15,8 +16,11 @@ import (
 // OperationLogMiddleware logs user operations
 func OperationLogMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Skip logging for GET requests
-		if c.Request.Method == "GET" {
+		// 审计只记录「已认证的 API 写操作」：GET/HEAD/OPTIONS 是读请求；
+		// 非 /api/ 的写请求可能是公网扫描器打到 SPA 路由的噪声。
+		// 本中间件注册在全局、早于 AuthMiddleware，所以先只按方法/路径预筛；
+		// 认证身份要等 c.Next() 走完受保护路由后再判断（见下方）。
+		if !isAuditableRequest(c) {
 			c.Next()
 			return
 		}
@@ -24,6 +28,11 @@ func OperationLogMiddleware() gin.HandlerFunc {
 		startTime := time.Now()
 
 		c.Next()
+		// AuthMiddleware 在 c.Next() 内运行并写入 user_id/username/api_key。
+		// 未认证或认证失败的请求不记成功审计。
+		if !isAuditedOperation(c) {
+			return
+		}
 
 		// Get user info from context
 		userID, _ := c.Get("user_id")
@@ -40,12 +49,12 @@ func OperationLogMiddleware() gin.HandlerFunc {
 			CreatedAt: startTime,
 		}
 
-		if userID != nil {
-			objID, _ := oid.ObjectIDFromHex(userID.(string))
+		if userIDStr, ok := userID.(string); ok && userIDStr != "" {
+			objID, _ := oid.ObjectIDFromHex(userIDStr)
 			log.UserID = objID
 		}
-		if username != nil {
-			log.Username = username.(string)
+		if usernameStr, ok := username.(string); ok {
+			log.Username = usernameStr
 		}
 		// 外部平台 / MCP 走 API key，没有用户上下文；
 		// 把 key 名记进审计，便于区分调用来源。
@@ -58,6 +67,37 @@ func OperationLogMiddleware() gin.HandlerFunc {
 		// Save log asynchronously
 		go saveOperationLog(log)
 	}
+}
+
+// isAuditableRequest 是写审计的请求级预筛：仅非只读的 /api 写请求。
+func isAuditableRequest(c *gin.Context) bool {
+	switch c.Request.Method {
+	case "GET", "HEAD", "OPTIONS":
+		return false
+	}
+	if !strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		return false
+	}
+	return true
+}
+
+// isAuditedOperation 判断一次请求是否应写入操作审计。
+// 依赖鉴权中间件写入的 user_id / username / api_key 上下文；必须在
+// c.Next() 返回后调用（中间件全局注册时 AuthMiddleware 尚未运行）。
+func isAuditedOperation(c *gin.Context) bool {
+	if !isAuditableRequest(c) {
+		return false
+	}
+	if v, ok := c.Get("user_id"); ok && v != nil && v != "" {
+		return true
+	}
+	if v, ok := c.Get("username"); ok && v != nil && v != "" {
+		return true
+	}
+	if v, ok := c.Get("api_key"); ok && v != nil {
+		return true
+	}
+	return false
 }
 
 func saveOperationLog(entry models.OperationLog) {

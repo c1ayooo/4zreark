@@ -57,7 +57,7 @@ export const publishApi = {
     ),
 
   pocLog: (limit = 100) =>
-    api.get<unknown, { code: number; message: string; data: { items: PocPublishLogEntry[] } }>(
+    api.get<unknown, { code: number; message: string; data: { items: PocPublishLogEntry[]; enabled?: boolean } }>(
       '/queue/publish/log',
       { params: { limit } }
     ),

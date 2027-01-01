@@ -237,13 +237,7 @@ func (h *QueueHandler) GetWorkerStatus(c *gin.Context) {
 // 在 river_job 表——这张表由 River 迁移创建、所有客户端共享。
 func (h *QueueHandler) GetRiverJobs(c *gin.Context) {
 	state := c.DefaultQuery("state", "")
-	states := []string{"running", "available"}
-	switch state {
-	case "processing":
-		states = []string{"running"}
-	case "pending":
-		states = []string{"available", "retryable", "pending"}
-	}
+	states := riverStatesForFilter(state)
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
 	jobs, err := repo.Default().Jobs().ListRiverJobs(c.Request.Context(), states, limit)
 	if err != nil {
@@ -253,18 +247,45 @@ func (h *QueueHandler) GetRiverJobs(c *gin.Context) {
 	utils.Success(c, jobs)
 }
 
+// riverStatesForFilter 把队列页页签映射到 River 状态集合。
+// failed 同时包含重试耗尽（discarded）与人工取消（cancelled）两种非成功终态。
+func riverStatesForFilter(state string) []string {
+	switch state {
+	case "processing":
+		return []string{"running"}
+	case "pending":
+		return []string{"available", "retryable", "pending"}
+	case "failed":
+		return []string{"discarded", "cancelled"}
+	case "deadletter":
+		return []string{"discarded"}
+	}
+	return []string{"running", "available"}
+}
+
 // GetPocPublishLog 获取 PoC 发布日志（最近 N 条）。
 func (h *QueueHandler) GetPocPublishLog(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
 	r := repo.Default()
 	if r == nil || r.Pool() == nil {
 		utils.InternalError(c, "数据层未初始化")
 		return
 	}
+	// 发布总闸关闭时曾给每个自动入队作业写一条「功能关闭/跳过」日志，属于实现
+	// 噪声而非发布结果；默认过滤，只有显式传 include_disabled=1 才返回。
+	includeDisabled := c.Query("include_disabled") == "1" || c.Query("include_disabled") == "true"
 	rows, err := r.Pool().Query(c.Request.Context(),
 		`select id, coalesce(poc_id,0), coalesce(template_id,''), coalesce(title,''),
 		        coalesce(status,''), coalesce(commit,''), coalesce(path,''), coalesce(error,''), created_at
-		   from poc_publish_log order by id desc limit $1`, limit)
+		   from poc_publish_log
+		  where ($2 OR NOT (status = 'skipped' AND error LIKE '功能关闭%'))
+		  order by id desc limit $1`, limit, includeDisabled)
 	if err != nil {
 		utils.InternalError(c, err.Error())
 		return
@@ -288,7 +309,11 @@ func (h *QueueHandler) GetPocPublishLog(c *gin.Context) {
 			utils.InternalError(c, err.Error())
 			return
 		}
+		// 兼容旧记录：早期成功行写的是 "ok"，前端状态映射只认 published。
+		if e.Status == "ok" {
+			e.Status = "published"
+		}
 		items = append(items, e)
 	}
-	utils.Success(c, gin.H{"items": items})
+	utils.Success(c, gin.H{"items": items, "enabled": service.PocPublishEnabled(c.Request.Context())})
 }

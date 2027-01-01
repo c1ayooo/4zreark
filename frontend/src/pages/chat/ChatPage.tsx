@@ -159,18 +159,34 @@ export default function ChatPage() {
     staleTime: 60_000,
     retry: false,
   })
+  const modelKeyMissing =
+    isAdmin &&
+    !llmQuery.isLoading &&
+    !llmQuery.isError &&
+    !!llmQuery.data &&
+    (llmQuery.data.source === 'none' ||
+      (llmQuery.data.source === 'db' && !llmQuery.data.api_key_configured))
   const banners = useMemo(() => {
     let llmBanner: ReactNode = null
     if (isAdmin && !llmQuery.isLoading && !llmQuery.isError) {
       const view = llmQuery.data
       if (view) {
-        if (view.source === 'none' || (view.source === 'db' && !view.api_key_configured)) {
+        if (modelKeyMissing) {
           llmBanner = (
             <Alert
               type="warning"
               showIcon
               message="未配置模型密钥"
-              description="对话需要模型密钥：请在「设置 → 模型接入」完成配置后再发送消息。"
+              description={
+                <div className="space-y-1.5">
+                  <span className="block">
+                    对话需要模型密钥：请在「设置 → 模型接入」完成配置后再发送消息。
+                  </span>
+                  <Button size="small" onClick={() => navigate('/settings?tab=llm')}>
+                    前往模型接入
+                  </Button>
+                </div>
+              }
             />
           )
         } else if (view.supports_tools === false) {
@@ -215,7 +231,7 @@ export default function ChatPage() {
         )}
       </>
     )
-  }, [isAdmin, llmQuery.data, llmQuery.isLoading, llmQuery.isError, activeId, detailQuery.isError, detailQuery.error, navigate])
+  }, [isAdmin, modelKeyMissing, llmQuery.data, llmQuery.isLoading, llmQuery.isError, activeId, detailQuery.isError, detailQuery.error, navigate])
 
   /* ---------------- 会话操作 ---------------- */
 
@@ -597,6 +613,7 @@ export default function ChatPage() {
           runtime={rt}
           skill={currentSkill}
           banners={banners}
+          sampleDisabled={modelKeyMissing}
           onRetry={retry}
           onPickSample={(t) => patch(runtimeKey, { input: t })}
         />
@@ -605,6 +622,7 @@ export default function ChatPage() {
         <div className="shrink-0 border-t border-border p-3">
           <div className="rounded-xl border border-border bg-background focus-within:border-primary/60">
             <textarea
+              disabled={modelKeyMissing}
               className="max-h-[180px] min-h-[62px] w-full resize-y bg-transparent px-3 py-2 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground"
               placeholder="问漏洞情报、查资产、审代码——AI 会自己选工具。Enter 发送，Shift+Enter 换行。"
               aria-label="消息输入框"
@@ -630,6 +648,7 @@ export default function ChatPage() {
                 type="text"
                 aria-label="上传附件"
                 icon={<Paperclip size={14} />}
+                disabled={modelKeyMissing}
                 onClick={() => fileRef.current?.click()}
               />
               {!!rt?.uploads.length && (
@@ -650,7 +669,7 @@ export default function ChatPage() {
                     size="small"
                     type="primary"
                     icon={<Send size={12} />}
-                    disabled={!inputText.trim() && !(rt?.uploads.length ?? 0)}
+                    disabled={modelKeyMissing || (!inputText.trim() && !(rt?.uploads.length ?? 0))}
                     onClick={() => void send()}
                   >
                     发送

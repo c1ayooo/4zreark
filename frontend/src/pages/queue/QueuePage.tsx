@@ -82,6 +82,13 @@ export default function QueuePage() {
   })
   const riverProcessingList: RiverJobSnapshot[] = riverProcessing?.data || []
   const riverPendingList: RiverJobSnapshot[] = riverPending?.data || []
+  const { data: riverFailures, isLoading: failuresLoading } = useQuery({
+    queryKey: ['queue-river', 'failed'],
+    queryFn: () => queueApi.getRiverJobs('failed', 500),
+    refetchInterval: 10000,
+    enabled: activeTab === 'failures',
+  })
+  const riverFailureList: RiverJobSnapshot[] = riverFailures?.data || []
 
   // 获取待处理任务
   const { data: pendingData, isLoading: pendingLoading } = useQuery({
@@ -181,6 +188,20 @@ export default function QueuePage() {
   // 成功率只在有已处理样本时才有意义：0 条样本显示「-」，不能把 0/0 算成 100%。
   const processed = stats?.totalProcessed ?? 0
   const successRate = processed > 0 ? Math.round(100 - ((stats?.failed ?? 0) / processed) * 100) : null
+  // 健康度看最近 24 小时的滚动窗口：累计失败是历史账本，不能代表当前处理质量。
+  const recentCompleted = stats?.recentCompleted ?? 0
+  const recentFailed = stats?.recentFailed ?? 0
+  const recentProcessed = recentCompleted + recentFailed
+  const recentSuccessRate =
+    recentProcessed > 0 ? Math.round((recentCompleted / recentProcessed) * 100) : null
+  const recentRateColor =
+    recentSuccessRate === null
+      ? 'text-muted-foreground'
+      : recentSuccessRate >= 90
+        ? 'text-green-600'
+        : recentSuccessRate >= 70
+          ? 'text-amber-600'
+          : 'text-red-600'
   const processing = processingData?.data || []
   const pending = pendingData?.data?.list || []
   const pendingTotal = pendingData?.data?.total || 0
@@ -302,20 +323,27 @@ export default function QueuePage() {
                   <Card
                     title={
                       <div>
-                        队列健康度
+                        近 24 小时成功率
                         <span className="block text-xs font-normal text-muted-foreground">
-                          基于处理效率和失败率
+                          滚动窗口，避免历史失败长期压低当前健康度
                         </span>
                       </div>
                     }
                   >
                     <div className="flex items-center gap-4">
                       <div className="flex-1">
-                        <Progress percent={successRate ?? 0} showInfo={false} />
+                        <Progress percent={recentSuccessRate ?? 0} showInfo={false} />
                       </div>
-                      <span className="text-2xl font-bold text-green-600">
-                        {successRate === null ? '-' : `${successRate}%`}
+                      <span className={cn('text-2xl font-bold', recentRateColor)}>
+                        {recentSuccessRate === null ? '-' : `${recentSuccessRate}%`}
                       </span>
+                    </div>
+                    <div className="mt-2 text-xs text-muted-foreground">
+                      {recentProcessed > 0
+                        ? `近 24 小时成功 ${recentCompleted} / 共 ${recentProcessed} 条终态`
+                        : '近 24 小时暂无完成样本'}
+                      {' · '}
+                      历史累计成功率 {successRate === null ? '-' : `${successRate}%`}
                     </div>
                   </Card>
                   <Card
@@ -430,6 +458,33 @@ export default function QueuePage() {
                     </div>
                   </div>
                 )}
+              </div>
+            ),
+          },
+          {
+            key: 'failures',
+            label: (
+              <>
+                失败记录
+                {stats?.failed ? (
+                  <Tag
+                    className={cn(
+                      'ml-2 inline-flex h-5 items-center justify-center px-1.5',
+                      badgeCls('destructive')
+                    )}
+                  >
+                    {stats.failed}
+                  </Tag>
+                ) : null}
+              </>
+            ),
+            children: (
+              <div className="space-y-3">
+                <div className="text-xs text-muted-foreground">
+                  失败记录包含重试耗尽（Discarded）与人工取消（Cancelled）两种非成功终态；共{' '}
+                  {stats?.failed ?? 0} 条历史记录，当前展示最近 {riverFailureList.length} 条。
+                </div>
+                <FailureTable jobs={riverFailureList} loading={failuresLoading} />
               </div>
             ),
           },
@@ -672,6 +727,82 @@ function TaskTable({
 // 队列并发热调面板（概览区，UI-DESIGN §6.22）：容量芯片显示生效值、悬停见配置值，
 // 行内编辑容量走 PUT /api/queue/capacity（后端过连接池预算钳制，notes 原样透出）。
 // scan 队列不在编辑范围——其并发由节点 max_tasks 决定、预算压减从不动 scan（AGENTS §4.4）。
+function FailureTable({ jobs, loading }: { jobs: RiverJobSnapshot[]; loading: boolean }) {
+  const columns: TableProps<RiverJobSnapshot>['columns'] = [
+    {
+      title: 'ID',
+      dataIndex: 'id',
+      width: 90,
+      render: (v: number) => <span className="font-mono text-xs text-muted-foreground">#{v}</span>,
+    },
+    {
+      title: '队列',
+      dataIndex: 'queue',
+      width: 120,
+      render: (v: string) => <Tag className={cn('m-0', badgeCls('outline'))}>{v}</Tag>,
+    },
+    {
+      title: '作业类型',
+      dataIndex: 'kind',
+      width: 190,
+      render: (v: string) => <span className="font-mono text-xs">{v}</span>,
+    },
+    {
+      title: '终态',
+      dataIndex: 'state',
+      width: 100,
+      render: (v: string) =>
+        v === 'discarded' ? (
+          <Tag className={cn('m-0', badgeCls('destructive'))}>重试耗尽</Tag>
+        ) : v === 'cancelled' ? (
+          <Tag className={cn('m-0', badgeCls('outline'))}>已取消</Tag>
+        ) : (
+          <Tag className="m-0">{v}</Tag>
+        ),
+    },
+    {
+      title: '尝试次数',
+      width: 90,
+      render: (_, j) => (
+        <span className="tabular-nums">
+          {j.attempt} / {j.max_attempt}
+        </span>
+      ),
+    },
+    {
+      title: '最近错误',
+      dataIndex: 'error',
+      ellipsis: true,
+      render: (v?: string) =>
+        v ? (
+          <Tooltip title={v}>
+            <span className="font-mono text-xs text-red-600 dark:text-red-400">{v}</span>
+          </Tooltip>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
+    },
+    {
+      title: '结束时间',
+      dataIndex: 'finalized_at',
+      width: 170,
+      render: (v?: string) => (v ? formatDate(v) : '—'),
+    },
+  ]
+  return (
+    <Table<RiverJobSnapshot>
+      columns={columns}
+      dataSource={jobs}
+      rowKey="id"
+      loading={loading}
+      size="small"
+      scroll={{ x: 980 }}
+      pagination={{ pageSize: 10, showQuickJumper: true, showSizeChanger: false, hideOnSinglePage: true }}
+      locale={{ emptyText: '最近没有失败记录' }}
+    />
+  )
+}
+
 function QueueCapacityPanel({
   status,
   loading,

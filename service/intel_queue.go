@@ -592,6 +592,13 @@ func EnqueuePublish(ctx context.Context, pocID int64, vpID string) (bool, error)
 	if q == nil {
 		return false, nil
 	}
+	// 对外推送总闸默认关闭。关闭时不要为了“让 worker 判闸”而反复排作业：
+	// 每个作业都会进入 poc_publish_log 写一条无意义的「功能关闭/跳过」记录，
+	// 几分钟就能把发布日志页淹没。显式手动触发仍走 TriggerPublish，
+	// 那里会把跳过原因直接返回给操作者。
+	if !PocPublishEnabled(ctx) {
+		return false, nil
+	}
 	// 同一载体的发布作业已在排队时，PocPublishQueue.Enqueue 的唯一约束不会报错。
 	if err := q.Enqueue(ctx, pocID, vpID); err != nil {
 		return false, err

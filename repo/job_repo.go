@@ -401,6 +401,8 @@ type RiverJobSnapshot struct {
 	Error       string     `json:"error,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	ScheduledAt *time.Time `json:"scheduled_at,omitempty"`
+	AttemptedAt *time.Time `json:"attempted_at,omitempty"`
+	FinishedAt  *time.Time `json:"finalized_at,omitempty"`
 }
 
 // ListRiverJobs 查询 river_job 表中指定状态的作业（跨所有队列）。
@@ -416,7 +418,8 @@ func (r *jobRepo) ListRiverJobs(ctx context.Context, states []string, limit int)
 	}
 	rows, err := r.r.pool.Query(ctx,
 		`select id, queue, kind, state, attempt, max_attempt,
-		        coalesce(last_error, ''), created_at, scheduled_at
+		        coalesce(last_error, ''), created_at, scheduled_at,
+		        attempted_at, finalized_at
 		   from river_job
 		  where state = any($1)
 		  order by case state when 'running' then 0 else 1 end, id desc
@@ -429,7 +432,7 @@ func (r *jobRepo) ListRiverJobs(ctx context.Context, states []string, limit int)
 	for rows.Next() {
 		var j RiverJobSnapshot
 		if err := rows.Scan(&j.ID, &j.Queue, &j.Kind, &j.State, &j.Attempt,
-			&j.MaxAttempt, &j.Error, &j.CreatedAt, &j.ScheduledAt); err != nil {
+			&j.MaxAttempt, &j.Error, &j.CreatedAt, &j.ScheduledAt, &j.AttemptedAt, &j.FinishedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, j)

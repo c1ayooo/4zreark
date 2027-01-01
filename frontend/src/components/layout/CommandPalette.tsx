@@ -44,6 +44,7 @@ export default function CommandPalette() {
   const [rawQ, setRawQ] = useState('')
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
+  const shortcutLabel = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? '⌘K' : 'Ctrl K'
   // 输入防抖 300ms 后才发起检索（与情报列表筛选一致的节奏）
   const q = useDebouncedValue(rawQ.trim(), 300)
 
@@ -245,7 +246,7 @@ export default function CommandPalette() {
           aria-autocomplete="list"
         />
         <kbd className="hidden shrink-0 rounded-chip border border-line bg-s2 px-1.5 text-[11px] leading-4 text-ink-5 sm:block">
-          ⌘K
+          {shortcutLabel}
         </kbd>
       </div>
 

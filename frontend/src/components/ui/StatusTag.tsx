@@ -32,11 +32,18 @@ export function statusTagClass(variant: BadgeVariant): string {
 export function StatusTag({
   variant = 'default',
   className,
+  title,
   children,
 }: {
   variant?: BadgeVariant
   className?: string
+  /** 原生 hover 提示（如连通状态的存活分级说明） */
+  title?: string
   children?: ReactNode
 }) {
-  return <Tag className={cn(statusTagClass(variant), className)}>{children}</Tag>
+  return (
+    <Tag className={cn(statusTagClass(variant), className)} title={title}>
+      {children}
+    </Tag>
+  )
 }

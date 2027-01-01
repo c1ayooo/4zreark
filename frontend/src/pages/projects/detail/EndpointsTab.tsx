@@ -6,7 +6,7 @@ import { assetApi, type EndpointRow } from '@/api/assets'
 import { StatusTag } from '@/components/ui/StatusTag'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { formatDate, siteHostLabel } from '@/lib/utils'
-import { stateLabel } from '@/pages/assets/components/AssetDetailDrawer'
+import { siteLiveness } from '@/lib/siteLiveness'
 import { ListStates, TabTable, TabToolbar } from './shared'
 
 // 「端点」页签（UI-DESIGN §6.12）：本组站点展开到入口（site_group=0）的逐行表——
@@ -71,11 +71,14 @@ export default function EndpointsTab({ projectId, polling }: { projectId: number
       title: '连通',
       key: 'state',
       width: 100,
-      render: (_, r) => (
-        <StatusTag variant={r.state === 'lost' ? 'destructive' : r.state === 'reachable' ? 'default' : 'secondary'}>
-          {stateLabel[r.state] ?? r.state}
-        </StatusTag>
-      ),
+      render: (_, r) => {
+        const liveness = siteLiveness(r)
+        return (
+          <StatusTag variant={liveness.variant} title={liveness.title}>
+            {liveness.label}
+          </StatusTag>
+        )
+      },
     },
     {
       title: '记录数',

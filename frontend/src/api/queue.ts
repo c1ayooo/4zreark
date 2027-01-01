@@ -30,6 +30,10 @@ export interface QueueStats {
   completed: number
   /** 非成功终态：重试耗尽 ＋ 人工取消 */
   failed: number
+  /** 最近 24 小时完成数 */
+  recentCompleted?: number
+  /** 最近 24 小时失败终态数 */
+  recentFailed?: number
   /** 重试耗尽的作业，死信页签按它计数 */
   deadletter: number
   totalProcessed: number
@@ -143,9 +147,9 @@ export const queueApi = {
   },
 
   // 获取处理中任务
-  getRiverJobs: async (state?: string): Promise<ApiResponse<RiverJobSnapshot[]>> => {
+  getRiverJobs: async (state?: string, limit = 200): Promise<ApiResponse<RiverJobSnapshot[]>> => {
     try {
-      return await api.get('/queue/tasks/river', { params: state ? { state } : undefined })
+      return await api.get('/queue/tasks/river', { params: { ...(state ? { state } : {}), limit } })
     } catch (err) {
       return handleQueueError(err, [])
     }
@@ -204,4 +208,6 @@ export interface RiverJobSnapshot {
   error?: string
   created_at: string
   scheduled_at?: string
+  attempted_at?: string
+  finalized_at?: string
 }

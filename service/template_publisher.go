@@ -76,10 +76,12 @@ const (
 
 // IntelPublishResult 是一次发布的结论（契约 §C.6 形态）。
 type IntelPublishResult struct {
-	Commit    string `json:"commit"`            // 远端新 commit（空=没推成）
-	Path      string `json:"path"`              // 模板仓内路径 pocs/<CVE|VP>/<文件名>
-	Validated bool   `json:"validated"`         // template.Validate 通过
-	Skipped   string `json:"skipped,omitempty"` // 非空=跳过原因
+	Commit     string `json:"commit"`                // 远端新 commit（空=没推成）
+	Path       string `json:"path"`                  // 模板仓内路径 pocs/<CVE|VP>/<文件名>
+	TemplateID string `json:"template_id,omitempty"` // 载体模板 ID（发布日志展示用）
+	Title      string `json:"title,omitempty"`       // 载体标题（发布日志展示用）
+	Validated  bool   `json:"validated"`             // template.Validate 通过
+	Skipped    string `json:"skipped,omitempty"`     // 非空=跳过原因
 }
 
 // pocPublishGitMu 序列化对同一份本地克隆的 git 操作（包级锁：TriggerPublish
@@ -145,6 +147,20 @@ func defaultPublishSettings(ctx context.Context) (map[string]string, error) {
 		return nil, errors.New("数据库未就绪")
 	}
 	return r.Intels().GetSettings(ctx)
+}
+
+// PocPublishEnabled 返回模板仓发布总闸（poc_publish.enabled / 兼容
+// intel.publish.enabled）当前是否开启。读设置失败按关闭处理——对外推送默认关，
+// 自动入队路径据此直接跳过，避免生成毫无信息量的“功能关闭/跳过”发布日志。
+func PocPublishEnabled(ctx context.Context) bool {
+	if repo.Default() == nil {
+		return false
+	}
+	kv, err := defaultPublishSettings(ctx)
+	if err != nil {
+		return false
+	}
+	return kv[pocPublishEnabledKey] == "true" || kv[pocPublishEnabledAlt] == "true"
 }
 
 func (s *IntelPublishService) settings(ctx context.Context) (map[string]string, error) {
@@ -277,6 +293,8 @@ func (s *IntelPublishService) PublishArtifactWithContext(ctx context.Context, po
 	}
 	res.Commit = commit
 	res.Path = target
+	res.TemplateID = parsed.templateID
+	res.Title = poc.Title
 	res.Validated = true
 	log.Printf("[IntelPublish] 发布完成 poc=%d path=%s commit=%s", pocID, target, shortPublishSHA(commit))
 	return s.recordResult(ctx, res), nil
@@ -567,16 +585,18 @@ func (s *IntelPublishService) recordResult(ctx context.Context, res *IntelPublis
 	// 发布日志落 poc_publish_log 表（此前只有 poc_publish.last_result 一个 key，
 	// 发布历史无处可查——E2E 实测发现发布日志页永远为空）
 	if r.Pool() != nil {
-		status := "ok"
+		status := "published"
 		if res.Skipped != "" {
 			status = "skipped"
 		} else if res.Commit == "" {
 			status = "failed"
 		}
+		templateID := firstNonEmptyString(res.TemplateID, res.Path)
+		title := firstNonEmptyString(res.Title, res.TemplateID, res.Path)
 		_, _ = r.Pool().Exec(dbCtx1,
 			`insert into poc_publish_log (template_id, title, status, commit, path, error)
 			 values ($1,$2,$3,$4,$5,$6)`,
-			res.Path, res.Path, status, res.Commit, res.Path,
+			templateID, title, status, res.Commit, res.Path,
 			firstNonEmptyString(res.Skipped, ""))
 	}
 	return res

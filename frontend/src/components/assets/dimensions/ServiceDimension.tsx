@@ -167,7 +167,8 @@ export default function ServiceDimension({ projectId, filters, onFiltersChange }
           title: '还没有识别出服务',
           // 用户语言描述「为什么空」（§5.17）；数据源表/列名只留在注释：
           // 端点读模型 site_endpoints 的 service/product/version 三列。
-          description: '服务来自入口探测与指纹识别。任务跑完端口指纹阶段后这里才有数据。',
+          description:
+            '服务来自入口探测、端口指纹与服务识别落库的结果（需要任务跑完端口指纹/服务识别阶段）。站点级指纹只在资产列表展示，不会自动生成服务记录。',
         }}
       />
     </div>

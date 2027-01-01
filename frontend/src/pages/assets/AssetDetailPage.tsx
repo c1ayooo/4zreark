@@ -40,26 +40,12 @@ import SiteSnapshotPanel from '@/components/assets/SiteSnapshotPanel'
 import SiteNoteDrawer from '@/components/site/SiteNoteDrawer'
 import { useToast } from '@/components/ui/use-toast'
 import { cn, formatDate } from '@/lib/utils'
-import { statusTagClass } from '@/components/ui/StatusTag'
+import { statusTagClass, type BadgeVariant } from '@/components/ui/StatusTag'
+import { siteLiveness } from '@/lib/siteLiveness'
 import { CertExpiryTag, GovernanceCard } from './components/GovernanceCard'
-
-type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning' | 'info'
 
 // shadcn Badge variant → antd Tag 的主题配色（沿用原 CSS 变量，保持视觉不变）
 const badgeCls = statusTagClass
-const stateLabel: Record<string, string> = {
-  reachable: '可访问',
-  lost: '失联',
-  archived: '已归档',
-  pending: '待验证',
-}
-
-const stateVariant = (state: string): BadgeVariant => {
-  if (state === 'reachable') return 'default'
-  if (state === 'lost') return 'destructive'
-  if (state === 'archived') return 'outline'
-  return 'secondary'
-}
 
 const priorityVariant = (p: string): BadgeVariant => {
   if (p === 'p0' || p === 'p1') return 'destructive'
@@ -110,26 +96,6 @@ const relationLabel: Record<string, string> = {
   redirect: '跳转关系',
   same_icp_owner: '同 ICP 主体',
   same_person: '同 ICP 负责人',
-}
-
-const aliveLevelLabel: Record<string, string> = {
-  business: '业务存活',
-  auth_blocked: '鉴权拦截',
-  app_error: '应用报错',
-  not_found: '未找到页',
-  app_not_ready: '端口通·HTTP 未就绪',
-  unreachable: '不可达',
-  unknown: '未知',
-}
-
-const aliveLevelColor: Record<string, string> = {
-  business: 'green',
-  auth_blocked: 'gold',
-  app_error: 'volcano',
-  not_found: 'cyan',
-  app_not_ready: 'orange',
-  unreachable: 'red',
-  unknown: 'default',
 }
 
 const verdictClassLabel: Record<string, string> = {
@@ -828,17 +794,12 @@ export default function AssetDetailPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Tag className={badgeCls(stateVariant(site.state))}>
-          {stateLabel[site.state] ?? site.state}
+        <Tag
+          className={badgeCls(siteLiveness(site).variant)}
+          title={siteLiveness(site).title}
+        >
+          {siteLiveness(site).label}
         </Tag>
-        {site.alive_level && (
-          <Tag
-            color={aliveLevelColor[site.alive_level] || 'default'}
-            title="存活分级：由真实探测按 HTTP 结果写回（业务存活 > 鉴权拦截 > 应用报错 > 未找到页；端口通但 HTTP 失败记为未就绪）"
-          >
-            存活 · {aliveLevelLabel[site.alive_level] || site.alive_level}
-          </Tag>
-        )}
         <Tag className={badgeCls(priorityVariant(site.priority))} title={`风险评分 ${site.risk_score}`}>
           {site.priority ? site.priority.toUpperCase() : '—'} · {site.risk_score}
         </Tag>
