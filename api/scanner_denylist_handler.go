@@ -39,7 +39,7 @@ func (h *ScannerDenylistHandler) GetScannerDenylist(c *gin.Context) {
 func (h *ScannerDenylistHandler) GetNucleiDenylist(c *gin.Context) {
 	kvIDs, found, err := service.GetNucleiDenyTemplateIDs(c.Request.Context())
 	if err != nil {
-		utils.InternalError(c, "读取 nuclei 黑名单失败: "+err.Error())
+		utils.InternalError(c, "读取 Neutron 黑名单失败: "+err.Error())
 		return
 	}
 	if !found {
@@ -77,10 +77,10 @@ func (h *ScannerDenylistHandler) UpdateNucleiDenylist(c *gin.Context) {
 		return
 	}
 	if err := service.SaveNucleiDenyTemplateIDs(c.Request.Context(), body.IDs); err != nil {
-		utils.InternalError(c, "保存 nuclei 黑名单失败: "+err.Error())
+		utils.InternalError(c, "保存 Neutron 黑名单失败: "+err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "已保存 nuclei 误报黑名单（新任务创建时生效）", gin.H{
+	utils.SuccessWithMessage(c, "已保存 Neutron 误报黑名单（新任务创建时生效）", gin.H{
 		"ids": nonNilIDs(service.ResolveNucleiDenyTemplateIDs(c.Request.Context())),
 	})
 }

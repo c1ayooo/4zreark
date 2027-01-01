@@ -286,7 +286,7 @@ export default function CommitsPage() {
     mutationFn: (id: number) => sentinelApi.generateFindingNuclei(id),
     onSuccess: (a) => {
       toast({
-        title: `nuclei 模板已生成（draft，#${a.id}）`,
+        title: `Neutron 模板已生成（draft，#${a.id}）`,
         description: '生成物是候选而非结论，到「发现」页的「产物与发布」页签审核 verified 后才可发布。',
         duration: 6,
       })
@@ -840,7 +840,7 @@ export default function CommitsPage() {
                             <FindingGradeTag grade={(f as { grade?: string }).grade ?? ''} />
                             <span className="ml-auto flex items-center gap-1.5">
                               <Popconfirm
-                                title="生成 nuclei 模板？"
+                                title="生成 Neutron 模板？"
                                 description="依据修复 diff 由模型草拟，约 30-60 秒，落 draft 待审核。"
                                 onConfirm={() => generateNucleiMutation.mutate(f.id)}
                               >
@@ -854,7 +854,7 @@ export default function CommitsPage() {
                                     generateNucleiMutation.variables === f.id
                                   }
                                 >
-                                  生成 nuclei
+                                  生成 Neutron
                                 </Button>
                               </Popconfirm>
                               <FindingStatusSelect
@@ -880,9 +880,9 @@ export default function CommitsPage() {
                                   </Tooltip>
                                 )}
                                 {e.nuclei && (
-                                  <Tooltip title="已有 nuclei 模板草稿，到「发现」页的「产物与发布」页签审核 verified 后可发布 PoC 库">
+                                  <Tooltip title="已有 Neutron 模板草稿，到「发现」页的「产物与发布」页签审核 verified 后可发布 PoC 库">
                                     <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[9.5px] text-secondary-foreground">
-                                      nuclei 草稿
+                                      Neutron 草稿
                                     </span>
                                   </Tooltip>
                                 )}

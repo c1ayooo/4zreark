@@ -12,6 +12,7 @@ import { describeHttpError, describeNetworkError, retrySecondsOf } from '@/compo
 import { CodeViewer, copyText, SectionCard, Tag } from '@/components/intel'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors'
+import { displayToolName } from '@/lib/toolNames'
 
 // 接入页签（docs/UI-DESIGN.md §6.8）：端点卡 → 客户端配置片段 → 引导行 → SKILL 行 →
 // 只读试跑台 → 工具目录。片段里的密钥一律 <YOUR_API_KEY> 占位，永不包含真实密钥（§9.5）。
@@ -229,7 +230,7 @@ export default function AccessTab() {
                       <div key={t.name} className="flex flex-col gap-0.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-medium">{t.title || t.name}</span>
-                          <code className="font-mono text-xs text-ink-5">{t.name}</code>
+                          <code className="font-mono text-xs text-ink-5">{displayToolName(t.name)}</code>
                           {t.write && <Tag tone="red">写</Tag>}
                         </div>
                         <p className="text-xs leading-5 text-ink-4">{t.description}</p>

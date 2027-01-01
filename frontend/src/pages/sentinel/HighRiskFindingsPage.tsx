@@ -60,9 +60,9 @@ const TRACKED_ARTIFACTS: { key: string; label: string; match: (a: ArtifactSummar
   },
   {
     key: 'nuclei',
-    label: 'nuclei',
+    label: 'Neutron',
     match: (a) => a.kind === 'nuclei',
-    hint: 'nuclei 模板草稿：verified 后可发布 PoC 库',
+    hint: 'Neutron 模板草稿：verified 后可发布 PoC 库',
   },
   {
     key: 'poc-verify',
@@ -76,7 +76,7 @@ function ArtifactCell({ finding }: { finding: SentinelFinding }) {
   const arts = finding.artifacts ?? []
   if (!arts.length) {
     return (
-      <Tooltip title="该发现还没有验证产物。高危命中后会自动草拟 python-poc / nuclei（旧数据早于产物流水线，可到发现详情手动触发）。">
+      <Tooltip title="该发现还没有验证产物。高危命中后会自动草拟 python-poc / Neutron 模板（旧数据早于产物流水线，可到发现详情手动触发）。">
         <span className="text-[11px] text-muted-foreground">未生成</span>
       </Tooltip>
     )

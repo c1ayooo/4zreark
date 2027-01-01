@@ -136,7 +136,7 @@ const SEARCH_INDEX: SettingsSearchEntry[] = [
   { domain: 'egress', area: 'redline', anchor: 'redline', areaLabel: '禁扫红线', title: '全局禁扫黑名单', keywords: '禁扫 deny 黑名单 授权边界' },
   { domain: 'egress', area: 'redline', anchor: 'redline', areaLabel: '禁扫红线', title: '禁扫域名后缀与网段', keywords: 'deny_domain_suffixes deny_cidrs 后缀 网段 cidr' },
   // 扫描与武器库
-  { domain: 'arsenal', anchor: 'arsenal', areaLabel: '扫描与武器库', title: 'Nuclei 误报黑名单', keywords: 'nuclei 误报 黑名单 template-id eid' },
+  { domain: 'arsenal', anchor: 'arsenal', areaLabel: '扫描与武器库', title: 'Neutron 误报黑名单', keywords: 'neutron 误报 黑名单 template-id eid' },
   { domain: 'arsenal', anchor: 'arsenal', areaLabel: '扫描与武器库', title: '站点截图开关', keywords: '站点截图 screenshot 危险能力 开关 rod' },
   { domain: 'arsenal', anchor: 'tools', areaLabel: '扫描与武器库', title: '工具箱入口', keywords: 'tools 工具箱 字典 dictionaries poc 模板 配置' },
   // 告警与回调

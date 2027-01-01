@@ -685,7 +685,7 @@ func (h *SentinelHandler) GenerateFindingNuclei(c *gin.Context) {
 		return
 	}
 	h.audit(c, "artifact.generate_nuclei", strconv.FormatInt(a.ID, 10), map[string]interface{}{"finding_id": id, "title": a.Title})
-	utils.SuccessWithMessage(c, "nuclei 模板已生成（draft，请人工审核后再 verified/发布）", a)
+	utils.SuccessWithMessage(c, "Neutron 模板已生成（draft，请人工审核后再 verified/发布）", a)
 }
 
 // SetArtifactStatus 流转产物状态（draft/pending_review/verified/rejected/deprecated）。

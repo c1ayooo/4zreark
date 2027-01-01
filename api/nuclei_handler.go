@@ -227,7 +227,7 @@ func (h *NucleiHandler) ScanTarget(c *gin.Context) {
 
 	scanner := vulnscan.NewNucleiCLIScanner(dir)
 	if !scanner.IsAvailable() {
-		utils.InternalError(c, "nuclei CLI 不可用")
+		utils.InternalError(c, "Neutron 引擎不可用")
 		return
 	}
 

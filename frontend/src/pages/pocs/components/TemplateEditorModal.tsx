@@ -201,7 +201,7 @@ export default function TemplateEditorModal({
             <Input
               value={form.name}
               onChange={(e) => patch({ name: e.target.value })}
-              placeholder="模板名称（nuclei id 或可读名）"
+              placeholder="模板名称（Neutron 模板 id 或可读名）"
             />
           </div>
           <div className="space-y-2">
@@ -211,7 +211,7 @@ export default function TemplateEditorModal({
               value={form.type}
               onChange={(v) => patch({ type: v })}
               options={[
-                { value: 'nuclei', label: 'Nuclei' },
+                { value: 'nuclei', label: 'Neutron' },
                 { value: 'xray', label: 'Xray' },
                 { value: 'custom', label: '自定义' },
               ]}

@@ -8,6 +8,7 @@ import type { MCPGovernanceTool } from '@/api/mcpGovernance'
 import EmptyState from '@/components/common/EmptyState'
 import { CodeViewer, SectionCard, Tag } from '@/components/intel'
 import { useToast } from '@/components/ui/use-toast'
+import { displayToolName } from '@/lib/toolNames'
 import {
   PLAYGROUND_TOOLS,
   buildArguments,
@@ -113,11 +114,11 @@ export default function PlaygroundPanel({
           value: name,
           disabled: connected && !live,
           title: connected && !live ? '这把 Key 调不到：缺少权限点，或工具已被停用' : undefined,
-          search: `${live?.title ?? catalog?.title ?? ''} ${name}`,
+          search: `${live?.title ?? catalog?.title ?? ''} ${displayToolName(name)}`,
           label: (
             <span className="inline-flex items-baseline gap-2">
               <span>{live?.title || catalog?.title || name}</span>
-              <code className="font-mono text-xs text-ink-5">{name}</code>
+              <code className="font-mono text-xs text-ink-5">{displayToolName(name)}</code>
             </span>
           ),
         }
@@ -232,11 +233,11 @@ export default function PlaygroundPanel({
   } else if (!selected) {
     toolNote = (
       <span className="text-poison-text">
-        这把 Key 调不到 {toolName}：缺少权限点，或工具已被停用
+        这把 Key 调不到 {displayToolName(toolName)}：缺少权限点，或工具已被停用
       </span>
     )
   } else if (!isToolReadOnly(selected)) {
-    toolNote = <span className="text-poison-text">注册表把 {toolName} 标成了写工具，试跑台不执行</span>
+    toolNote = <span className="text-poison-text">注册表把 {displayToolName(toolName)} 标成了写工具，试跑台不执行</span>
   } else {
     toolNote = selected.description || '该工具没有说明'
   }

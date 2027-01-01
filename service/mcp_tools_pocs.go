@@ -64,9 +64,9 @@ func (s *MCPService) pocTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "create_poc",
 				Title:       "创建 POC",
-				Description: "从 nuclei YAML 内容创建/更新 POC 模板。仅「全部资产组」的 key 可用。",
+				Description: "从 Neutron 模板 YAML 内容创建/更新 POC 模板。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
-					"content": map[string]any{"type": "string", "description": "nuclei 模板 YAML 全文"},
+					"content": map[string]any{"type": "string", "description": "Neutron 模板 YAML 全文"},
 					"enabled": map[string]any{"type": "boolean", "default": true},
 				}, "content"),
 				Annotations: writeAnnotations(false),

@@ -114,7 +114,7 @@ const USAGE_PURPOSE_LABELS: Record<string, string> = {
   chat: '对话',
   sentinel_judge: '哨兵一级判定',
   sentinel_deep: '高危发现二轮深审',
-  sentinel_finding: 'nuclei 模板草拟',
+  sentinel_finding: 'Neutron 模板草拟',
   sentinel_poc: 'PoC / 利用指南产物',
   sentinel_pocverify: '靶场环境方案',
   sentinel_eval: '哨兵离线评测',

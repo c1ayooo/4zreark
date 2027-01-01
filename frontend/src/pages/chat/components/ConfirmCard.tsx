@@ -12,6 +12,7 @@ import {
   type ToolResultPayload,
 } from '@/api/chat'
 import { getErrorMessage } from '@/lib/errors'
+import { displayToolName } from '@/lib/toolNames'
 import { useConfirm } from '@/components/common/confirm-provider'
 import { useToast } from '@/components/ui/use-toast'
 import { useChatStore } from '@/store/chat'
@@ -107,13 +108,13 @@ export default function ConfirmCard({
     const ok = await confirm(
       action === 'confirm'
         ? {
-            title: `确认执行 ${item.tool}？`,
+            title: `确认执行 ${displayToolName(item.tool)}？`,
             description:
               '服务端将按卡片中的参数原样执行；执行前会再次校验开关、权限与项目边界，未通过则记为「已拒绝」。',
             confirmText: '确认执行',
           }
         : {
-            title: `拒绝执行 ${item.tool}？`,
+            title: `拒绝执行 ${displayToolName(item.tool)}？`,
             description: '拒绝后该调用不再执行，记录为「已拒绝」，结果会追加到对话里。',
             confirmText: '拒绝',
             destructive: true,
@@ -138,7 +139,7 @@ export default function ConfirmCard({
         done: true,
       })
       if (action === 'deny') {
-        toast({ title: '已拒绝', description: `${item.tool} 不会执行，记录已保存到对话` })
+        toast({ title: '已拒绝', description: `${displayToolName(item.tool)} 不会执行，记录已保存到对话` })
       } else if (status === 'error') {
         toast({
           title: '执行失败',
@@ -146,7 +147,7 @@ export default function ConfirmCard({
           variant: 'destructive',
         })
       } else {
-        toast({ title: '已执行', description: `${item.tool} 完成，结果已回填对话` })
+        toast({ title: '已执行', description: `${displayToolName(item.tool)} 完成，结果已回填对话` })
       }
     } catch (e) {
       // 403＝服务端复核被拒（开关已关 / 无 scope / 项目边界不过）：行已记 denied、
@@ -201,7 +202,7 @@ export default function ConfirmCard({
             <CheckCircle2 size={12} className="shrink-0" />
           )}
           {denied ? '已拒绝' : failed ? '已确认执行 · 失败' : '已确认执行'} ·{' '}
-          <span className="font-mono">{item.tool}</span>
+          <span className="font-mono">{displayToolName(item.tool)}</span>
         </div>
         {argsSummary && (
           <p className="mt-1 break-all font-mono text-[10.5px] leading-relaxed text-ink-4">
@@ -223,7 +224,7 @@ export default function ConfirmCard({
     <div className="rounded-ctl border border-epss-border bg-epss-bg px-3 py-2">
       <div className="flex items-center gap-1.5 text-[12px] font-medium text-warn-text">
         <Wrench size={12} className="shrink-0" />
-        写操作待确认 · {item.tool}
+        写操作待确认 · {displayToolName(item.tool)}
       </div>
       {argsSummary && (
         <p className="mt-1 break-all font-mono text-[10.5px] leading-relaxed text-ink-4">

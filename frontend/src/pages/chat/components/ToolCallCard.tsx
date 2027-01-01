@@ -3,6 +3,7 @@ import { ChevronDown, Loader2, ShieldAlert, Wrench } from 'lucide-react'
 import { CodeViewer } from '@/components/intel'
 import type { ToolCallItem } from '@/api/chat'
 import { cn } from '@/lib/utils'
+import { displayToolName } from '@/lib/toolNames'
 import ConfirmCard, { useToolCallReceipt } from './ConfirmCard'
 import { extractObjectRefs, ObjectChipGroup } from './ObjectChip'
 
@@ -122,10 +123,10 @@ function ToolCallRow({ item }: { item: ToolCallItem }) {
   const detail = (
     <div className="space-y-1.5">
       {item.argsText && (
-        <CodeViewer filename={`参数 · ${item.tool}`} language="json" code={item.argsText} maxHeight={220} lineNumbers={false} />
+        <CodeViewer filename={`参数 · ${displayToolName(item.tool)}`} language="json" code={item.argsText} maxHeight={220} lineNumbers={false} />
       )}
       {item.resultText && (
-        <CodeViewer filename={`结果 · ${item.tool}`} language="json" code={item.resultText} maxHeight={260} lineNumbers={false} />
+        <CodeViewer filename={`结果 · ${displayToolName(item.tool)}`} language="json" code={item.resultText} maxHeight={260} lineNumbers={false} />
       )}
       {item.error && (
         <p className="break-all rounded-md bg-poison-bg/30 px-2 py-1 text-[11px] text-poison-text">
@@ -144,7 +145,7 @@ function ToolCallRow({ item }: { item: ToolCallItem }) {
         className="flex w-full flex-wrap items-center gap-1.5 px-2 py-1 text-left hover:bg-s4/40"
       >
         <StatusTag status={displayStatus} done={item.done} />
-        <span className="font-mono text-[11px] text-ink-2">{item.tool}</span>
+        <span className="font-mono text-[11px] text-ink-2">{displayToolName(item.tool)}</span>
         {item.durationMs > 0 && (
           <span className="font-mono text-[10px] text-ink-4">{(item.durationMs / 1000).toFixed(1)}s</span>
         )}

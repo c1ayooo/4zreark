@@ -118,7 +118,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "sentinel_get_finding",
 				Title:       "发现详情",
-				Description: "读取一条发现及其全部产物（PoC、nuclei 模板、repro-plan、复现日志；含内容）与机器复现标记。仅「全部资产组」的 key 可用。",
+				Description: "读取一条发现及其全部产物（PoC、Neutron 模板、repro-plan、复现日志；含内容）与机器复现标记。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id": map[string]any{"type": "integer", "minimum": 1},
 				}, "finding_id"),
@@ -344,7 +344,7 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 				Name:  "sentinel_verify_poc",
 				Title: "请求 POC 靶场验证",
 				Description: "把发现排入 pocsmith 靶场验证队列：AI 选公开靶场镜像（vulhub 等，白名单约束）→ docker 起" +
-					"隔离内网靶场（--internal 无外网出口）→ 在靶场上执行 python-poc 或 nuclei 模板 → 按 VULNERABLE/NOT " +
+					"隔离内网靶场（--internal 无外网出口）→ 在靶场上执行 python-poc 或 Neutron 模板 → 按 VULNERABLE/NOT " +
 					"VULNERABLE 判定可行性。默认 auto_enqueue=true，产物生成完会自动入队且一次只验证一个；" +
 					"也可用本工具手动触发。force=true 忽略已有 poc-verify 产物重跑。" +
 					"入队后用 sentinel_wait_poc_verify 等结论。写操作。仅「全部资产组」的 key 可用。",
@@ -404,8 +404,8 @@ func (s *MCPService) sentinelTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "sentinel_generate_nuclei",
-				Title:       "生成 nuclei 模板",
-				Description: "用平台模型把安全修复 diff 转化为 nuclei POC 模板草稿（消耗平台模型额度，需要 llm:invoke 权限）；草稿仍需人工 verified。写操作。仅「全部资产组」的 key 可用。",
+				Title:       "生成 Neutron 模板",
+				Description: "用平台模型把安全修复 diff 转化为 Neutron POC 模板草稿（消耗平台模型额度，需要 llm:invoke 权限）；草稿仍需人工 verified。写操作。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"finding_id": map[string]any{"type": "integer", "minimum": 1},
 				}, "finding_id"),
@@ -1644,7 +1644,7 @@ func (s *MCPService) sentinelGenerateNuclei(ctx context.Context, key *repo.APIKe
 	}
 	artifact, err := GenerateNucleiTemplate(ctx, args.FindingID)
 	if err != nil {
-		return toolError("生成 nuclei 模板失败: " + err.Error())
+		return toolError("生成 Neutron 模板失败: " + err.Error())
 	}
 	return toolOK(map[string]any{"artifact": artifact,
 		"note": "模板为 draft，人工 verified 后可发布进 PoC 库"})

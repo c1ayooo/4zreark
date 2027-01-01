@@ -88,7 +88,7 @@ export default function PocVerifyCard({ findingId }: { findingId: number }) {
         <span className="ml-auto flex items-center gap-1.5">
           {!status?.has_poc && !status?.has_nuclei && !status?.verified && (
             <Tooltip title="自动模式下高危命中会由 LLM 草拟 PoC 并自动排队验证（一次一个）；也可在「发现」页的「产物与发布」页签人工新增/审核 PoC">
-              <span className="text-[11px] text-muted-foreground">暂无可用 PoC / nuclei 模板，等待自动生成</span>
+              <span className="text-[11px] text-muted-foreground">暂无可用 PoC / Neutron 模板，等待自动生成</span>
             </Tooltip>
           )}
           {(status?.has_poc || status?.has_nuclei) && !status.verified && !busy && (
@@ -96,7 +96,7 @@ export default function PocVerifyCard({ findingId }: { findingId: number }) {
               title="发起靶场验证？"
               description={
                 status.has_nuclei && !status.has_poc
-                  ? 'AI 选公开靶场镜像（白名单约束）→ docker 起 --internal 隔离内网靶场 → 内置 neutron 引擎执行 nuclei 模板打靶判定。无外网出口。'
+                  ? 'AI 选公开靶场镜像（白名单约束）→ docker 起 --internal 隔离内网靶场 → 内置 neutron 引擎执行 Neutron 模板打靶判定。无外网出口。'
                   : 'AI 选公开靶场镜像（白名单约束）→ docker 起 --internal 隔离内网靶场 → 执行 python-poc 判定可行性。无外网出口。'
               }
               onConfirm={() => verifyMutation.mutate({ force: false })}
@@ -140,8 +140,8 @@ export default function PocVerifyCard({ findingId }: { findingId: number }) {
                   status.has_poc
                     ? 'python-poc'
                     : status.has_nuclei
-                      ? 'nuclei 模板（内置 neutron 引擎执行）'
-                      : '暂无可用 PoC / nuclei 模板'
+                      ? 'Neutron 模板（内置 neutron 引擎执行）'
+                      : '暂无可用 PoC / Neutron 模板'
                 }
               />
               <KV k="验证模式" v={status.auto_enqueue ? '自动排队 · 一次只验证一个' : '人工审核后触发'} />

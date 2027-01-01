@@ -67,7 +67,7 @@ var ScopeCatalog = []ScopeInfo{
 	{ScopeSentinelWrite, "代码审计", "代码审计", "纳管仓库、触发采集、提交外部判定、挂产物、请求沙箱复现（仅全资产组 key）", true},
 	{ScopeIntelRead, "读威胁情报", "威胁情报", "查看统一情报实体（vp_id 非空）、PoC 载体索引、命中我方记录与威胁态势（只读，PoC 正文按文本返回）", false},
 	{ScopeIntelWrite, "情报研判", "威胁情报", "触发统一情报实体的 AI 研判（消耗平台自身模型；还需 llm:invoke，且受 intel.analysis.enabled 开关约束，默认关）", true},
-	{ScopeLLMInvoke, "调用平台模型", "模型", "调用消耗平台自身 LLM 的工具（内部判定排队、nuclei 模板生成）；默认不授，按密钥单独勾选", true},
+	{ScopeLLMInvoke, "调用平台模型", "模型", "调用消耗平台自身 LLM 的工具（内部判定排队、Neutron 模板生成）；默认不授，按密钥单独勾选", true},
 }
 
 // AllScopes 按目录顺序返回全部权限点，供 UI 或校验使用。

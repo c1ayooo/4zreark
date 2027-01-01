@@ -63,7 +63,7 @@ export default function TemplateRepoPage() {
     const ok = await confirm({
       title: '立即强制同步模板仓？',
       description:
-        '忽略「远端 head 未变」短路整仓重拉并换树，随后自动落地：fingers→指纹库、精选 PoC→PoC 库、nuclei 镜像高危带 CVE→PoC 库、词表→学得字典。一趟可能需要数分钟。',
+        '忽略「远端 head 未变」短路整仓重拉并换树，随后自动落地：fingers→指纹库、精选 PoC→PoC 库、官方漏洞模板镜像高危带 CVE→PoC 库、词表→学得字典。一趟可能需要数分钟。',
       confirmText: '同步',
     })
     if (ok) trigger.mutate()
@@ -79,7 +79,7 @@ export default function TemplateRepoPage() {
       count: counts?.pocs_curated ?? 0, cadence: 'commit 变化自动导入',
     },
     {
-      key: 'mirror', source: 'nuclei/（官方镜像）', target: 'PoC 库（只导 critical/high 带 CVE）',
+      key: 'mirror', source: '官方漏洞模板镜像', target: 'PoC 库（只导 critical/high 带 CVE）',
       count: counts?.pocs_mirror ?? 0, cadence: 'commit 变化自动导入',
     },
     {

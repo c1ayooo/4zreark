@@ -131,7 +131,7 @@ func (s *MCPService) vulnTools() []mcpToolHandler {
 			Tool: mcpTool{
 				Name:        "verify_vulnerability",
 				Title:       "复核漏洞",
-				Description: "用 nuclei 对漏洞做一次真实复核（会发起网络请求）。仅「全部资产组」的 key 可用。",
+				Description: "用 Neutron 对漏洞做一次真实复核（会发起网络请求）。仅「全部资产组」的 key 可用。",
 				InputSchema: inputSchema(map[string]any{
 					"vuln_id": map[string]any{"type": "string"},
 				}, "vuln_id"),

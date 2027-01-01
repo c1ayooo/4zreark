@@ -51,7 +51,7 @@ const STATUS_OPTIONS = [
 
 const KIND_OPTIONS: { value: SentinelArtifactKind; label: string }[] = [
   { value: 'poc', label: 'PoC' },
-  { value: 'nuclei', label: 'nuclei 模板' },
+  { value: 'nuclei', label: 'Neutron 模板' },
   { value: 'report', label: '报告' },
   { value: 'patch', label: '补丁' },
   { value: 'repro_log', label: '复现日志' },
@@ -347,7 +347,7 @@ function FindingArtifacts({ finding }: { finding: SentinelFinding }) {
 
         {artifacts.length === 0 && !artifactsQuery.isLoading && !artifactsQuery.error ? (
           <EmptyBlock>
-            还没有产物：可在「提交」页让模型依据修复 diff 草拟 nuclei 模板，或在下方手工提交。
+            还没有产物：可在「提交」页让模型依据修复 diff 草拟 Neutron 模板，或在下方手工提交。
           </EmptyBlock>
         ) : null}
 
@@ -432,7 +432,7 @@ function FindingArtifacts({ finding }: { finding: SentinelFinding }) {
           <Input.TextArea
             value={form.content}
             onChange={(e) => setForm((f) => ({ ...f, content: e.target.value }))}
-            placeholder="粘贴 PoC / nuclei 模板 / 报告内容"
+            placeholder="粘贴 PoC / Neutron 模板 / 报告内容"
             rows={5}
           />
           <Button

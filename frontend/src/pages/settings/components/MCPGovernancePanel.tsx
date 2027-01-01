@@ -5,6 +5,7 @@ import { Alert, Button, Card, InputNumber, Skeleton, Switch, Tag } from 'antd'
 import { mcpGovernanceApi, type MCPGovernanceOverview } from '@/api/mcpGovernance'
 import type { ApiResponse } from '@/lib/api'
 import { getErrorMessage } from '@/lib/errors'
+import { displayToolName } from '@/lib/toolNames'
 import { useToast } from '@/components/ui/use-toast'
 
 const QUERY_KEY = ['mcp-governance']
@@ -114,7 +115,7 @@ export function MCPGovernancePanel() {
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="text-sm font-medium">{t.title || t.name}</span>
                   {t.title && (
-                    <code className="truncate font-mono text-xs text-muted-foreground">{t.name}</code>
+                    <code className="truncate font-mono text-xs text-muted-foreground">{displayToolName(t.name)}</code>
                   )}
                   {t.write && <Tag color="warning">写</Tag>}
                 </div>

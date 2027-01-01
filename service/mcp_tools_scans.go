@@ -189,8 +189,8 @@ func (s *MCPService) scanTools() []mcpToolHandler {
 		{
 			Tool: mcpTool{
 				Name:        "scan_nuclei",
-				Title:       "Nuclei 扫描",
-				Description: "用平台 POC 库物化 nuclei 模板并扫描目标。可按 severity/template_ids/tags 过滤；同步返回结果。",
+				Title:       "Neutron 扫描",
+				Description: "用平台 POC 库物化 Neutron 模板并扫描目标。可按 severity/template_ids/tags 过滤；同步返回结果。",
 				InputSchema: inputSchema(map[string]any{
 					"targets":      map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": map[string]any{"type": "string"}},
 					"severity":     map[string]any{"type": "string", "description": "逗号分隔，如 high,critical"},

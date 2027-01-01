@@ -288,7 +288,7 @@ export default function IntelDetailPage() {
       publish: (pocId: number) =>
         runAdminAction(`publish-${pocId}`, {
           title: '发布该载体到模板仓？',
-          description: '将把这份已归档、审计通过的 nuclei 模板推送到模板仓（对外推送动作）。',
+          description: '将把这份已归档、审计通过的 Neutron 模板推送到模板仓（对外推送动作）。',
           confirmText: '发布',
           destructive: true,
           action: () => intelV2Api.publishArtifact(pocId),
@@ -1184,7 +1184,7 @@ function DetectTab({
   function commandFor(a: IntelArtifact): string | null {
     if (a.audit_state !== 'pass') return null
     const name = (a.repo_path || a.title || '').split('/').pop() || a.title
-    if (a.kind === 'nuclei_yaml') return `nuclei -t ${name} -u https://target.example`
+    if (a.kind === 'nuclei_yaml') return `neutron-runner -u https://target.example -t ${name}`
     if (a.kind === 'script' && a.lang.toLowerCase().startsWith('python')) return `python ${name} -u https://target.example`
     if (a.kind === 'script' && a.lang.toLowerCase().startsWith('ruby')) return `ruby ${name} -u https://target.example`
     return null
@@ -1331,7 +1331,7 @@ function DetectTab({
             language={selected.kind === 'nuclei_yaml' ? 'yaml' : 'python'}
             badges={
               <>
-                {selected.kind === 'nuclei_yaml' ? <Tag tone="green">Nuclei YAML</Tag> : <LangTag lang={selected.lang} />}
+                {selected.kind === 'nuclei_yaml' ? <Tag tone="green">Neutron 模板</Tag> : <LangTag lang={selected.lang} />}
                 <AuditStateBadge state={selected.audit_state} />
               </>
             }
@@ -1467,7 +1467,7 @@ function ArtifactItem({
         )}
       </span>
       <span className="flex flex-wrap items-center gap-1.5">
-        {artifact.kind === 'nuclei_yaml' ? <Tag tone="green">Nuclei YAML</Tag> : <LangTag lang={artifact.lang} />}
+        {artifact.kind === 'nuclei_yaml' ? <Tag tone="green">Neutron 模板</Tag> : <LangTag lang={artifact.lang} />}
         <Tag tone={artifact.purpose === 'attack' ? 'red' : 'green'}>{purposeLabel}</Tag>
         <span className="ml-auto font-mono text-[11px] text-ink-5">
           {score != null ? `${score}/${grade ?? scoreGrade(score)}` : ''}
@@ -1673,7 +1673,7 @@ function SourceTab({
                       loading={busy === `publish-${selectedId}`}
                       disabled={busy !== ''}
                       onClick={() => onPublish(selectedId)}
-                      title="把该 nuclei 模板推送到模板仓 pocs/ 目录（对外推送动作）"
+                      title="把该 Neutron 模板推送到模板仓 pocs/ 目录（对外推送动作）"
                     />
                   )}
                 </>

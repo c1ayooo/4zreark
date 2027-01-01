@@ -337,6 +337,8 @@ export default function POCsPage() {
     }
     return labels[severity] || severity
   }
+  const pocTypeLabel = (type: string) =>
+    ({ nuclei: 'Neutron', neutron: 'Neutron', xray: 'Xray', custom: '自定义' })[type] || type
 
   const columns: TableProps<POC>['columns'] = [
     {
@@ -364,7 +366,7 @@ export default function POCsPage() {
       dataIndex: 'type',
       key: 'type',
       width: 100,
-      render: (v: string) => <Tag>{v}</Tag>,
+      render: (v: string) => <Tag>{pocTypeLabel(v)}</Tag>,
     },
     {
       title: '严重程度',
@@ -719,7 +721,7 @@ export default function POCsPage() {
           <div className="grid grid-cols-3 gap-4">
             <div>
               <p className="text-sm text-muted-foreground">类型</p>
-              <p className="font-medium">{selectedPOC?.type}</p>
+              <p className="font-medium">{selectedPOC?.type ? pocTypeLabel(selectedPOC.type) : '-'}</p>
             </div>
             <div>
               <p className="text-sm text-muted-foreground">CVE</p>

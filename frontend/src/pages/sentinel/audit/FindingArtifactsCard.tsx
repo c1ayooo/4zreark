@@ -139,7 +139,7 @@ export default function FindingArtifactsCard({ findingId }: { findingId: number 
       <div className="mb-2.5 flex items-center gap-2">
         <Wrench size={13} className="text-primary" />
         <span className="text-[12px] font-semibold">LLM 验证产物</span>
-        <span className="text-[10.5px] text-muted-foreground">深审 → python-poc → exploit-guide → nuclei，流水线自动草拟（draft），人工 verified 后生效</span>
+        <span className="text-[10.5px] text-muted-foreground">深审 → python-poc → exploit-guide → Neutron，流水线自动草拟（draft），人工 verified 后生效</span>
       </div>
 
       {artsQuery.isLoading ? (
@@ -151,7 +151,7 @@ export default function FindingArtifactsCard({ findingId }: { findingId: number 
       ) : (
         <div className="space-y-3">
           {poc && <ArtifactSection a={poc} desc="Python 验证脚本：TARGET 参数化、三态判定输出，verified 后自动入队靶场验证" />}
-          {nuclei && <ArtifactSection a={nuclei} desc="nuclei 模板：verified 后可在「POC 模板库」发布" />}
+          {nuclei && <ArtifactSection a={nuclei} desc="Neutron 模板：verified 后可在「POC 模板库」发布" />}
           {guide && <ArtifactSection a={guide} desc="利用文档：前置条件 / 利用步骤 / 影响评估 / 修复确认" />}
           {repro && (
             <ReportSection a={repro} icon={ShieldAlert} title="repro-guide" desc="分步复现指南：攻击路径 / 前置条件 / 复现步骤 / POC 命中" />

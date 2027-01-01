@@ -201,7 +201,7 @@ export function ScanArsenalPanel({ onDirty }: { onDirty?: (count: number) => voi
           <div className="flex flex-col gap-1">
             <span className="flex items-center gap-2">
               <ShieldAlert className="h-4 w-4" />
-              Nuclei 误报黑名单
+              Neutron 误报黑名单
               {dirtyCount > 0 && (
                 <Tag color="warning" title={`${dirtyCount} 项改动未保存`}>
                   {dirtyCount}
@@ -209,7 +209,7 @@ export function ScanArsenalPanel({ onDirty }: { onDirty?: (count: number) => voi
               )}
             </span>
             <span className="text-xs font-normal leading-relaxed text-muted-foreground">
-              按 template-id 永久排除误报的 nuclei 模板。手动扫描、任务流水线与自动验证
+              按 template-id 永久排除误报的 Neutron 模板。手动扫描、任务流水线与自动验证
               三条链路统一生效；条目即时保存，新任务创建时盖章下发到扫描节点。
             </span>
           </div>
