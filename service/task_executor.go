@@ -44,6 +44,8 @@ type taskStore interface {
 	AddLogCategory(ctx context.Context, taskID, category, level, message, detail string) error
 	// ClaimExecution 执行认领（跨执行器分配凭证）：false = 已被认领，本执行放弃。
 	ClaimExecution(ctx context.Context, taskID, executorID, claimNodeID string) (bool, error)
+	// BumpRunEpoch 推进任务代际（仅控制面可调用）。远程 worker 执行时由派单指令带回。
+	BumpRunEpoch(taskID string) (int64, error)
 	// AddLogsBatch 批量写运行明细日志。
 	AddLogsBatch(ctx context.Context, taskID string, rows []repo.TaskLogInsert) error
 	// ReleaseExecution 释放认领（完成/失败时）。
@@ -766,6 +768,17 @@ func (e *TaskExecutor) runLocalScan(ctx context.Context, taskID string, riverJob
 		e.logAction(task, "system", "warn", fmt.Sprintf("检测到服务重启（进度 %d%%），释放旧执行认领并保留已有结果继续执行", task.Progress))
 	}
 
+	// 本机真正开始执行时再推进一次代际：若上一轮远程 worker 仍在线（断线重连、
+	// 消息延迟等），它之后上报的结果/心跳都因代际不匹配被节点网关拒绝。
+	// 远程 worker 自身不推进代际——它在派单指令里拿到 master 已经推进的值。
+	if !e.remote {
+		epoch, eerr := e.taskService.BumpRunEpoch(taskID)
+		if eerr != nil {
+			return fmt.Errorf("推进任务执行代际失败: %w", eerr)
+		}
+		task.RunEpoch = epoch
+	}
+
 	// 节点被管理员停用或并发已满：把作业 snooze 回队列，不占用也不丢失。
 	// 派单失败＋本机被停用的场景在 RunScanJob 里已提前拦下并写可见提示；
 	// 这里只剩竞态窗口内的静默兜底（暂停状态在检查后才生效）。
@@ -1413,6 +1426,13 @@ func (e *TaskExecutor) executeStreamingPipeline(parent context.Context, task *mo
 			case <-touch.C:
 				if err := e.taskService.TouchTask(taskID); err != nil {
 					log.Printf("[TaskExecutor] Task %s heartbeat: %v", taskID, err)
+					// 平台已推进任务代际：本 worker 是旧执行器，立即停掉本地
+					// 流水线，避免继续空耗资源；其迟到结果也已被网关拒收。
+					if errors.Is(err, ErrTaskEpochStale) {
+						log.Printf("[TaskExecutor] Task %s 执行代际已过期，停止旧执行", taskID)
+						e.cancelRunningTask(taskID)
+						return
+					}
 				}
 			}
 		}
@@ -1973,6 +1993,18 @@ func (s *streamRun) flushResults(force bool) {
 		} else if n > 0 {
 			log.Printf("[TaskExecutor] B 端候选进候选池 task=%s 新增=%d", s.task.ID.Hex(), n)
 		}
+		// 本地直跑同口径流转漏洞命中与漏洞扫描覆盖账本：此前只在远程网关
+		// PostResults 调用，控制面直跑的命中只躺 scan_results，漏洞页看不到。
+		if n, err := IngestVulnerabilitiesFromResults(s.task, s.resultBatch); err != nil {
+			log.Printf("[TaskExecutor] 漏洞命中流转部分失败 task=%s: %v", s.task.ID.Hex(), err)
+		} else if n > 0 {
+			log.Printf("[TaskExecutor] 漏洞命中流转 task=%s: %d 条入复核队列/更新", s.task.ID.Hex(), n)
+		}
+		if n, err := IngestVulnCoverageFromResults(s.task, s.resultBatch); err != nil {
+			log.Printf("[TaskExecutor] 漏洞扫描覆盖账本部分失败 task=%s: %v", s.task.ID.Hex(), err)
+		} else if n > 0 {
+			log.Printf("[TaskExecutor] 漏洞扫描覆盖账本 task=%s: %d 条", s.task.ID.Hex(), n)
+		}
 	}
 	s.resultBatch = s.resultBatch[:0]
 }
@@ -2181,6 +2213,32 @@ func (s *streamRun) handleResult(result interface{}) (*models.ScanResult, bool) 
 				"remediation": r.Remediation,
 				"reference":   r.Reference,
 				"matched_at":  r.MatchedAt,
+				"request":     r.Request,
+				"response":    r.Response,
+				"vuln_type":   r.VulnType,
+			},
+			CreatedAt: time.Now(),
+		}
+
+	case pipeline.VulnCoverageResult:
+		// 覆盖回执只作为账本/审计结果，不是漏洞命中，不计入 vulnCount，也不触发
+		// 高危通知。模板执行是否完整由 pocengine 明确上报，不能从“无命中”推断。
+		scanResult = &models.ScanResult{
+			TaskID:      s.task.ID,
+			WorkspaceID: s.task.WorkspaceID,
+			Type:        models.ResultTypeVulnCoverage,
+			Source:      "neutron",
+			Data: map[string]interface{}{
+				"target":         r.Target,
+				"templates":      r.Templates,
+				"pairs_total":    r.PairsTotal,
+				"pairs_matched":  r.PairsMatched,
+				"pairs_clean":    r.PairsClean,
+				"pairs_executed": r.PairsExecuted,
+				"pairs_failed":   r.PairsFailed,
+				"complete":       r.Complete,
+				"reason":         r.Reason,
+				"warnings":       r.Warnings,
 			},
 			CreatedAt: time.Now(),
 		}
@@ -2639,6 +2697,15 @@ func (e *TaskExecutor) completeTask(task *models.Task, jobID int64, resultCount 
 	// 阶段子任务完成 → 推进信息收集计划。remote worker 不持库，跳过；
 	// master 派单模式由 30s reconciler 兜底。
 	if !e.remote {
+		// 漏洞安全复测收尾：只有任务确实已完成才允许按完整覆盖账本关闭旧漏洞。
+		fctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if n, err := FinalizeVulnCoverageForTask(fctx, task.ID.Hex()); err != nil {
+			log.Printf("[TaskExecutor] 漏洞复测自动关闭部分失败 task=%s: %v", task.ID.Hex(), err)
+		} else if n > 0 {
+			log.Printf("[TaskExecutor] 漏洞复测自动关闭 task=%s: %d 条旧漏洞转 fixed（完整覆盖未复现）", task.ID.Hex(), n)
+		}
+		cancel()
+
 		GetCollectionPlanService().OnStageDone(task, string(models.TaskStatusCompleted))
 
 		// 原文快照 + Gate 影子入队：异步、独立超时，失败不影响任务完成。

@@ -23,6 +23,46 @@ type NucleiCLIScanner struct {
 	timeout        time.Duration
 	resultCallback func(*NucleiResult)
 	mu             sync.Mutex
+	lastMeta       NucleiScanMeta
+}
+
+// NucleiScanMeta 是一次 Scan 的执行覆盖信息（来自进程内 neutron 引擎）。
+// Complete 仅在每一对「目标×模板」都明确执行（命中或干净未命中）时为 true；
+// 模板执行报错/超时/panic、墙钟截断、上下文取消都会让 Complete=false。
+type NucleiScanMeta struct {
+	Targets       int           `json:"targets"`
+	Templates     int           `json:"templates"`
+	TemplateIDs   []string      `json:"template_ids,omitempty"`
+	PairsTotal    int           `json:"pairs_total"`
+	PairsMatched  int           `json:"pairs_matched"`
+	PairsClean    int           `json:"pairs_clean"`
+	PairsExecuted int           `json:"pairs_executed"`
+	PairsFailed   int           `json:"pairs_failed"`
+	Complete      bool          `json:"complete"`
+	Warnings      []string      `json:"warnings,omitempty"`
+	Failures      []string      `json:"failure_samples,omitempty"`
+	Duration      time.Duration `json:"duration"`
+}
+
+// LastRunMeta 返回最近一次 Scan 的覆盖信息。Scan 内部串行执行（s.mu），
+// 调用方在 Scan 返回后、下一次 Scan 前读取即可得到本轮结果。
+func (s *NucleiCLIScanner) LastRunMeta() NucleiScanMeta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	meta := s.lastMeta
+	meta.TemplateIDs = append([]string(nil), meta.TemplateIDs...)
+	meta.Warnings = append([]string(nil), meta.Warnings...)
+	meta.Failures = append([]string(nil), meta.Failures...)
+	return meta
+}
+
+func (s *NucleiCLIScanner) recordIncompleteMeta(targets int, warnings []string, reason string) {
+	meta := NucleiScanMeta{Targets: targets, Complete: false}
+	if reason != "" {
+		warnings = append(warnings, reason)
+	}
+	meta.Warnings = warnings
+	s.lastMeta = meta
 }
 
 // NucleiResult 扫描结果。JSON 字段名与旧 nuclei CLI 输出对齐（调用方/前端
@@ -175,12 +215,14 @@ func (s *NucleiCLIScanner) Scan(ctx context.Context, targets []string, config *N
 
 	opts, err := s.buildRunOptions(targets, config)
 	if err != nil {
+		s.recordIncompleteMeta(len(targets), nil, "构建扫描配置失败: "+err.Error())
 		return nil, err
 	}
 	opts.MaxDuration = timeout
 
 	res, err := s.engine.Run(ctx, opts)
 	if err != nil {
+		s.recordIncompleteMeta(len(targets), nil, "引擎执行失败: "+err.Error())
 		return nil, fmt.Errorf("引擎执行失败: %w", err)
 	}
 	for _, w := range res.Warnings {
@@ -195,6 +237,20 @@ func (s *NucleiCLIScanner) Scan(ctx context.Context, targets []string, config *N
 		if s.resultCallback != nil {
 			s.resultCallback(result)
 		}
+	}
+	s.lastMeta = NucleiScanMeta{
+		Targets:       res.Targets,
+		Templates:     res.Templates,
+		TemplateIDs:   append([]string(nil), res.TemplateIDs...),
+		PairsTotal:    res.PairsTotal,
+		PairsMatched:  res.PairsMatched,
+		PairsClean:    res.PairsClean,
+		PairsExecuted: res.PairsExecuted,
+		PairsFailed:   res.PairsFailed,
+		Complete:      res.Complete,
+		Warnings:      append([]string(nil), res.Warnings...),
+		Failures:      append([]string(nil), res.FailureSamples...),
+		Duration:      res.Duration,
 	}
 	return results, nil
 }

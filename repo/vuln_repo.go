@@ -76,6 +76,23 @@ type VulnRepo interface {
 	GetReport(ctx context.Context, id string) (*models.VulnReport, error)
 	ListReports(ctx context.Context, workspaceID string, page, pageSize int) ([]*models.VulnReport, int64, error)
 	DeleteReport(ctx context.Context, id string) error
+
+	// 漏洞复测闭环：按模板+目标查旧工单、记录覆盖账本、只对完整覆盖未复现项自动关闭。
+	GetByTemplateTarget(ctx context.Context, workspaceID, templateID, target string) (*models.Vulnerability, error)
+	UpsertCoverage(ctx context.Context, c *models.VulnScanCoverage) error
+	ListCoverage(ctx context.Context, projectID int64, taskID string, limit int) ([]*models.VulnScanCoverage, error)
+	AutoFixUnreproduced(ctx context.Context, workspaceID, taskID string) ([]VulnAutoFix, error)
+}
+
+// VulnAutoFix 是一条由完整覆盖复测自动转 fixed 的旧漏洞（关闭前状态供写复核记录）。
+type VulnAutoFix struct {
+	ID          string
+	WorkspaceID string
+	Name        string
+	Target      string
+	TemplateID  string
+	OldStatus   models.VulnStatus
+	ReviewCount int
 }
 
 type vulnRepo struct{ r *Repo }

@@ -103,6 +103,39 @@ func TestNucleiCLIScannerScanHit(t *testing.T) {
 	if len(cbIDs) != 1 || cbIDs[0] != "zz-vulnscan-smoke" {
 		t.Fatalf("结果回调未触发: %v", cbIDs)
 	}
+
+	meta := scanner.LastRunMeta()
+	if meta.PairsTotal != 1 || meta.PairsExecuted != 1 || meta.PairsMatched != 1 ||
+		meta.PairsFailed != 0 || !meta.Complete {
+		t.Fatalf("命中轮覆盖元信息不符: %+v", meta)
+	}
+	if len(meta.TemplateIDs) != 1 || meta.TemplateIDs[0] != "zz-vulnscan-smoke" {
+		t.Fatalf("覆盖模板集不符: %+v", meta.TemplateIDs)
+	}
+}
+
+func TestNucleiCLIScannerMetaCleanAndMatchedPairs(t *testing.T) {
+	srv := newSmokeServer(t)
+	scanner := NewNucleiCLIScanner(writeSmokeTemplates(t))
+	results, err := scanner.Scan(context.Background(), []string{srv.URL}, &NucleiScanConfig{
+		Templates: []string{"zz-vulnscan-smoke", "zz-vulnscan-miss"},
+		RateLimit: 1000,
+		Timeout:   time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("Scan 失败: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("应命中 1 条，实际 %d", len(results))
+	}
+	meta := scanner.LastRunMeta()
+	if meta.PairsTotal != 2 || meta.PairsMatched != 1 || meta.PairsClean != 1 ||
+		meta.PairsExecuted != 2 || meta.PairsFailed != 0 || !meta.Complete {
+		t.Fatalf("命中和干净未命中应分别计数且完整覆盖: %+v", meta)
+	}
+	if len(meta.TemplateIDs) != 2 {
+		t.Fatalf("本轮模板集应有两个模板: %+v", meta.TemplateIDs)
+	}
 }
 
 func TestNucleiCLIScannerScanByTagsAndTemplateID(t *testing.T) {

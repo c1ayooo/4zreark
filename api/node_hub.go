@@ -120,6 +120,9 @@ type wsCommand struct {
 	// MaxTasks 在 hello_ack/heartbeat_ack 里回显 DB 里的管理端配置（节点管理页可改），
 	// 让远程 agent 与平台保持同一并发上限。
 	MaxTasks int `json:"max_tasks,omitempty"`
+	// RunEpoch 是本次派单对应的任务执行代际。worker 的 HTTP 写入必须携带
+	// X-ZRE-Task-Epoch 头，值不等于 master 当前代际的写入会被拒收（409）。
+	RunEpoch int64 `json:"run_epoch,omitempty"`
 }
 
 type wsNodeMessage struct {
@@ -189,6 +192,14 @@ func (h *NodeHub) Dispatch(ctx context.Context, taskID string) error {
 		return err
 	}
 
+	// 每次真正派发都推进执行代际：旧节点/旧连接上同一任务的迟到结果，
+	// 即使任务被重试后再次派给同一节点，也因代际落后被网关拒绝。
+	epoch, err := h.tasks.BumpRunEpoch(taskID)
+	if err != nil {
+		return err
+	}
+	task.RunEpoch = epoch
+
 	// 先落 node_id 再发指令：worker 抓取任务时会校验「任务是否分配给自己」。
 	// 上一次执行节点崩溃后重试到新节点时，这里会覆盖旧 node_id。
 	updates := map[string]interface{}{"node_id": c.nodeID}
@@ -252,7 +263,7 @@ func (h *NodeHub) Dispatch(ctx context.Context, taskID string) error {
 	}
 	defer c.release()
 
-	if err := c.sendJSON(wsCommand{Type: "scan", RequestID: reqID, TaskID: taskID, NodeID: c.nodeID, Egress: egress}); err != nil {
+	if err := c.sendJSON(wsCommand{Type: "scan", RequestID: reqID, TaskID: taskID, NodeID: c.nodeID, Egress: egress, RunEpoch: task.RunEpoch}); err != nil {
 		return err
 	}
 

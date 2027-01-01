@@ -86,6 +86,12 @@ type Task struct {
 	// EgressID 是任务指定的出口（proxy_nodes.id）；0 = 未指定，跟随三域策略。
 	// 只是个引用——出口 URL 含凭据，只经派发指令（内存态）下发，绝不进本结构。
 	EgressID int64 `json:"egress_id,omitempty" bson:"egress_id,omitempty"`
+	// RunEpoch 是任务执行代际（单调递增）。每次派单/暂停/取消/重试/重跑都会推进；
+	// 远程 worker 的上报必须携带当前代际，旧执行器的迟到写入由节点网关拒收。
+	RunEpoch int64 `json:"run_epoch,omitempty" bson:"run_epoch,omitempty"`
+	// AutoRecoveries 是本轮任务被 watchdog/孤儿回收自动重投的次数（人工启动/重试/重跑会清零）。
+	// 达到上限后不再无限恢复，任务明确置为 failed 并记录原因。
+	AutoRecoveries int `json:"auto_recoveries,omitempty" bson:"auto_recoveries,omitempty"`
 
 	// Results Summary
 	ResultStats TaskResultStats `json:"result_stats" bson:"result_stats"`

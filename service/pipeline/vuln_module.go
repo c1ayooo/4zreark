@@ -461,16 +461,57 @@ func (m *VulnScanModule) materialize(selected []templateEntry) (string, error) {
 	return dir, nil
 }
 
-// scanVulnerabilities 执行漏洞扫描：指纹 → 选模板 → nuclei CLI。
+func templateEntryIDs(selected []templateEntry) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(selected))
+	for _, t := range selected {
+		id := strings.TrimSpace(t.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// emitCoverage 把本轮目标×模板的执行覆盖回执发给下游（最终由执行器落
+// scan_results/vuln_scan_coverage）。它不是漏洞命中，不参与高危通知。
+func (m *VulnScanModule) emitCoverage(cov VulnCoverageResult) {
+	if cov.Target == "" {
+		return
+	}
+	select {
+	case <-m.ctx.Done():
+	case m.resultChan <- cov:
+	}
+}
+
+func incompleteCoverage(target string, templates []string, reason string) VulnCoverageResult {
+	return VulnCoverageResult{
+		Target:    target,
+		Templates: templates,
+		Complete:  false,
+		Reason:    reason,
+	}
+}
+
+// scanVulnerabilities 执行漏洞扫描：指纹 → 选模板 → 进程内 neutron 引擎。
+// 无论是否命中，只要扫描被实际执行就发回 VulnCoverageResult；空模板集/
+// 扫描器不可用/执行失败/超时也会发 incomplete 回执，让上层知道“没覆盖”
+// 而不是“覆盖了没命中”。
 func (m *VulnScanModule) scanVulnerabilities(target string, techs []string) {
 	selected := m.selectTemplates(techs)
 	if len(selected) == 0 {
+		m.emitCoverage(incompleteCoverage(target, nil, "no_templates_selected"))
 		log.Printf("[%s] 无匹配模板，跳过 %s", m.name, target)
 		return
 	}
+	templateIDs := templateEntryIDs(selected)
 
 	dir, err := m.materialize(selected)
 	if err != nil {
+		m.emitCoverage(incompleteCoverage(target, templateIDs, "materialize_templates_failed: "+err.Error()))
 		log.Printf("[%s] 物化模板失败: %v", m.name, err)
 		return
 	}
@@ -480,6 +521,7 @@ func (m *VulnScanModule) scanVulnerabilities(target string, techs []string) {
 
 	scanner := vulnscan.NewNucleiCLIScanner(dir)
 	if !scanner.IsAvailable() {
+		m.emitCoverage(incompleteCoverage(target, templateIDs, "scanner_unavailable"))
 		log.Printf("[%s] nuclei CLI 不可用，跳过 %s", m.name, target)
 		return
 	}
@@ -493,7 +535,25 @@ func (m *VulnScanModule) scanVulnerabilities(target string, techs []string) {
 		Timeout:     30 * time.Minute,
 		ExcludeIDs:  m.denyIDs,
 	})
+	meta := scanner.LastRunMeta()
+	cov := VulnCoverageResult{
+		Target:        target,
+		Templates:     append([]string(nil), meta.TemplateIDs...),
+		PairsTotal:    meta.PairsTotal,
+		PairsMatched:  meta.PairsMatched,
+		PairsClean:    meta.PairsClean,
+		PairsExecuted: meta.PairsExecuted,
+		PairsFailed:   meta.PairsFailed,
+		Complete:      meta.Complete,
+		Warnings:      append([]string(nil), meta.Warnings...),
+	}
+	if len(cov.Templates) == 0 {
+		cov.Templates = templateIDs
+	}
 	if err != nil {
+		cov.Complete = false
+		cov.Reason = "scan_error: " + err.Error()
+		m.emitCoverage(cov)
 		log.Printf("[%s] nuclei scan error for %s: %v", m.name, target, err)
 		return
 	}
@@ -512,7 +572,10 @@ func (m *VulnScanModule) scanVulnerabilities(target string, techs []string) {
 			Reference:   r.Reference,
 			MatchedAt:   r.URL,
 			POC:         r.TemplateID,
-			Source:      "nuclei",
+			Source:      "neutron",
+			Request:     r.Request,
+			Response:    r.Response,
+			VulnType:    "neutron",
 			Timestamp:   time.Now(),
 		}
 		if vr.Severity == "critical" || vr.Severity == "high" {
@@ -526,7 +589,12 @@ func (m *VulnScanModule) scanVulnerabilities(target string, techs []string) {
 		case m.resultChan <- vr:
 		}
 	}
-	log.Printf("[%s] Scanned %d templates for %s, matched %d", m.name, len(selected), target, len(results))
+	if cov.Complete && cov.Reason == "" {
+		cov.Reason = "all_pairs_executed"
+	}
+	m.emitCoverage(cov)
+	log.Printf("[%s] Scanned %d templates for %s, matched %d, pairs=%d/%d failed=%d complete=%v",
+		m.name, len(selected), target, len(results), cov.PairsExecuted, cov.PairsTotal, cov.PairsFailed, cov.Complete)
 }
 
 // vulnNotifyTopN 高危通知里最多展示的明细条数。

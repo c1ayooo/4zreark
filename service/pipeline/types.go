@@ -241,6 +241,25 @@ type VulnResult struct {
 	ExtractInfo map[string]string `json:"extract_info,omitempty"`
 	Source      string            `json:"source"` // nuclei, custom
 	Timestamp   time.Time         `json:"timestamp"`
+	Request     string            `json:"request,omitempty"`
+	Response    string            `json:"response,omitempty"`
+	VulnType    string            `json:"vuln_type,omitempty"`
+}
+
+// VulnCoverageResult 是一次「目标 × 模板集」漏洞扫描的覆盖回执。
+// 只有 Complete=true（所有配对都明确执行且无失败/超时/截断）时，上层才允许
+// 把本目标在该模板集上“无命中”当作复测排除依据；失败、空执行、取消都不关闭旧漏洞。
+type VulnCoverageResult struct {
+	Target        string   `json:"target"`
+	Templates     []string `json:"templates,omitempty"`
+	PairsTotal    int      `json:"pairs_total"`
+	PairsMatched  int      `json:"pairs_matched"`
+	PairsClean    int      `json:"pairs_clean"`
+	PairsExecuted int      `json:"pairs_executed"`
+	PairsFailed   int      `json:"pairs_failed"`
+	Complete      bool     `json:"complete"`
+	Reason        string   `json:"reason,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
 }
 
 // SiteVerdictResult 站点抗扫形态判定（DirScan 前置探测产出）：

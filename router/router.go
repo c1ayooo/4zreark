@@ -520,8 +520,10 @@ func registerVulnRoutes(protected *gin.RouterGroup) {
 		vulnGroup.GET("", vulnHandler.ListVulnerabilities)
 		vulnGroup.GET("/stats", vulnHandler.GetVulnStats)
 		vulnGroup.GET("/export", vulnHandler.ExportVulnerabilities)
-		vulnGroup.GET("/review-stats", vulnHandler.ReviewStats)                                                        // 复核分布
-		vulnGroup.GET("/statistics", vulnHandler.GetVulnStatistics)                                                    // 详细统计
+		vulnGroup.GET("/review-stats", vulnHandler.ReviewStats)     // 复核分布
+		vulnGroup.GET("/statistics", vulnHandler.GetVulnStatistics) // 详细统计
+		// 漏洞复测覆盖账本（必须在 /:id 之前注册，避免被参数路由吞掉）。
+		vulnGroup.GET("/coverage", vulnHandler.ListVulnCoverage)
 		vulnGroup.POST("/batch-update", middleware.RequirePermission("vuln:write"), vulnHandler.BatchUpdateVulnStatus) // 批量更新
 		vulnGroup.GET("/:id", vulnHandler.GetVulnerability)
 		vulnGroup.POST("", middleware.RequirePermission("vuln:write"), vulnHandler.CreateVulnerability)

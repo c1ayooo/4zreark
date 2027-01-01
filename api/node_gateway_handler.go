@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +64,36 @@ func nodeFromContext(c *gin.Context) *models.ScannerNode {
 	return node
 }
 
+// nodeTaskEpochAllowed 判断 worker 写入是否属于任务当前执行代际。
+// RunEpoch=0 是升级前创建的历史任务：保持兼容不校验（下一次派单会推进到 1）。
+func nodeTaskEpochAllowed(task *models.Task, header string) bool {
+	if task == nil {
+		return false
+	}
+	if task.RunEpoch <= 0 {
+		return true
+	}
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return false
+	}
+	epoch, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return false
+	}
+	return epoch == task.RunEpoch
+}
+
+// rejectStaleTaskWrite 在节点写接口统一拦旧代际请求。返回 true 表示已写 409，
+// 调用方必须立即 return。旧 worker 的迟到结果、心跳、认领、日志全部拒收。
+func (h *NodeGatewayHandler) rejectStaleTaskWrite(c *gin.Context, task *models.Task) bool {
+	if nodeTaskEpochAllowed(task, c.GetHeader("X-ZRE-Task-Epoch")) {
+		return false
+	}
+	utils.Conflict(c, "任务执行代际已变更，旧执行器的写入已拒收")
+	return true
+}
+
 var nodeUpgrader = websocket.Upgrader{
 	ReadBufferSize:  16 * 1024,
 	WriteBufferSize: 16 * 1024,
@@ -96,6 +127,11 @@ func (h *NodeGatewayHandler) GetTask(c *gin.Context) {
 		utils.Forbidden(c, "任务未分配给该节点")
 		return
 	}
+	// 旧执行器在代际推进后即使只是重新拉取任务，也会拿到 409 并停止，
+	// 不必让它继续空跑到第一次写入才被拒。
+	if h.rejectStaleTaskWrite(c, task) {
+		return
+	}
 	// 测绘引擎 key 在下发响应里现场盖章（worker 不连库，key 必须随任务走；
 	// 不在建任务时落库，tasks.config 里不留平台解析出的明文 key）。
 	service.StampEngineKeysForDelivery(c.Request.Context(), &task.Config)
@@ -126,6 +162,9 @@ func (h *NodeGatewayHandler) ClaimTask(c *gin.Context) {
 		utils.Forbidden(c, "任务未分配给该节点")
 		return
 	}
+	if h.rejectStaleTaskWrite(c, task) {
+		return
+	}
 	claimed, err := h.tasks.ClaimExecution(c.Request.Context(), taskID, body.ExecutorID, node.NodeID)
 	if err != nil {
 		utils.Error(c, utils.ErrCodeInternalError, err.Error())
@@ -145,6 +184,9 @@ func (h *NodeGatewayHandler) AddTaskLog(c *gin.Context) {
 	}
 	if task.NodeID == "" || task.NodeID != node.NodeID {
 		utils.Forbidden(c, "任务未分配给该节点")
+		return
+	}
+	if h.rejectStaleTaskWrite(c, task) {
 		return
 	}
 	var body struct {
@@ -214,6 +256,9 @@ func (h *NodeGatewayHandler) UpdateTask(c *gin.Context) {
 		utils.Forbidden(c, "任务未分配给该节点")
 		return
 	}
+	if h.rejectStaleTaskWrite(c, task) {
+		return
+	}
 
 	var raw map[string]interface{}
 	if err := c.ShouldBindJSON(&raw); err != nil {
@@ -250,6 +295,16 @@ func (h *NodeGatewayHandler) UpdateTask(c *gin.Context) {
 		utils.Error(c, utils.ErrCodeInternalError, err.Error())
 		return
 	}
+	if st, _ := updates["status"].(string); st == string(models.TaskStatusCompleted) {
+		fctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+		n, ferr := service.FinalizeVulnCoverageForTask(fctx, taskID)
+		cancel()
+		if ferr != nil {
+			log.Printf("[gateway] 漏洞复测自动关闭部分失败 task=%s: %v", taskID, ferr)
+		} else if n > 0 {
+			log.Printf("[gateway] 漏洞复测自动关闭 task=%s: %d 条旧漏洞转 fixed（完整覆盖未复现）", taskID, n)
+		}
+	}
 	utils.SuccessWithMessage(c, "更新成功", nil)
 }
 
@@ -267,6 +322,9 @@ func (h *NodeGatewayHandler) TouchTask(c *gin.Context) {
 	// 审计 M14：空归属任务对节点一律拒绝，控制面显式派单后节点才能访问；
 	if task.NodeID == "" || task.NodeID != node.NodeID {
 		utils.Forbidden(c, "任务未分配给该节点")
+		return
+	}
+	if h.rejectStaleTaskWrite(c, task) {
 		return
 	}
 	if err := h.tasks.TouchTask(taskID); err != nil {
@@ -288,6 +346,9 @@ func (h *NodeGatewayHandler) PostResults(c *gin.Context) {
 	// 审计 M14：空归属任务对节点一律拒绝，控制面显式派单后节点才能访问；
 	if task.NodeID == "" || task.NodeID != node.NodeID {
 		utils.Forbidden(c, "任务未分配给该节点")
+		return
+	}
+	if h.rejectStaleTaskWrite(c, task) {
 		return
 	}
 
@@ -323,6 +384,13 @@ func (h *NodeGatewayHandler) PostResults(c *gin.Context) {
 		log.Printf("[gateway] 漏洞流转部分失败 task=%s: %v", taskID, ierr)
 	} else if n > 0 {
 		log.Printf("[gateway] 漏洞流转 task=%s: %d 条入复核队列", taskID, n)
+	}
+	// 漏洞扫描覆盖账本：worker 不连库，必须由结果行搭回 master 落库；
+	// 自动关闭只在 UpdateTask 收到 completed 后由 FinalizeVulnCoverageForTask 执行。
+	if n, cerr := service.IngestVulnCoverageFromResults(task, results); cerr != nil {
+		log.Printf("[gateway] 漏洞扫描覆盖账本部分失败 task=%s: %v", taskID, cerr)
+	} else if n > 0 {
+		log.Printf("[gateway] 漏洞扫描覆盖账本 task=%s: %d 条", taskID, n)
 	}
 	// 历史解析记录同步进 dns_history：子域结果行的 data.dns_history 搭结果
 	// 上传到 master（worker 不连库，这是它到库的唯一通路）。幂等，分批
@@ -368,6 +436,9 @@ func (h *NodeGatewayHandler) PostAssets(c *gin.Context) {
 	// 审计 M14：空归属任务对节点一律拒绝，控制面显式派单后节点才能访问；
 	if task.NodeID == "" || task.NodeID != node.NodeID {
 		utils.Forbidden(c, "任务未分配给该节点")
+		return
+	}
+	if h.rejectStaleTaskWrite(c, task) {
 		return
 	}
 
@@ -425,6 +496,9 @@ func (h *NodeGatewayHandler) PostCDN(c *gin.Context) {
 		utils.Forbidden(c, "任务未分配给该节点")
 		return
 	}
+	if h.rejectStaleTaskWrite(c, task) {
+		return
+	}
 
 	var body struct {
 		Domain string `json:"domain"`
@@ -453,6 +527,9 @@ func (h *NodeGatewayHandler) PostDictLearning(c *gin.Context) {
 	// 审计 M14：空归属任务对节点一律拒绝，控制面显式派单后节点才能访问；
 	if task.NodeID == "" || task.NodeID != node.NodeID {
 		utils.Forbidden(c, "任务未分配给该节点")
+		return
+	}
+	if h.rejectStaleTaskWrite(c, task) {
 		return
 	}
 

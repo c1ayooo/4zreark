@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,10 @@ import (
 // ErrNodeRevoked 表示平台返回 401/403：密钥被吊销或节点被删除。
 var ErrNodeRevoked = errors.New("节点密钥无效或已吊销")
 
+// ErrTaskEpochStale 表示平台已推进任务执行代际：当前 worker 是旧执行器，
+// 其写入被拒收（HTTP 409）。worker 心跳收到该错误时应立即取消本地旧任务。
+var ErrTaskEpochStale = errors.New("任务执行代际已过期")
+
 // RemoteClient 是远程 worker 访问平台节点 API 的唯一入口。
 // 节点只持有一个可吊销的 token，不持有数据库账号。
 type RemoteClient struct {
@@ -42,6 +47,12 @@ type RemoteClient struct {
 	pocs   []*models.POC
 	pocAt  time.Time
 	pocTTL time.Duration
+
+	// taskEpochs 是 scan 指令下发的任务执行代际（task_id → epoch）。
+	// 所有 /api/node/tasks/:id 请求都会带 X-ZRE-Task-Epoch，master 据此
+	// 拒绝旧执行器的迟到写入；不落盘，任务结束即清。
+	epochMu    sync.RWMutex
+	taskEpochs map[string]int64
 }
 
 // NewRemoteClient 创建平台客户端。proxyURL 为空表示直连；支持
@@ -93,12 +104,65 @@ func NewRemoteClient(baseURL, token, proxyURL, caFile string) *RemoteClient {
 	}
 
 	return &RemoteClient{
-		baseURL:  strings.TrimRight(baseURL, "/"),
-		token:    token,
-		http:     &http.Client{Timeout: 5 * time.Minute, Transport: transport},
-		wsDialer: dialer,
-		pocTTL:   10 * time.Minute,
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		token:      token,
+		http:       &http.Client{Timeout: 5 * time.Minute, Transport: transport},
+		wsDialer:   dialer,
+		pocTTL:     10 * time.Minute,
+		taskEpochs: make(map[string]int64),
 	}
+}
+
+// SetTaskEpoch 绑定任务本次执行代际。0 表示不携带（兼容旧控制面）。
+func (c *RemoteClient) SetTaskEpoch(taskID string, epoch int64) {
+	if taskID == "" {
+		return
+	}
+	c.epochMu.Lock()
+	if c.taskEpochs == nil {
+		c.taskEpochs = make(map[string]int64)
+	}
+	if epoch > 0 {
+		c.taskEpochs[taskID] = epoch
+	} else {
+		delete(c.taskEpochs, taskID)
+	}
+	c.epochMu.Unlock()
+}
+
+// ClearTaskEpoch 只清除本次代际的绑定：旧 scan_done 不能清掉新派单的代际。
+func (c *RemoteClient) ClearTaskEpoch(taskID string, epoch int64) {
+	if taskID == "" {
+		return
+	}
+	c.epochMu.Lock()
+	if c.taskEpochs != nil && c.taskEpochs[taskID] == epoch {
+		delete(c.taskEpochs, taskID)
+	}
+	c.epochMu.Unlock()
+}
+
+func (c *RemoteClient) taskEpoch(taskID string) int64 {
+	if taskID == "" {
+		return 0
+	}
+	c.epochMu.RLock()
+	epoch := c.taskEpochs[taskID]
+	c.epochMu.RUnlock()
+	return epoch
+}
+
+// nodeTaskIDFromPath 从 /api/node/tasks/:id[/...] 中取任务 ID。
+func nodeTaskIDFromPath(path string) string {
+	const prefix = "/api/node/tasks/"
+	if !strings.HasPrefix(path, prefix) {
+		return ""
+	}
+	rest := strings.TrimPrefix(path, prefix)
+	if i := strings.IndexAny(rest, "/?"); i >= 0 {
+		rest = rest[:i]
+	}
+	return rest
 }
 
 // WebSocketDialer 供 RemoteAgent 建立控制通道，自动带上代理配置。
@@ -129,6 +193,11 @@ func (c *RemoteClient) call(ctx context.Context, method, path string, body any, 
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	if taskID := nodeTaskIDFromPath(path); taskID != "" {
+		if epoch := c.taskEpoch(taskID); epoch > 0 {
+			req.Header.Set("X-ZRE-Task-Epoch", strconv.FormatInt(epoch, 10))
+		}
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -145,6 +214,9 @@ func (c *RemoteClient) call(ctx context.Context, method, path string, body any, 
 	// 否则瞬时网络问题会被误判成任务已删除而取消在跑的扫描。
 	if resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("平台返回 HTTP 404: %w", repo.ErrNotFound)
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("%w: %s", ErrTaskEpochStale, strings.TrimSpace(string(raw)))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("平台返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
@@ -360,6 +432,13 @@ func (s *remoteTaskStore) AddLogsBatch(ctx context.Context, taskID string, rows 
 
 func (s *remoteTaskStore) ClaimExecution(ctx context.Context, taskID, executorID, claimNodeID string) (bool, error) {
 	return s.client.ClaimTask(ctx, taskID, executorID, claimNodeID)
+}
+
+// BumpRunEpoch 远程 worker 无权推进任务代际：代际只能由控制面在派单/暂停/
+// 取消/重试时推进，并通过 scan 指令下发。控制面执行路径绑定的是 TaskService，
+// 不会走到这里。
+func (s *remoteTaskStore) BumpRunEpoch(taskID string) (int64, error) {
+	return 0, errors.New("远程 worker 无权推进任务执行代际")
 }
 
 func (s *remoteTaskStore) ReleaseExecution(ctx context.Context, taskID string) error {

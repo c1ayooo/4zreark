@@ -559,9 +559,13 @@ func (s *TaskService) StartTask(taskID string) error {
 		return errors.New("任务状态不允许启动")
 	}
 
+	if _, err := s.BumpRunEpoch(taskID); err != nil {
+		return err
+	}
 	if err := s.UpdateTask(taskID, map[string]interface{}{
-		"status":     models.TaskStatusRunning,
-		"started_at": time.Now(),
+		"status":          models.TaskStatusRunning,
+		"started_at":      time.Now(),
+		"auto_recoveries": 0,
 	}); err != nil {
 		return err
 	}
@@ -583,6 +587,10 @@ func (s *TaskService) PauseTask(taskID string) error {
 		return errors.New("只能暂停正在运行的任务")
 	}
 
+	// 推进代际：暂停后仍在跑的 worker 即使稍后上报结果/心跳，也会被网关拒收。
+	if _, err := s.BumpRunEpoch(taskID); err != nil {
+		return err
+	}
 	if err := s.UpdateTask(taskID, map[string]interface{}{
 		"status": models.TaskStatusPaused,
 	}); err != nil {
@@ -603,8 +611,12 @@ func (s *TaskService) ResumeTask(taskID string) error {
 		return errors.New("只能恢复已暂停的任务")
 	}
 
+	if _, err := s.BumpRunEpoch(taskID); err != nil {
+		return err
+	}
 	if err := s.UpdateTask(taskID, map[string]interface{}{
-		"status": models.TaskStatusRunning,
+		"status":          models.TaskStatusRunning,
+		"auto_recoveries": 0,
 	}); err != nil {
 		return err
 	}
@@ -625,6 +637,9 @@ func (s *TaskService) CancelTask(taskID string) error {
 		return errors.New("已完成的任务不能取消")
 	}
 
+	if _, err := s.BumpRunEpoch(taskID); err != nil {
+		return err
+	}
 	if err := s.UpdateTask(taskID, map[string]interface{}{
 		"status": models.TaskStatusCancelled,
 	}); err != nil {
@@ -647,12 +662,16 @@ func (s *TaskService) RetryTask(taskID string) error {
 
 	// 保留已有的扫描进度，从断点继续；进度快照必须清零重计——否则重试
 	// 后任务页一直显示上一轮的模块进度（分子分母都是旧的），误导排查。
+	if _, err := s.BumpRunEpoch(taskID); err != nil {
+		return err
+	}
 	if err := s.UpdateTask(taskID, map[string]interface{}{
 		"status":           models.TaskStatusPending,
 		"retry_count":      task.RetryCount + 1,
 		"last_error":       "",
 		"progress":         0,
 		"progress_details": map[string]interface{}{},
+		"auto_recoveries":  0,
 	}); err != nil {
 		return err
 	}
@@ -718,9 +737,13 @@ func (s *TaskService) RescanTask(taskID string, fromScratch bool) error {
 	}
 
 	updates := map[string]interface{}{
-		"status":      models.TaskStatusPending,
-		"retry_count": task.RetryCount + 1,
-		"last_error":  "",
+		"status":          models.TaskStatusPending,
+		"retry_count":     task.RetryCount + 1,
+		"last_error":      "",
+		"auto_recoveries": 0,
+	}
+	if _, err := s.BumpRunEpoch(taskID); err != nil {
+		return err
 	}
 
 	if fromScratch {
@@ -828,9 +851,21 @@ func (s *TaskService) ResetTaskRun(taskID string) error {
 	return tx.Commit(ctx)
 }
 
+// maxTaskAutoRecoveries 是同一轮任务允许被自动重投的次数（首次执行之外）。
+// 与 River 的 MaxAttempts 叠加为兜底：自动恢复必须有限，超过上限明确失败。
+const maxTaskAutoRecoveries = 2
+
+func autoRecoveryExhausted(recoveries int) bool {
+	return recoveries >= maxTaskAutoRecoveries
+}
+
 // RequeueOrphanedScanJobs 把服务重启后遗留的 running River 作业重新置为 available。
 // 只处理任务状态仍为 running 且超过 olderThan 没有心跳的作业，避免抢占正在跑的任务。
 // 置 available 时清空 unique_key：旧的唯一键仍被原作业占用，直接改状态会撞唯一索引。
+//
+// 每次自动重投都会把 tasks.auto_recoveries +1；达到 maxTaskAutoRecoveries 后
+// 不再重置 River attempt，而是把任务置为 failed 并取消队列作业，避免进程反复
+// 崩溃/任务反复僵死时被无限重投。人工重试/重跑会清零计数。
 func (s *TaskService) RequeueOrphanedScanJobs(ctx context.Context, olderThan time.Duration) (int64, error) {
 	r := repo.Default()
 	if r == nil || r.Pool() == nil {
@@ -839,7 +874,73 @@ func (s *TaskService) RequeueOrphanedScanJobs(ctx context.Context, olderThan tim
 	if olderThan < time.Minute {
 		olderThan = time.Minute
 	}
+	secs := int(olderThan.Seconds())
+
+	// 已达自动恢复上限的孤儿任务：明确失败并取消其 River 作业。
+	exhaustedRows, err := r.Pool().Query(ctx, `
+		select t.id
+		  from zre.river_job j
+		  join zre.tasks t on j.args->>'task_id' = t.id::text
+		 where j.kind = 'scan_task'
+		   and j.state = 'running'
+		   and t.status = 'running'
+		   and t.updated_at < now() - ($1::int * interval '1 second')
+		   and t.auto_recoveries >= $2`, secs, maxTaskAutoRecoveries)
+	if err != nil {
+		return 0, err
+	}
+	var exhausted []string
+	for exhaustedRows.Next() {
+		var id string
+		if err := exhaustedRows.Scan(&id); err != nil {
+			exhaustedRows.Close()
+			return 0, err
+		}
+		exhausted = append(exhausted, id)
+	}
+	exhaustedRows.Close()
+	if err := exhaustedRows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range exhausted {
+		msg := fmt.Sprintf("自动恢复已达上限（%d 次）：任务持续僵死/失联，停止自动重投并置为失败", maxTaskAutoRecoveries)
+		_, _ = s.BumpRunEpoch(id)
+		if err := s.UpdateTask(id, map[string]interface{}{
+			"status":          models.TaskStatusFailed,
+			"last_error":      msg,
+			"completed_at":    time.Now(),
+			"auto_recoveries": maxTaskAutoRecoveries,
+		}); err != nil {
+			log.Printf("[TaskService] 标记孤儿任务 %s 失败失败: %v", id, err)
+			continue
+		}
+		s.discardQueued(id)
+		if ts, _, terr := s.stores(); terr == nil {
+			_ = ts.AddLogCategory(ctx, id, "system", "error", msg, "")
+		}
+		log.Printf("[TaskService] 任务 %s 自动恢复已达上限，已置为失败", id)
+	}
+
+	// 领取本次允许重投的 running 作业：同一条语句里推进任务自动恢复计数、
+	// 清理旧执行认领、把 River 作业放回 available。返回实际重投的 River 作业数。
 	tag, err := r.Pool().Exec(ctx, `
+		with recovered as (
+			update zre.tasks t
+			   set auto_recoveries = t.auto_recoveries + 1,
+			       run_epoch = t.run_epoch + 1,
+			       executor_id = '',
+			       updated_at = now()
+			 where t.status = 'running'
+			   and t.updated_at < now() - ($1::int * interval '1 second')
+			   and t.auto_recoveries < $2
+			   and exists (
+			       select 1 from zre.river_job j
+			        where j.kind = 'scan_task'
+			          and j.state = 'running'
+			          and j.args->>'task_id' = t.id::text
+			   )
+			 returning t.id
+		)
 		update zre.river_job j
 		   set unique_key = null,
 		       state = 'available',
@@ -848,32 +949,13 @@ func (s *TaskService) RequeueOrphanedScanJobs(ctx context.Context, olderThan tim
 		       attempted_at = null,
 		       finalized_at = null,
 		       scheduled_at = now()
-		  from zre.tasks t
+		  from recovered t
 		 where j.kind = 'scan_task'
 		   and j.state = 'running'
-		   and j.args->>'task_id' = t.id::text
-		   and t.status = 'running'
-		   and t.updated_at < now() - ($1::int * interval '1 second')`,
-		int(olderThan.Seconds()))
+		   and j.args->>'task_id' = t.id::text`,
+		secs, maxTaskAutoRecoveries)
 	if err != nil {
 		return 0, err
-	}
-	if tag.RowsAffected() == 0 {
-		return 0, nil
-	}
-	// 旧执行器的 executor_id 还占着认领，新进程 claim 会失败；一并清掉。
-	if _, err := r.Pool().Exec(ctx, `
-		update zre.tasks t
-		   set executor_id = ''
-		 where t.status = 'running'
-		   and t.updated_at < now() - ($1::int * interval '1 second')
-		   and exists (
-		       select 1 from zre.river_job j
-		        where j.kind = 'scan_task'
-		          and j.state = 'available'
-		          and j.args->>'task_id' = t.id::text
-		   )`, int(olderThan.Seconds())); err != nil {
-		return tag.RowsAffected(), err
 	}
 	return tag.RowsAffected(), nil
 }
@@ -887,24 +969,38 @@ func (s *TaskService) RequeueStalledTask(ctx context.Context, taskID, reason str
 	}
 	var revives int
 	if err := r.Pool().QueryRow(ctx,
-		`select count(*) from zre.task_logs
-		  where task_id=$1 and message like 'watchdog 重启恢复%'`, taskID).Scan(&revives); err != nil {
+		`select coalesce(auto_recoveries, 0) from zre.tasks where id = $1`, taskID).Scan(&revives); err != nil {
 		return 0, err
 	}
-	if revives >= 2 {
-		if err := s.FailTask(taskID, "watchdog: 已连续重启恢复 3 次仍无模块进展，停止重试"); err != nil {
+	if autoRecoveryExhausted(revives) {
+		msg := fmt.Sprintf("watchdog: 自动恢复已达上限（%d 次）仍无模块进展，停止重试并置为失败", maxTaskAutoRecoveries)
+		_, _ = s.BumpRunEpoch(taskID)
+		if err := s.UpdateTask(taskID, map[string]interface{}{
+			"status":       models.TaskStatusFailed,
+			"last_error":   msg,
+			"completed_at": time.Now(),
+		}); err != nil {
 			return revives, err
 		}
+		s.discardQueued(taskID)
+		_ = r.Tasks().AddLogCategory(ctx, taskID, "system", "error", msg, "")
 		return revives, nil
 	}
 
+	// 先推进代际，再重置任务/队列状态：旧执行器在恢复窗口内的任何迟到写入
+	// 都会被网关拒绝，而不是等新执行器真正领取任务后才被拦。
+	if _, err := s.BumpRunEpoch(taskID); err != nil {
+		return revives, err
+	}
 	tx, err := r.Pool().Begin(ctx)
 	if err != nil {
 		return revives, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx,
-		`update zre.tasks set status='pending', executor_id='' where id=$1`, taskID); err != nil {
+		`update zre.tasks
+		    set status='pending', executor_id='', auto_recoveries = auto_recoveries + 1, updated_at = now()
+		  where id=$1`, taskID); err != nil {
 		return revives, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -1111,6 +1207,25 @@ func (s *TaskService) ClaimExecution(ctx context.Context, taskID, executorID, cl
 		return false, err
 	}
 	return tasks.ClaimExecution(ctx, taskID, executorID, claimNodeID)
+}
+
+// BumpRunEpoch 推进任务执行代际，返回新代际。暂停/取消/重试或重新派单时调用；
+// 旧 worker 的迟到结果由节点网关联同该值拒收（见 NodeGatewayHandler）。
+func (s *TaskService) BumpRunEpoch(taskID string) (int64, error) {
+	ctx, cancel := dbCtx()
+	defer cancel()
+	tasks, _, err := s.stores()
+	if err != nil {
+		return 0, err
+	}
+	epoch, err := tasks.BumpRunEpoch(ctx, taskID)
+	if errors.Is(err, repo.ErrNotFound) {
+		return 0, errors.New("任务不存在")
+	}
+	if err != nil {
+		return 0, errors.New("推进任务执行代际失败: " + err.Error())
+	}
+	return epoch, nil
 }
 
 // ReleaseExecution 释放执行认领。

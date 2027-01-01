@@ -97,6 +97,21 @@ func (h *VulnHandler) ListVulnerabilities(c *gin.Context) {
 	utils.SuccessWithPagination(c, vulns, total, page, pageSize)
 }
 
+// ListVulnCoverage 返回漏洞扫描覆盖账本：本轮哪些目标×模板集被完整执行、
+// 哪些因失败/超时/无模板而覆盖不完整（不完整时不会自动关闭旧漏洞）。
+// GET /api/vulnerabilities/coverage?project_id=&task_id=&limit=
+func (h *VulnHandler) ListVulnCoverage(c *gin.Context) {
+	projectID, _ := strconv.ParseInt(c.Query("project_id"), 10, 64)
+	taskID := c.Query("task_id")
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	rows, err := service.ListVulnCoverage(c.Request.Context(), projectID, taskID, limit)
+	if err != nil {
+		utils.Error(c, utils.ErrCodeDatabaseError, err.Error())
+		return
+	}
+	utils.Success(c, gin.H{"items": rows, "total": len(rows)})
+}
+
 // GetVulnerability gets a single vulnerability by ID
 // GET /api/vulnerabilities/:id
 func (h *VulnHandler) GetVulnerability(c *gin.Context) {

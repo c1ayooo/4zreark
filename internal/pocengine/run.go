@@ -88,7 +88,16 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	defer cancel()
 
 	start := time.Now()
-	res := &RunResult{Targets: len(targets), Templates: len(selected)}
+	templateIDs := make([]string, 0, len(selected))
+	for _, tpl := range selected {
+		templateIDs = append(templateIDs, tpl.Id)
+	}
+	res := &RunResult{
+		Targets:     len(targets),
+		Templates:   len(selected),
+		TemplateIDs: templateIDs,
+		PairsTotal:  len(targets) * len(selected),
+	}
 
 	throttle := newThrottle(rate) // 目标×模板对的全局节流（近似 -rate-limit）
 
@@ -116,11 +125,26 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 					if !throttle.wait(runCtx) {
 						return
 					}
-					if hit := executePair(runCtx, tpl, target, timeoutSec, opts.IncludeRequest); hit != nil {
-						mu.Lock()
-						res.Results = append(res.Results, *hit)
-						mu.Unlock()
+					outcome := executePair(runCtx, tpl, target, timeoutSec, opts.IncludeRequest)
+					mu.Lock()
+					switch outcome.status {
+					case pairMatched:
+						res.PairsMatched++
+						res.PairsExecuted++
+						if outcome.hit != nil {
+							res.Results = append(res.Results, *outcome.hit)
+						}
+					case pairClean:
+						res.PairsClean++
+						res.PairsExecuted++
+					default:
+						res.PairsFailed++
+						if len(res.FailureSamples) < 5 {
+							res.FailureSamples = append(res.FailureSamples,
+								fmt.Sprintf("%s @ %s: %s", tpl.Id, target, outcome.reason))
+						}
 					}
+					mu.Unlock()
 				}
 			}
 		}()
@@ -138,9 +162,17 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	wg.Wait()
 	res.Duration = time.Since(start)
 	res.Total = len(res.Results)
+	res.Complete = res.PairsTotal > 0 &&
+		res.PairsExecuted == res.PairsTotal &&
+		res.PairsFailed == 0 &&
+		ctx.Err() == nil &&
+		runCtx.Err() == nil
 	SortResults(res.Results)
 	if runCtx.Err() != nil && ctx.Err() == nil {
 		warnings = append(warnings, fmt.Sprintf("扫描达到 %s 墙钟上限，返回部分结果", maxDur))
+	}
+	if res.PairsFailed > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d 对目标/模板执行失败、超时或 panic，本轮覆盖不完整（不能据此关闭漏洞）", res.PairsFailed))
 	}
 	res.Warnings = warnings
 	return res, nil
@@ -223,21 +255,45 @@ func (e *Engine) selectTemplates(all []*neuttemplates.Template, opts RunOptions)
 	return out, nil
 }
 
+type pairStatus int
+
+const (
+	pairClean pairStatus = iota
+	pairMatched
+	pairFailed
+)
+
+type pairOutcome struct {
+	hit    *Result
+	status pairStatus
+	reason string
+}
+
 // executePair 单对「目标×模板」执行：独立 goroutine + recover + 墙钟硬超时
-// （neutron 的外层 ctx 不会传入在途请求，引擎也无 panic 隔离）。nil = 未命中
-// 或执行失败（失败不算命中，也不中断其他对）。
-func executePair(ctx context.Context, tpl *neuttemplates.Template, target string, timeoutSec int, includeRequest bool) *Result {
-	type outcome struct{ hit *Result }
-	done := make(chan outcome, 1)
+// （neutron 的外层 ctx 不会传入在途请求，引擎也无 panic 隔离）。
+// 明确区分「干净未命中」「命中」「失败/超时/panic」：后者计入 PairsFailed，
+// 让上层知道该对覆盖不完整，不能因为没返回结果就当成已排除。
+func executePair(ctx context.Context, tpl *neuttemplates.Template, target string, timeoutSec int, includeRequest bool) pairOutcome {
+	done := make(chan pairOutcome, 1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				done <- outcome{} // 模板 panic：按未命中处理，进程存活
+				done <- pairOutcome{status: pairFailed, reason: fmt.Sprintf("template panic: %v", r)}
 			}
 		}()
 		result, events, err := tpl.ExecuteWithEvents(target, nil)
-		if err != nil || result == nil || !result.Matched {
-			done <- outcome{}
+		if err != nil {
+			done <- pairOutcome{status: pairFailed, reason: "execute error: " + err.Error()}
+			return
+		}
+		if result == nil {
+			// neutron 对「所有 matcher 均未命中」返回 (nil, nil)；
+			// 这是明确执行完成的干净未命中，不是执行失败。
+			done <- pairOutcome{status: pairClean}
+			return
+		}
+		if !result.Matched {
+			done <- pairOutcome{status: pairClean}
 			return
 		}
 		hit := &Result{
@@ -267,18 +323,18 @@ func executePair(ctx context.Context, tpl *neuttemplates.Template, target string
 				}
 			}
 		}
-		done <- outcome{hit}
+		done <- pairOutcome{hit: hit, status: pairMatched}
 	}()
 
 	timer := time.NewTimer(pairTimeoutFor(timeoutSec))
 	defer timer.Stop()
 	select {
 	case o := <-done:
-		return o.hit
+		return o
 	case <-ctx.Done():
-		return nil
+		return pairOutcome{status: pairFailed, reason: "scan context canceled or deadline exceeded"}
 	case <-timer.C:
-		return nil // 墙钟超时：放弃该对，不阻塞整体
+		return pairOutcome{status: pairFailed, reason: "template pair timed out"}
 	}
 }
 

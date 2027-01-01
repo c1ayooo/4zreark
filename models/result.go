@@ -10,23 +10,24 @@ import (
 type ResultType string
 
 const (
-	ResultTypeSubdomain   ResultType = "subdomain"    // 子域名
-	ResultTypeTakeover    ResultType = "takeover"     // 子域名接管
-	ResultTypeApp         ResultType = "app"          // APP
-	ResultTypeMiniApp     ResultType = "miniapp"      // 小程序
-	ResultTypeURL         ResultType = "url"          // URL
-	ResultTypeCrawler     ResultType = "crawler"      // 爬虫
-	ResultTypeVhost       ResultType = "vhost"        // vhost 绑定发现
-	ResultTypeSensitive   ResultType = "sensitive"    // 敏感信息
-	ResultTypeFileLeak    ResultType = "fileleak"     // 备份/敏感文件泄露
-	ResultTypeDirScan     ResultType = "dirscan"      // 目录扫描
-	ResultTypeVuln        ResultType = "vuln"         // 漏洞
-	ResultTypeMonitor     ResultType = "monitor"      // 页面监控
-	ResultTypePort        ResultType = "port"         // 端口
-	ResultTypeService     ResultType = "service"      // 服务
-	ResultTypeExposure    ResultType = "exposure"     // 无凭据暴露面
-	ResultTypeClue        ResultType = "clue"         // 存量线索（Wayback/CDN 源站/云资源/SaaS）
-	ResultTypeSiteVerdict ResultType = "site_verdict" // 站点抗扫形态判定（随机路径探针分类）
+	ResultTypeSubdomain    ResultType = "subdomain"     // 子域名
+	ResultTypeTakeover     ResultType = "takeover"      // 子域名接管
+	ResultTypeApp          ResultType = "app"           // APP
+	ResultTypeMiniApp      ResultType = "miniapp"       // 小程序
+	ResultTypeURL          ResultType = "url"           // URL
+	ResultTypeCrawler      ResultType = "crawler"       // 爬虫
+	ResultTypeVhost        ResultType = "vhost"         // vhost 绑定发现
+	ResultTypeSensitive    ResultType = "sensitive"     // 敏感信息
+	ResultTypeFileLeak     ResultType = "fileleak"      // 备份/敏感文件泄露
+	ResultTypeDirScan      ResultType = "dirscan"       // 目录扫描
+	ResultTypeVuln         ResultType = "vuln"          // 漏洞
+	ResultTypeMonitor      ResultType = "monitor"       // 页面监控
+	ResultTypePort         ResultType = "port"          // 端口
+	ResultTypeService      ResultType = "service"       // 服务
+	ResultTypeExposure     ResultType = "exposure"      // 无凭据暴露面
+	ResultTypeClue         ResultType = "clue"          // 存量线索（Wayback/CDN 源站/云资源/SaaS）
+	ResultTypeSiteVerdict  ResultType = "site_verdict"  // 站点抗扫形态判定（随机路径探针分类）
+	ResultTypeVulnCoverage ResultType = "vuln_coverage" // 漏洞扫描覆盖回执（目标×模板集，用于安全复测关闭）
 )
 
 // ScanResult 扫描结果基础结构

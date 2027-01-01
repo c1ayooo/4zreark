@@ -80,12 +80,23 @@ type Result struct {
 
 // RunResult 是一次扫描的汇总。
 type RunResult struct {
-	Results   []Result      `json:"results"`
-	Total     int           `json:"total"`
-	Targets   int           `json:"targets"`
-	Templates int           `json:"templates"`
-	Duration  time.Duration `json:"duration"`
-	Warnings  []string      `json:"warnings,omitempty"`
+	Results     []Result `json:"results"`
+	Total       int      `json:"total"`
+	Targets     int      `json:"targets"`
+	Templates   int      `json:"templates"`
+	TemplateIDs []string `json:"template_ids,omitempty"`
+	// 覆盖信息：PairsTotal = 目标数 × 选中模板数；只有每一对都明确执行
+	// （命中或干净未命中）且没有失败/超时/panic，Complete 才为 true。
+	// 执行出错/超时不能再被当成「未命中」，否则会误导上层关闭旧漏洞。
+	PairsTotal     int           `json:"pairs_total"`
+	PairsMatched   int           `json:"pairs_matched"`
+	PairsClean     int           `json:"pairs_clean"`
+	PairsExecuted  int           `json:"pairs_executed"`
+	PairsFailed    int           `json:"pairs_failed"`
+	Complete       bool          `json:"complete"`
+	FailureSamples []string      `json:"failure_samples,omitempty"`
+	Duration       time.Duration `json:"duration"`
+	Warnings       []string      `json:"warnings,omitempty"`
 }
 
 // Engine 持有已编译的模板集合。Load 后并发读安全（模板切片只读）。

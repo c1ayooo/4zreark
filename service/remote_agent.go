@@ -36,6 +36,8 @@ type agentCommand struct {
 	Egress string `json:"egress,omitempty"`
 	// MaxTasks 只在 hello_ack/heartbeat_ack 出现：平台节点管理页维护的并发上限。
 	MaxTasks int `json:"max_tasks,omitempty"`
+	// RunEpoch 是 scan 指令对应的任务执行代际，worker 的所有任务 HTTP 请求自动带上。
+	RunEpoch int64 `json:"run_epoch,omitempty"`
 }
 
 type agentMessage struct {
@@ -64,6 +66,7 @@ type RemoteAgent struct {
 	ws          *websocket.Conn
 	cancels     map[string]context.CancelFunc // request_id → cancel
 	taskCancels map[string]context.CancelFunc // task_id → cancel（平台 pause/cancel 用）
+	taskDone    map[string]chan struct{}      // task_id → 当前执行的退出信号（换代会等旧执行退出）
 
 	toolsMu       sync.Mutex // TryLock：同步工具时阻止并发同步
 	lastToolsHash string
@@ -76,6 +79,7 @@ func NewRemoteAgent(cfg *config.NodeConfig, client *RemoteClient, executor *Task
 		executor:    executor,
 		cancels:     make(map[string]context.CancelFunc),
 		taskCancels: make(map[string]context.CancelFunc),
+		taskDone:    make(map[string]chan struct{}),
 	}
 }
 
@@ -169,6 +173,13 @@ func (a *RemoteAgent) connectAndServe(ctx context.Context) error {
 			if msg.NodeID != "" {
 				a.executor.SetIdentity(msg.NodeID, a.cfg.Name)
 			}
+			// 同一任务再次派发（暂停后恢复/重试/重派）时，先取消并等待旧执行退出，
+			// 再绑定新代际。否则旧 goroutine 会继续用共享 client 上的新代际头写入，
+			// 绕过代际栅栏。
+			a.cancelTaskAndWait(msg.TaskID)
+			// 必须在启动任务前绑定代际：GetTask/Claim/Touch/Result/Assets 等
+			// 所有该任务的 HTTP 请求都会带 X-ZRE-Task-Epoch。
+			a.client.SetTaskEpoch(msg.TaskID, msg.RunEpoch)
 			a.startScan(ctx, ws, msg)
 		case "cancel":
 			if msg.TaskID != "" {
@@ -294,10 +305,12 @@ func (a *RemoteAgent) startScan(parent context.Context, ws *websocket.Conn, msg 
 		return
 	}
 	taskCtx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
 	a.mu.Lock()
 	a.cancels[msg.RequestID] = cancel
 	if msg.TaskID != "" {
 		a.taskCancels[msg.TaskID] = cancel
+		a.taskDone[msg.TaskID] = done
 	}
 	a.mu.Unlock()
 
@@ -307,11 +320,17 @@ func (a *RemoteAgent) startScan(parent context.Context, ws *websocket.Conn, msg 
 	go func() {
 		defer func() {
 			cancel()
+			close(done)
 			a.executor.ClearTaskEgress(msg.TaskID)
+			// 仅当当前绑定仍是本次代际时才清除，避免旧 scan_done 把新派单的代际清掉。
+			a.client.ClearTaskEpoch(msg.TaskID, msg.RunEpoch)
 			a.mu.Lock()
 			delete(a.cancels, msg.RequestID)
-			if msg.TaskID != "" {
+			// 只清理仍属于本次执行的映射：旧 goroutine 退出不能删掉新派单的
+			// cancel/done，否则后续重派无法等待或取消。
+			if msg.TaskID != "" && a.taskDone[msg.TaskID] == done {
 				delete(a.taskCancels, msg.TaskID)
+				delete(a.taskDone, msg.TaskID)
 			}
 			a.mu.Unlock()
 		}()
@@ -326,6 +345,27 @@ func (a *RemoteAgent) startScan(parent context.Context, ws *websocket.Conn, msg 
 		reply.EngineUsage = subdomain.TakeEngineUsage()
 		a.sendTo(ws, reply)
 	}()
+}
+
+// cancelTaskAndWait 取消同一任务的旧执行并等待其退出（最多 10 秒）。
+// 新代际必须等旧执行不再发请求后才能绑定到共享 client。
+func (a *RemoteAgent) cancelTaskAndWait(taskID string) {
+	if taskID == "" {
+		return
+	}
+	a.mu.Lock()
+	cancel := a.taskCancels[taskID]
+	done := a.taskDone[taskID]
+	a.mu.Unlock()
+	if cancel == nil || done == nil {
+		return
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		log.Printf("[RemoteAgent] 任务 %s 的旧执行 10s 内未退出，仍继续绑定新代际", taskID)
+	}
 }
 
 func (a *RemoteAgent) cancelAll() {

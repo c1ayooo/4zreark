@@ -155,6 +155,60 @@ func TestEngineSelectorByPath(t *testing.T) {
 
 }
 
+func TestEngineRunCoverageCountsAndCompleteFlag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/acme" {
+			_, _ = w.Write([]byte("acme-marker"))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	engine := &Engine{}
+	if err := engine.LoadTemplateDir(writeEngineFixtures(t), FilterOptions{TimeoutSeconds: 5}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := engine.Run(context.Background(), RunOptions{
+		Targets:   []string{srv.URL},
+		Templates: []string{"zz-engine-test", "zz-engine-miss"},
+		RateLimit: 1000,
+	})
+	if err != nil {
+		t.Fatalf("Run 失败: %v", err)
+	}
+	if res.PairsTotal != 2 || res.PairsMatched != 1 || res.PairsClean != 1 ||
+		res.PairsExecuted != 2 || res.PairsFailed != 0 {
+		t.Fatalf("覆盖计数不符: %+v", res)
+	}
+	if len(res.TemplateIDs) != 2 {
+		t.Fatalf("TemplateIDs 应包含选中模板: %+v", res.TemplateIDs)
+	}
+	if !res.Complete {
+		t.Fatalf("所有配对都成功执行后 Complete 应为 true: %+v", res)
+	}
+}
+
+func TestEngineRunCanceledIsIncomplete(t *testing.T) {
+	engine := &Engine{}
+	if err := engine.LoadTemplateDir(writeEngineFixtures(t), FilterOptions{TimeoutSeconds: 5}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := engine.Run(ctx, RunOptions{
+		Targets:   []string{"http://127.0.0.1:1"},
+		Templates: []string{"zz-engine-test"},
+		RateLimit: 1000,
+	})
+	if err != nil {
+		t.Fatalf("Run 失败: %v", err)
+	}
+	if res.Complete {
+		t.Fatalf("上下文取消时 Complete 必须为 false: %+v", res)
+	}
+}
+
 func contains(s, sub string) bool {
 	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
 }

@@ -48,6 +48,8 @@ type TaskRepo interface {
 	// ClaimExecution 执行认领（分配凭证）：原子抢占，executor_id 已被其他执行器
 	// 占用时返回 false——双跑在入口处被拒绝。认领成功后用 ReleaseExecution 释放。
 	ClaimExecution(ctx context.Context, taskID, executorID, claimNodeID string) (bool, error)
+	// BumpRunEpoch 原子推进任务执行代际并返回新值。旧执行器的节点写入会被网关拒绝。
+	BumpRunEpoch(ctx context.Context, taskID string) (int64, error)
 	// ReleaseExecution 释放执行认领（完成/失败/回收时）。
 	ReleaseExecution(ctx context.Context, taskID string) error
 	// AddLogsBatch 批量写运行明细日志（worker 上报 + 本地埋点）。
@@ -62,7 +64,7 @@ const taskColumns = `id, workspace_id, project_id, name, description, type, stat
 	started_at, completed_at,
 	total_targets, scanned_targets, discovered_assets, discovered_vulns, discovered_ports,
 	last_scanned_index, completed_stages, retry_count, last_error, created_by, tags,
-	created_at, updated_at, progress_details, egress_id`
+	created_at, updated_at, progress_details, egress_id, run_epoch, auto_recoveries`
 
 // taskUpdatable 是 UpdateTask 允许落库的列白名单。
 // 键来自 HTTP 请求体或内部调用，必须映射到固定列名，绝不拼原始键。
@@ -96,7 +98,9 @@ var taskUpdatable = map[string]string{
 	"last_scanned_index": "last_scanned_index",
 	"completed_stages":   "completed_stages",
 	// 任务指定的出口（proxy_nodes.id）：只是引用，出口 URL 绝不进本表。
-	"egress_id": "egress_id",
+	"egress_id":       "egress_id",
+	"run_epoch":       "run_epoch",
+	"auto_recoveries": "auto_recoveries",
 }
 
 // 需要特殊转换的列：jsonb / text[] / 时间 / 枚举
@@ -269,7 +273,7 @@ func scanTask(row pgx.Row) (*models.Task, error) {
 		&stats.TotalTargets, &stats.ScannedTargets, &stats.DiscoveredAssets,
 		&stats.DiscoveredVulns, &stats.DiscoveredPorts, &stats.LastScannedIndex,
 		&stats.CompletedStages, &t.RetryCount, &t.LastError, &createdBy, &t.Tags,
-		&createdAt, &updatedAt, &detailsB, &egressID)
+		&createdAt, &updatedAt, &detailsB, &egressID, &t.RunEpoch, &t.AutoRecoveries)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -806,6 +810,22 @@ func (r *taskRepo) ReleaseExecution(ctx context.Context, taskID string) error {
 	_, err := r.r.pool.Exec(ctx,
 		`update tasks set executor_id = '' where id = $1`, taskID)
 	return err
+}
+
+// BumpRunEpoch 原子推进执行代际。代际只在启动/派单/暂停/取消/重试时增加，
+// 同一任务的所有旧 worker（无论是否断线）都无法再冒充新执行器写结果。
+func (r *taskRepo) BumpRunEpoch(ctx context.Context, taskID string) (int64, error) {
+	var epoch int64
+	err := r.r.pool.QueryRow(ctx,
+		`update tasks set run_epoch = run_epoch + 1, updated_at = now() where id = $1 returning run_epoch`,
+		taskID).Scan(&epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	return epoch, nil
 }
 
 // TaskLogInsert 运行明细日志行。
