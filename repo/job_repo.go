@@ -409,6 +409,11 @@ type RiverJobSnapshot struct {
 // states 空则默认查 running + available。这张表由 River 迁移创建、
 // 所有 River 客户端共享，是「处理中/等待中」的真实数据源（task_jobs
 // 只有扫描任务，不含哨兵/情报/发布队列）。
+//
+// 注意列名必须对齐 River 的官方 schema（riverdriver/riverpgxv5
+// migration/main/002_initial_schema.up.sql）：重试上限是 max_attempts
+// （复数），没有 max_attempt；错误历史是 jsonb[] errors，没有 last_error。
+// 最新一次失败取数组末尾元素的 error 字段；从未失败时为空串。
 func (r *jobRepo) ListRiverJobs(ctx context.Context, states []string, limit int) ([]RiverJobSnapshot, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
@@ -417,8 +422,9 @@ func (r *jobRepo) ListRiverJobs(ctx context.Context, states []string, limit int)
 		states = []string{"running", "available"}
 	}
 	rows, err := r.r.pool.Query(ctx,
-		`select id, queue, kind, state, attempt, max_attempt,
-		        coalesce(last_error, ''), created_at, scheduled_at,
+		`select id, queue, kind, state, attempt, max_attempts,
+		        coalesce(errors[array_length(errors, 1)]->>'error', ''),
+		        created_at, scheduled_at,
 		        attempted_at, finalized_at
 		   from river_job
 		  where state = any($1)
